@@ -54,3 +54,49 @@ let resetChecks: [Check] = [
         try expectEqual(try AppReset.run(root: root), [], "nothing to remove on a fresh folder")
     },
 ]
+
+let repositoryContextChecks: [Check] = [
+
+    Check(name: "agent context: the loaded GitHub repositories are described, with the open one marked") {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("comms-deck-repo-context-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let folder = root.appendingPathComponent("projects/demo", isDirectory: true)
+        let git = folder.appendingPathComponent(".git", isDirectory: true)
+        try FileManager.default.createDirectory(at: git, withIntermediateDirectories: true)
+        try """
+        [core]
+        \trepositoryformatversion = 0
+        [remote "origin"]
+        \turl = https://github.com/octo/demo.git
+        \tfetch = +refs/heads/*:refs/remotes/origin/*
+        """.write(to: git.appendingPathComponent("config"), atomically: true, encoding: .utf8)
+        try "ref: refs/heads/feature/x\n".write(to: git.appendingPathComponent("HEAD"), atomically: true, encoding: .utf8)
+        try FileManager.default.createDirectory(at: root.appendingPathComponent("config"), withIntermediateDirectories: true)
+        try RepositoryStore(root: root).save(RepositoryList(paths: [folder.path], selected: folder.path))
+
+        let loaded = RepositoryContext.load(root: root)
+        try expectEqual(loaded.count, 1, "one repository")
+        try expectEqual(loaded[0].gitHubAddress, "github.com/octo/demo", "GitHub address")
+        try expectEqual(loaded[0].branch, "feature/x", "branch")
+        try expect(loaded[0].isOpen, "marked open")
+
+        let hidden = RepositoryContext.statusLines(loaded, showFolders: false).joined(separator: "\n")
+        try expect(hidden.contains("demo, open, github.com/octo/demo, branch feature/x"), "summary line: \(hidden)")
+        try expect(!hidden.contains(folder.path), "no folder path for agents without file access")
+        let shown = RepositoryContext.statusLines(loaded, showFolders: true).joined(separator: "\n")
+        try expect(shown.contains("folder \(folder.path)"), "folder shown when files are readable")
+
+        let briefing = AgentBriefing(seat: "grok", otherAgents: [], policy: .allOff, workspacePath: "/tmp/ws", repositories: loaded)
+        try expect(briefing.statusBlock().contains("github.com/octo/demo"), "the status block carries the repositories")
+        try expect(AgentBriefing(seat: "grok", otherAgents: [], policy: .allOff, workspacePath: "/tmp/ws").statusBlock().contains("none."), "says none when empty")
+    },
+
+    Check(name: "agent context: a repository with no GitHub remote and a detached HEAD are described honestly") {
+        try expectEqual(RepositoryContext.originURL(inConfig: "[remote \"upstream\"]\n\turl = x\n"), nil, "no origin")
+        try expectEqual(RepositoryContext.branch(inHead: "abc123\n"), "detached", "detached")
+        try expectEqual(RepositoryContext.branch(inHead: ""), nil, "empty HEAD")
+        let line = RepositoryContext.statusLines([RepositoryContext(name: "local", folder: "/x", gitHubAddress: nil, branch: "main", isOpen: false)], showFolders: false)
+        try expect(line.last?.contains("no GitHub remote") == true, "no remote said")
+    },
+]

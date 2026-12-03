@@ -51,7 +51,7 @@ public struct RepositoryContext: Equatable, Sendable {
     }
 
     /// The URL of `origin` in a git config file. Pure, so it is unit-checked.
-    static func originURL(inConfig config: String) -> String? {
+    public static func originURL(inConfig config: String) -> String? {
         var inOrigin = false
         for raw in config.split(whereSeparator: \.isNewline) {
             let line = raw.trimmingCharacters(in: .whitespaces)
@@ -68,7 +68,7 @@ public struct RepositoryContext: Equatable, Sendable {
     }
 
     /// The branch named in a `HEAD` file, or `detached` when HEAD is a commit. Pure.
-    static func branch(inHead head: String) -> String? {
+    public static func branch(inHead head: String) -> String? {
         let text = head.trimmingCharacters(in: .whitespacesAndNewlines)
         if text.isEmpty { return nil }
         let prefix = "ref: refs/heads/"

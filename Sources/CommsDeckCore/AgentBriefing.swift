@@ -93,6 +93,7 @@ public struct AgentBriefing: Sendable {
         } else {
             lines.append("You can only reply with text. You cannot read files, run commands, or browse.")
         }
+        lines += RepositoryContext.statusLines(repositories, showFolders: policy.allowsAnyTool)
         return lines.joined(separator: "\n")
     }
 

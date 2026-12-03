@@ -72,6 +72,12 @@ All under `~/Library/Application Support/CommsDeck` (override with `COMMS_DECK_H
 - **Start over** (Accounts) removes only the items listed in `AppReset.removedItems`. Sign-in folders and tool
   folders are never on that list. A check enforces it. After a reset the app restarts itself.
 
+## Agents and the GitHub tab
+
+Each agent's status block lists the repositories in the GitHub tab (`RepositoryContext`): name, GitHub
+address, branch, and which one is open. It is read from git's files on every turn, so a change in the tab
+reaches agents on their next message. Folder paths are included only for agents that can read files.
+
 ## Build, test, package
 
 ```sh

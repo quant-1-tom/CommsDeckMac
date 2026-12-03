@@ -59,7 +59,8 @@ public final class CodexDispatcher: @unchecked Sendable, SeatTurnDispatcher {
             seat: Self.seat,
             otherAgents: mailbox.configuredSeatIDs().filter { $0 != Self.seat },
             policy: tools.load(seat: Self.seat),
-            workspacePath: workspace.path
+            workspacePath: workspace.path,
+            repositories: RepositoryContext.load(root: mailbox.root)
         )
     }
 
