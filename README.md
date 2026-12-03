@@ -13,7 +13,7 @@ history, fetch, pull, push and pull requests, in the manner of GitHub Desktop. E
 
 ## Install
 
-1. Download `CommsDeck-0.2.0.dmg` from the [Releases](../../releases) page and open it.
+1. Download `CommsDeck-0.3.0.dmg` from the [Releases](../../releases) page and open it.
 2. Drag **Comms Deck** onto **Applications**. To keep a copy on the Desktop, drag it there too.
 3. Double-click **Set Up Comms Deck.command** in the disk image.
    - The first time, macOS may refuse to open it. Right-click it and choose **Open**.
@@ -108,7 +108,7 @@ You need the Xcode Command Line Tools (`xcode-select --install`).
 swift build                                  # compile
 .build/debug/CommsDeckSelfTest               # run the self-checks
 scripts/make-app.sh                          # build build/CommsDeck.app
-scripts/build-release.sh                     # build dist/CommsDeck-0.2.0.dmg
+scripts/build-release.sh                     # build dist/CommsDeck-0.3.0.dmg
 ```
 
 `HANDOFF.md` describes how the code is organized. `AGENTS.md` holds the rules for agents that work on it.
