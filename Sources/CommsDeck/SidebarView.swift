@@ -10,6 +10,7 @@
 
 import CommsDeckCore
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// Left navigation and live crew sidebar.
 struct SidebarView: View {
@@ -137,6 +138,11 @@ struct SidebarView: View {
             ForEach(model.seatSnapshots) { snapshot in
                 seatRow(snapshot)
             }
+            .onPreferenceChange(AgentRowHeightKey.self) { heights in
+                if heights != model.agentRowHeights {
+                    model.agentRowHeights = heights
+                }
+            }
 
             if model.focusedSeatID != nil {
                 Button {
@@ -156,70 +162,149 @@ struct SidebarView: View {
     private func seatRow(_ snapshot: SeatSnapshot) -> some View {
         let isFocused = (model.focusedSeatID == snapshot.id)
         let seatColor = DeckTheme.color(for: snapshot.descriptor.accent)
+        let rowHeight = model.agentRowHeights[snapshot.id] ?? 44
 
-        return Button {
-            model.toggleSidebarSeat(snapshot.id)
-        } label: {
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 8) {
-                    Image(systemName: snapshot.descriptor.symbolName)
-                        .font(.system(size: 12, weight: .semibold))
+        return VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 8) {
+                Image(systemName: "line.3.horizontal")
+                    .font(.system(size: 9, weight: .bold))
+                    .foregroundStyle(.tertiary)
+                    .frame(width: 10)
+                    .help("Drag to reorder")
+
+                Image(systemName: snapshot.descriptor.symbolName)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(seatColor)
+                    .frame(width: 16)
+
+                Text(snapshot.descriptor.displayName)
+                    .font(.subheadline.weight(isFocused ? .semibold : .regular))
+                    .foregroundStyle(.primary)
+
+                Spacer(minLength: 4)
+
+                if snapshot.pendingCount > 0 {
+                    Text("\(snapshot.pendingCount)")
+                        .font(.caption2.monospacedDigit().weight(.bold))
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 1)
+                        .background(seatColor.opacity(0.24))
                         .foregroundStyle(seatColor)
-                        .frame(width: 16)
-
-                    Text(snapshot.descriptor.displayName)
-                        .font(.subheadline.weight(isFocused ? .semibold : .regular))
-                        .foregroundStyle(.primary)
-
-                    Spacer(minLength: 4)
-
-                    if snapshot.pendingCount > 0 {
-                        Text("\(snapshot.pendingCount)")
-                            .font(.caption2.monospacedDigit().weight(.bold))
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 1)
-                            .background(seatColor.opacity(0.24))
-                            .foregroundStyle(seatColor)
-                            .clipShape(Capsule())
-                    }
-
-                    if let turn = model.turnModel(for: snapshot.id) {
-                        TurnActivityDot(grok: turn, presence: snapshot.state.presence)
-                            .help("\(snapshot.state.presence.label) • \(snapshot.descriptor.deliveryMode.badgeLabel)")
-                    } else {
-                        Circle()
-                            .fill(DeckTheme.presenceColor(snapshot.state.presence))
-                            .frame(width: 7, height: 7)
-                            .help("\(snapshot.state.presence.label) • \(snapshot.descriptor.deliveryMode.badgeLabel)")
-                    }
+                        .clipShape(Capsule())
                 }
 
-                if let statusText = snapshot.state.statusText, !statusText.isEmpty {
-                    Text(statusText)
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .padding(.leading, 24)
-                } else if snapshot.descriptor.deliveryMode == .pullOnlyMCP {
-                    Text("Pull-only MCP")
-                        .font(.caption2)
-                        .foregroundStyle(.tertiary)
-                        .padding(.leading, 24)
+                if let turn = model.turnModel(for: snapshot.id) {
+                    TurnActivityDot(grok: turn, presence: snapshot.state.presence)
+                        .help("\(snapshot.state.presence.label) • \(snapshot.descriptor.deliveryMode.badgeLabel)")
+                } else {
+                    Circle()
+                        .fill(DeckTheme.presenceColor(snapshot.state.presence))
+                        .frame(width: 7, height: 7)
+                        .help("\(snapshot.state.presence.label) • \(snapshot.descriptor.deliveryMode.badgeLabel)")
                 }
             }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 6)
-            .background(
-                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .fill(isFocused ? seatColor.opacity(0.16) : Color.clear)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .stroke(isFocused ? seatColor.opacity(0.5) : Color.clear, lineWidth: 1)
-            )
-            .contentShape(Rectangle())
+
+            if let statusText = snapshot.state.statusText, !statusText.isEmpty {
+                Text(statusText)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .padding(.leading, 42)
+            } else if snapshot.descriptor.deliveryMode == .pullOnlyMCP {
+                Text("Pull-only MCP")
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
+                    .padding(.leading, 42)
+            }
         }
-        .buttonStyle(.plain)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 6)
+        .background(
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .fill(isFocused ? seatColor.opacity(0.16) : Color.clear)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .stroke(isFocused ? seatColor.opacity(0.5) : Color.clear, lineWidth: 1)
+        )
+        .contentShape(Rectangle())
+        .onTapGesture {
+            model.toggleSidebarSeat(snapshot.id)
+        }
+        .onDrag {
+            model.beginAgentDrag(snapshot.id)
+            return NSItemProvider(object: snapshot.id as NSString)
+        } preview: {
+            Text(snapshot.descriptor.displayName)
+                .font(.subheadline.weight(.semibold))
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .fill(DeckTheme.cardBackground)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .stroke(seatColor.opacity(0.7), lineWidth: 1)
+                )
+        }
+        .onDrop(
+            of: [.plainText, .utf8PlainText, .text],
+            delegate: AgentReorderDropDelegate(targetID: snapshot.id, rowHeight: rowHeight, model: model)
+        )
+        .background(
+            GeometryReader { geo in
+                Color.clear.preference(key: AgentRowHeightKey.self, value: [snapshot.id: geo.size.height])
+            }
+        )
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isButton)
+        .accessibilityLabel(snapshot.descriptor.displayName)
+        .accessibilityHint("Drag to reorder")
+        .accessibilityAction(.default) {
+            model.toggleSidebarSeat(snapshot.id)
+        }
+    }
+}
+
+/// Heights of the agent rows, so a drag can tell the top of a row from the bottom.
+private struct AgentRowHeightKey: PreferenceKey {
+    static var defaultValue: [String: CGFloat] = [:]
+
+    static func reduce(value: inout [String: CGFloat], nextValue: () -> [String: CGFloat]) {
+        value.merge(nextValue(), uniquingKeysWith: { $1 })
+    }
+}
+
+/// Drops one agent row onto another and asks the model to move it.
+private struct AgentReorderDropDelegate: DropDelegate {
+    let targetID: String
+    let rowHeight: CGFloat
+    let model: DeckViewModel
+
+    func validateDrop(info: DropInfo) -> Bool {
+        model.draggingSeatID != nil
+    }
+
+    func dropEntered(info: DropInfo) {
+        move(with: info)
+    }
+
+    func dropUpdated(info: DropInfo) -> DropProposal? {
+        move(with: info)
+        return DropProposal(operation: .move)
+    }
+
+    func performDrop(info: DropInfo) -> Bool {
+        move(with: info)
+        model.finishAgentDrag()
+        return true
+    }
+
+    private func move(with info: DropInfo) {
+        let height = rowHeight > 1 ? rowHeight : 44
+        let fraction = min(max(info.location.y / height, 0), 1)
+        model.reorderDraggedAgent(relativeTo: targetID, after: fraction > 0.5, fraction: fraction)
     }
 }
 

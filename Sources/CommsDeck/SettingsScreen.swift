@@ -24,6 +24,10 @@ struct SettingsView: View {
     let onRebuildAndRestart: () -> Void
     /// Whether Comms Deck opens at login.
     @ObservedObject var loginItem: LoginItemModel
+    /// The longest one reply may take, in minutes, or `nil` for no limit.
+    let replyTimeLimit: Int?
+    /// Saves a new reply time limit.
+    let onSetReplyTimeLimit: (Int?) -> Void
 
     var body: some View {
         ScrollView {
@@ -44,6 +48,8 @@ struct SettingsView: View {
                     onRebuildAndRestart: onRebuildAndRestart,
                     loginItem: loginItem
                 )
+
+                ReplyTimeLimitCard(minutes: replyTimeLimit, setMinutes: onSetReplyTimeLimit)
 
                 StartOverCard(onReset: onReset, rebuildsFromSource: rebuildsFromSource, isRebuilding: isRebuilding)
             }

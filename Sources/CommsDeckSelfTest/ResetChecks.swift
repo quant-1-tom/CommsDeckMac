@@ -27,7 +27,7 @@ let resetChecks: [Check] = [
             "config/sessions/grok.json", "config/workspace-grok.txt",
         ]
         let kept = [
-            "grok/bin/grok", "codex/auth.json", "codex/config.toml", "github/bin/gh", "config/github-repos.json", "config/unknown.txt",
+            "grok/bin/grok", "codex/auth.json", "codex/config.toml", "github/bin/gh", "config/github-repos.json", "config/agent-order.json", "config/unknown.txt",
         ]
         for file in cleared + kept { try writeFile(file, in: root) }
 

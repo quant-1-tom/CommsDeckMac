@@ -157,6 +157,20 @@ final class DeckViewModel: ObservableObject {
         }
     }
 
+    /// Saves the longest a reply may take. Applies from the next reply.
+    func setReplyTimeLimit(_ minutes: Int?) {
+        do {
+            try ReplyTimeLimit.save(minutes, root: mailbox.root)
+            replyTimeLimit = minutes
+        } catch {
+            let failed = NSAlert()
+            failed.messageText = "Could not save the reply time limit"
+            failed.informativeText = error.localizedDescription
+            failed.alertStyle = .critical
+            failed.runModal()
+        }
+    }
+
     /// Rebuilds the project copy from source, then restarts. Messages, sign-ins and settings are kept.
     func rebuildAndRestart() {
         guard !isRebuilding, let source = DevAppRebuild.sourceRoot(for: Bundle.main.bundleURL) else { return }
@@ -296,6 +310,9 @@ final class DeckViewModel: ObservableObject {
     /// Whether Comms Deck opens when you log in.
     let loginItem = LoginItemModel()
 
+    /// The longest one reply may take, in minutes, or `nil` for no limit.
+    @Published private(set) var replyTimeLimit: Int?
+
     /// GitHub sign-in. Not an agent: it has no seat, only an account.
     let githubAccounts: AccountsModel
 
@@ -310,6 +327,14 @@ final class DeckViewModel: ObservableObject {
 
     private let mailbox: Mailbox
     private let traces: TurnTraceStore
+    private let agentOrderStore: AgentOrderStore
+    /// Saved sidebar order, including agents that are not connected right now.
+    private var agentOrder: [String]
+    /// Seat being dragged in the agents list. Nil when nothing is dragging.
+    private(set) var draggingSeatID: String?
+
+    /// Measured height of each agent row, so a drag can tell its top from its bottom.
+    @Published var agentRowHeights: [String: CGFloat] = [:]
     private var traceCache: [String: GrokTurnTrace] = [:]
     private var timer: Timer?
 
@@ -317,6 +342,9 @@ final class DeckViewModel: ObservableObject {
         self.mailbox = mailbox
         self.mailboxPath = mailbox.root.path
         self.traces = TurnTraceStore(root: mailbox.root)
+        let orderStore = AgentOrderStore(root: mailbox.root)
+        self.agentOrderStore = orderStore
+        self.agentOrder = orderStore.load()
         let grokCLI = GrokCLI.appOwned()
         let codexCLI = CodexCLI.appOwned()
         self.accounts = AccountsModel(cli: grokCLI)
@@ -326,6 +354,7 @@ final class DeckViewModel: ObservableObject {
         self.github.start()
         self.grok = AgentTurnModel(mailbox: mailbox, dispatcher: GrokDispatcher(mailbox: mailbox, cli: grokCLI))
         self.codex = AgentTurnModel(mailbox: mailbox, dispatcher: CodexDispatcher(mailbox: mailbox, cli: codexCLI))
+        self.replyTimeLimit = ReplyTimeLimit.minutes(root: mailbox.root)
         refresh()
         grok.start()
         codex.start()
@@ -414,12 +443,19 @@ final class DeckViewModel: ObservableObject {
         // Only agents that have been set up appear. The rest of the catalog stays hidden
         // until it checks in over MCP or is connected from the Accounts screen.
         let configured = mailbox.configuredSeatIDs()
-        seatSnapshots = configured.map { seatID in
+        let ordered = AgentOrder.applying(configured, preferred: agentOrder)
+        let next = ordered.map { seatID in
             SeatSnapshot(
                 descriptor: Seats.descriptor(for: seatID),
                 state: mailbox.seatState(for: seatID),
                 pendingCount: mailbox.pendingCount(for: seatID)
             )
+        }
+        if next != seatSnapshots {
+            seatSnapshots = next
+        }
+        if let draggingSeatID, !ordered.contains(draggingSeatID) {
+            self.draggingSeatID = nil
         }
         ownerPendingCount = mailbox.pendingCount(for: Seats.owner)
 
@@ -570,6 +606,31 @@ final class DeckViewModel: ObservableObject {
     }
 
     /// Focuses or clears a seat filter from the left sidebar, and jumps to Comms.
+    /// Starts a drag in the agents list. The row order updates as the pointer moves.
+    func beginAgentDrag(_ seatID: String) {
+        draggingSeatID = seatID
+    }
+
+    /// Places the dragged agent before or after `targetID`. `fraction` is how far down that row the pointer is, from 0 to 1.
+    func reorderDraggedAgent(relativeTo targetID: String, after: Bool, fraction: CGFloat) {
+        guard let source = draggingSeatID, source != targetID else { return }
+        let visible = seatSnapshots.map(\.id)
+        guard let from = visible.firstIndex(of: source),
+              let to = visible.firstIndex(of: targetID),
+              AgentOrder.shouldMove(from: from, to: to, after: after, fraction: Double(fraction)) else { return }
+        let moved = AgentOrder.moving(source, in: visible, relativeTo: targetID, after: after)
+        guard moved != visible else { return }
+        let byID = Dictionary(uniqueKeysWithValues: seatSnapshots.map { ($0.id, $0) })
+        seatSnapshots = moved.compactMap { byID[$0] }
+        agentOrder = AgentOrder.replacingVisible(agentOrder, with: moved)
+        agentOrderStore.save(agentOrder)
+    }
+
+    /// Ends the drag. The order is already saved.
+    func finishAgentDrag() {
+        draggingSeatID = nil
+    }
+
     func toggleSidebarSeat(_ seatID: String) {
         if focusedSeatID == seatID {
             focusedSeatID = nil

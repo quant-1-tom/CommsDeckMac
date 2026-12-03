@@ -82,7 +82,9 @@ struct SecondarySurfaceCenterView: View {
                             rebuildsFromSource: model.resetRebuildsFromSource,
                             isRebuilding: model.isRebuilding,
                             onRebuildAndRestart: { model.rebuildAndRestart() },
-                            loginItem: model.loginItem
+                            loginItem: model.loginItem,
+                            replyTimeLimit: model.replyTimeLimit,
+                            onSetReplyTimeLimit: { model.setReplyTimeLimit($0) }
                         )
                     case .comms, .github:
                         EmptyView()

@@ -22,7 +22,8 @@ public final class CodexDispatcher: @unchecked Sendable, SeatTurnDispatcher {
     private let tools: AgentToolStore
     private let sessions: CodexSessionStore
     public let workspace: URL
-    private let turnTimeout: TimeInterval
+    /// Fixed for tests. `nil` reads the owner's saved reply time limit at the start of each reply.
+    private let turnTimeout: TimeInterval?
 
     private let lock = NSLock()
     private var isRunning = false
@@ -31,7 +32,7 @@ public final class CodexDispatcher: @unchecked Sendable, SeatTurnDispatcher {
         mailbox: Mailbox,
         cli: CodexCLI,
         workspace: URL? = nil,
-        turnTimeout: TimeInterval = 300
+        turnTimeout: TimeInterval? = nil
     ) {
         self.mailbox = mailbox
         self.cli = cli
@@ -158,6 +159,6 @@ public final class CodexDispatcher: @unchecked Sendable, SeatTurnDispatcher {
             workspace: workspace,
             policy: briefing.policy
         )
-        return cli.runTurn(request, timeout: turnTimeout, onProgress: onProgress)
+        return cli.runTurn(request, timeout: turnTimeout ?? ReplyTimeLimit.seconds(root: mailbox.root), onProgress: onProgress)
     }
 }
