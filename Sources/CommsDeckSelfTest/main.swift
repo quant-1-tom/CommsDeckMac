@@ -13,5 +13,5 @@ if CommandLine.arguments.contains("--live-grok") {
     exit(runLiveGrokCheck())
 }
 
-let failures = runChecks(mailboxChecks + mcpChecks + systemChecks + seatConfigurationChecks + grokChecks + dispatchChecks + codexChecks + workspaceChecks)
+let failures = runChecks(mailboxChecks + mcpChecks + systemChecks + seatConfigurationChecks + grokChecks + dispatchChecks + codexChecks + workspaceChecks + githubChecks)
 exit(failures == 0 ? 0 : 1)

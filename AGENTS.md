@@ -7,6 +7,9 @@ Read `HANDOFF.md` first. It describes the layout, the commands, and the open ite
 - Read, print, copy, or store the Grok or Codex sign-in tokens, or any file that holds them
   (`grok/auth.json`, `codex/auth.json`, and similar). Do not paste them into notes, logs, or code.
 - Write a sign-in link or one-time code to a log, a note, a file in the repository, or a commit.
+- Use the owner's GitHub sign-in to push, force-push, delete a branch, repository or release, change
+  repository visibility, or edit settings, unless the owner asked for that action. Never run
+  `gh auth token`, `gh auth status --show-token`, or anything else that prints the token.
 - Turn on tools for an agent that the owner did not ask for. Tools start off by default.
 - Install or run a third-party script or program without the owner's explicit confirmation.
   This includes the installers at `chatgpt.com/codex` and `x.ai/cli`.

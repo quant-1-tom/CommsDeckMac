@@ -186,6 +186,8 @@ final class DeckViewModel: ObservableObject {
 
     /// Sign-in state for Codex.
     let codexAccounts: AccountsModel
+    /// GitHub sign-in. Not an agent: it has no seat, only an account.
+    let githubAccounts: AccountsModel
 
     /// Answers notes sent to Grok, and holds its tool switches.
     let grok: AgentTurnModel
@@ -206,6 +208,7 @@ final class DeckViewModel: ObservableObject {
         let codexCLI = CodexCLI.appOwned()
         self.accounts = AccountsModel(cli: grokCLI)
         self.codexAccounts = AccountsModel(cli: codexCLI)
+        self.githubAccounts = AccountsModel(cli: GitHubCLI.appOwned())
         self.grok = AgentTurnModel(mailbox: mailbox, dispatcher: GrokDispatcher(mailbox: mailbox, cli: grokCLI))
         self.codex = AgentTurnModel(mailbox: mailbox, dispatcher: CodexDispatcher(mailbox: mailbox, cli: codexCLI))
         refresh()
@@ -222,6 +225,7 @@ final class DeckViewModel: ObservableObject {
         // Catch accounts that were already signed in before this launch.
         accounts.refresh()
         codexAccounts.refresh()
+        githubAccounts.refresh()
 
         timer = Timer.scheduledTimer(withTimeInterval: DeckViewModel.refreshInterval, repeats: true) { [weak self] _ in
             Task { @MainActor in

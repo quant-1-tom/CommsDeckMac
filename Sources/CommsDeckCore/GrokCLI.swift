@@ -190,6 +190,8 @@ public final class GrokLoginSession: @unchecked Sendable {
     private var failureHint: String?
     private var wasCancelled = false
     private var timedOut = false
+    /// A one-time code that arrived before the link. Some CLIs print it first.
+    private var pendingCode: String?
 
     /// - Parameters:
     ///   - cli: The CLI to run.
@@ -211,17 +213,18 @@ public final class GrokLoginSession: @unchecked Sendable {
         queue.async { [self] in
             guard !currentState.isInProgress else { return }
             guard cli.isInstalled else {
-                transition(to: .failed("The Grok CLI is not installed at \(cli.executableURL.path)."))
+                transition(to: .failed("The command-line tool is not installed at \(cli.executableURL.path)."))
                 return
             }
 
             wasCancelled = false
             timedOut = false
             failureHint = nil
+            pendingCode = nil
             lineBuffer = Data()
             transition(to: .starting)
 
-            let process = cli.makeProcess(arguments: ["login", "--device-auth"])
+            let process = cli.makeProcess(arguments: cli.loginArguments)
             // One pipe for both streams: the link arrives on stderr, errors may use either.
             let pipe = Pipe()
             process.standardOutput = pipe
@@ -247,7 +250,7 @@ public final class GrokLoginSession: @unchecked Sendable {
                 try process.run()
             } catch {
                 pipe.fileHandleForReading.readabilityHandler = nil
-                transition(to: .failed("Could not start the Grok CLI: \(error.localizedDescription)"))
+                transition(to: .failed("Could not start the command-line tool: \(error.localizedDescription)"))
                 return
             }
             self.process = process
@@ -298,15 +301,21 @@ public final class GrokLoginSession: @unchecked Sendable {
 
         if let link = Self.firstHTTPSURL(in: trimmed) {
             if case .starting = currentState {
-                transition(to: .awaitingBrowser(link, code: nil))
+                transition(to: .awaitingBrowser(link, code: pendingCode))
             }
             return  // never keep a line that holds the link
         }
 
-        // Some CLIs print a one-time code on its own line after the link.
-        if case .awaitingBrowser(let link, nil) = currentState, let code = Self.oneTimeCode(in: trimmed) {
-            transition(to: .awaitingBrowser(link, code: code))
-            return
+        // Some CLIs print a one-time code after the link, others before it.
+        if let code = Self.oneTimeCode(in: trimmed) {
+            if case .awaitingBrowser(let link, nil) = currentState {
+                transition(to: .awaitingBrowser(link, code: code))
+                return
+            }
+            if case .starting = currentState {
+                pendingCode = code
+                return
+            }
         }
 
         // Remember lines that look like a reason, so a failure can say why.
@@ -331,7 +340,7 @@ public final class GrokLoginSession: @unchecked Sendable {
                     if case .signedIn(let summary) = status {
                         transition(to: .signedIn(summary: summary))
                     } else {
-                        transition(to: .failed("Sign-in finished, but the Grok CLI still shows no account."))
+                        transition(to: .failed("Sign-in finished, but the command-line tool still shows no account."))
                     }
                 }
             }
@@ -340,13 +349,19 @@ public final class GrokLoginSession: @unchecked Sendable {
         }
     }
 
-    /// A one-time device code such as `GQOJ-1EWOS`, when the whole line is one.
+    /// A one-time device code such as `GQOJ-1EWOS`: a line that is only the code, or a
+    /// line about a "one-time code" such as `! One-time code (GQOJ-1EWOS) copied to clipboard`.
     public static func oneTimeCode(in line: String) -> String? {
         let candidate = line.trimmingCharacters(in: .whitespaces)
-        guard candidate.range(of: #"^[A-Z0-9]{4,}-[A-Z0-9]{4,}$"#, options: .regularExpression) != nil else {
-            return nil
+        let codePattern = #"[A-Z0-9]{4,}-[A-Z0-9]{4,}"#
+        if candidate.range(of: "^" + codePattern + "$", options: .regularExpression) != nil {
+            return candidate
         }
-        return candidate
+        if candidate.lowercased().contains("one-time code"),
+           let range = candidate.range(of: codePattern, options: .regularExpression) {
+            return String(candidate[range])
+        }
+        return nil
     }
 
     /// Finds the first `https://` link in a line. Other schemes are ignored, so

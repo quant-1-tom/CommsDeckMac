@@ -21,6 +21,9 @@ public protocol AgentCLI: Sendable {
     /// Whether the executable exists and can be run.
     var isInstalled: Bool { get }
 
+    /// The arguments that start a browser sign-in.
+    var loginArguments: [String] { get }
+
     /// Builds a configured, not yet started, `Process` for `arguments`.
     func makeProcess(arguments: [String], extraEnvironment: [String: String]) -> Process
 
@@ -33,6 +36,9 @@ public protocol AgentCLI: Sendable {
 }
 
 public extension AgentCLI {
+
+    /// Grok and Codex both sign in with `login --device-auth`.
+    var loginArguments: [String] { ["login", "--device-auth"] }
 
     /// A process for `arguments` with no extra environment.
     func makeProcess(arguments: [String]) -> Process {

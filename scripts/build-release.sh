@@ -17,7 +17,7 @@ set -euo pipefail
 
 cd "$(dirname "$0")/.."
 
-VERSION="0.1.0"
+VERSION="0.2.0"
 VOLUME_NAME="Comms Deck ${VERSION}"
 DIST_DIR="dist"
 STAGE_DIR="${DIST_DIR}/stage"

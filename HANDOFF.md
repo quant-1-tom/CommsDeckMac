@@ -11,6 +11,8 @@ A native macOS app (SwiftUI, Swift 5 language mode, macOS 13+). The owner and AI
 - **Grok** through the Grok command-line tool (`grok -p ... --output-format streaming-json`).
 - **Codex** through the Codex command-line tool (`codex exec --json`).
 
+GitHub is an account, not an agent: the Accounts screen can sign in and out of it through `gh`.
+
 Each agent's turn runs in the background and posts its reply back as a note.
 
 ## Layout
@@ -39,6 +41,8 @@ scripts/
   arguments and parsing, and the loop that answers notes.
 - `CommsDeckCore/CodexCLI.swift`, `CodexTurn.swift`, `CodexSandbox.swift`, `CodexDispatcher.swift`:
   the same for Codex.
+- `CommsDeckCore/GitHubCLI.swift`, `CommsDeck/GitHubCard.swift`: GitHub sign-in through `gh`. It reuses
+  `GrokLoginSession`, which parses the one-time code and link for all three CLIs.
 - `CommsDeckCore/AgentTools.swift`: the tool switches (`AgentCapability`) and the CLI arguments they produce.
 - `CommsDeckCore/AgentSandbox.swift`: the list of paths that Codex's sandbox denies, and the
   per-CLI secret files. Grok no longer uses a sandbox profile (see Decisions).
@@ -57,7 +61,7 @@ All under `~/Library/Application Support/CommsDeck` (override with `COMMS_DECK_H
 
 ```sh
 swift build --disable-sandbox                       # add --disable-sandbox when run inside another sandbox
-.build/debug/CommsDeckSelfTest                      # expect "N passed, 0 failed" (115 at last count)
+.build/debug/CommsDeckSelfTest                      # expect "N passed, 0 failed" (122 at last count)
 SWIFTPM_FLAGS="--disable-sandbox" scripts/make-app.sh
 SWIFTPM_FLAGS="--disable-sandbox" scripts/build-release.sh
 ```
@@ -74,6 +78,9 @@ Overrides used by the self-checks: `COMMS_DECK_HOME`, `COMMS_DECK_GROK_HOME`, `C
   runs a copy of the binary from there. Verified with the real CLI (0.173.0).
 - **Each CLI's own folder is not blocked whole.** A blocked folder stops the CLI from starting, so
   only the sign-in files are blocked.
+- **The GitHub sign-in is the Mac's own.** `gh` is run with its usual settings and the token stays in the
+  keychain, so the card matches Terminal. Signing out in the app signs out there too. The app removes
+  `GH_TOKEN` and similar variables from the environment so it only reports the stored login.
 - **Private notes are never taken by an agent.** They stay in the inbox.
 - **Shell commands are approved per command.** A headless turn cannot approve one, so commands with
   `$VAR` or `$(...)` are refused. The app's briefing tells agents to use literal paths.
@@ -100,3 +107,10 @@ Overrides used by the self-checks: `COMMS_DECK_HOME`, `COMMS_DECK_GROK_HOME`, `C
 7. **Not checked visually.** No one has looked at the window since the Accounts changes.
 8. **Not signed or notarized.** The download needs the first-open steps in the README.
 9. **Apple silicon only.** Intel Macs are not built or tested.
+10. **GitHub sign-in and sign-out not run end to end.** The status check ran against the real `gh`, and
+    the start of the real browser sign-in was observed (it prints `! One-time code (XXXX-XXXX) copied to
+    clipboard`, then `Open this URL to continue in your web browser: https://github.com/login/device`,
+    and also copies the code to the clipboard). Completing a sign-in and the `gh auth logout` call have
+    only run against a fake `gh`.
+11. **GitHub sign-in is shared with agents.** An agent with shell access can use it. A narrower token or a
+    separate machine account would be safer; not built.

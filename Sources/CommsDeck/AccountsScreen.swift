@@ -25,6 +25,7 @@ struct AccountsView: View {
     @ObservedObject var grok: AgentTurnModel
     @ObservedObject var codexAccounts: AccountsModel
     @ObservedObject var codex: AgentTurnModel
+    @ObservedObject var githubAccounts: AccountsModel
     /// Where Grok works. Shown on its card.
     let grokFolder: AgentFolder
 
@@ -57,12 +58,15 @@ struct AccountsView: View {
                     signInNote: "Notes you send to Codex in the Comms feed are answered here. Each answer is posted back as a note from Codex.",
                     toolsFootnote: "Codex reads and edits through its shell, so \u{201C}Read files\u{201D} and \u{201C}Create and edit files\u{201D} let it run commands inside its sandbox. \u{201C}Run shell commands\u{201D} also allows network access."
                 )
+
+                GitHubAccountCard(accounts: githubAccounts)
             }
             .padding(.bottom, 16)
         }
         .onAppear {
             accounts.refresh()
             codexAccounts.refresh()
+            githubAccounts.refresh()
         }
     }
 }
