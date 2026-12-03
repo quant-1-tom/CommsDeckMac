@@ -265,6 +265,42 @@ public final class Mailbox {
         return reports
     }
 
+    // MARK: - Deleting a Note
+
+    /// Removes one note from this Mac's history: its line in the message log, its delivery
+    /// records, and any copy still waiting in an inbox or already taken from one. Returns
+    /// whether anything was removed. An id that is not a note id is refused.
+    ///
+    /// This cannot reach into an agent's own memory: an agent that already read the note
+    /// keeps what it remembers.
+    @discardableResult
+    public func deleteNote(id: String) throws -> Bool {
+        guard TurnTraceStore.isSafeNoteID(id) else {
+            throw CocoaError(.fileWriteInvalidFileName)
+        }
+        let decoder = JSONDecoder()
+        var removed = try JsonLinesStore.removeLines(from: messagesLogFile, fileManager: fileManager) { line in
+            (try? decoder.decode(Note.self, from: line))?.id == id
+        }
+        try JsonLinesStore.removeLines(from: eventsLogFile, fileManager: fileManager) { line in
+            (try? decoder.decode(DeliveryEvent.self, from: line))?.noteID == id
+        }
+        for base in ["inbox", "delivered"] {
+            let folders = (try? fileManager.contentsOfDirectory(
+                at: root.appendingPathComponent(base, isDirectory: true),
+                includingPropertiesForKeys: nil
+            )) ?? []
+            for folder in folders {
+                let file = folder.appendingPathComponent("\(id).json")
+                if fileManager.fileExists(atPath: file.path) {
+                    try fileManager.removeItem(at: file)
+                    removed += 1
+                }
+            }
+        }
+        return removed > 0
+    }
+
     // MARK: - Seat State Management
 
     /// Reads the current `SeatState` for `seat`, or returns `SeatState.initial(for:)` if none is saved yet.

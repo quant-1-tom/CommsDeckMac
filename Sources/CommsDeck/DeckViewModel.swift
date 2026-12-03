@@ -505,6 +505,47 @@ final class DeckViewModel: ObservableObject {
         }
     }
 
+    /// The message whose text was just copied, so its button can say "Copied" for a moment.
+    @Published private(set) var copiedMessageID: String?
+
+    /// Copies a message's text to the clipboard.
+    func copyMessage(_ noteID: String) {
+        guard let entry = entries.first(where: { $0.id == noteID }) else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(entry.note.text, forType: .string)
+        copiedMessageID = noteID
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 1_600_000_000)
+            if self?.copiedMessageID == noteID { self?.copiedMessageID = nil }
+        }
+    }
+
+    /// Asks first, then removes one message from this Mac's history, with its saved reasoning.
+    func confirmAndDeleteMessage(_ noteID: String) {
+        let question = NSAlert()
+        question.messageText = "Delete this message?"
+        question.informativeText = "It is removed from this Mac\u{2019}s history, with its saved reasoning if it has any. An agent that already read it keeps its own memory of it. This cannot be undone."
+        question.alertStyle = .warning
+        question.addButton(withTitle: "Delete")
+        question.addButton(withTitle: "Cancel")
+        question.buttons.first?.hasDestructiveAction = true
+        guard question.runModal() == .alertFirstButtonReturn else { return }
+
+        do {
+            try mailbox.deleteNote(id: noteID)
+            traces.delete(noteID: noteID)
+            traceCache[noteID] = nil
+            expandedNoteIDs.remove(noteID)
+            refresh()
+        } catch {
+            let failed = NSAlert()
+            failed.messageText = "Could not delete the message"
+            failed.informativeText = error.localizedDescription
+            failed.alertStyle = .critical
+            failed.runModal()
+        }
+    }
+
     /// The saved reasoning for a reply. Read from disk once, then kept.
     func trace(for noteID: String) -> GrokTurnTrace? {
         if let cached = traceCache[noteID] { return cached }

@@ -242,6 +242,33 @@ struct CommsFeedView: View {
           }
           .buttonStyle(.plain)
 
+          // Copy and delete, at the foot of every message.
+          HStack(spacing: 14) {
+              Spacer()
+              let copied = model.copiedMessageID == entry.id
+              Button {
+                  model.copyMessage(entry.id)
+              } label: {
+                  Label(copied ? "Copied" : "Copy", systemImage: copied ? "checkmark" : "doc.on.doc")
+                      .font(.caption2.weight(.medium))
+              }
+              .buttonStyle(.plain)
+              .foregroundStyle(copied ? Color.green : Color.secondary)
+              .help("Copy this message")
+
+              Button {
+                  model.confirmAndDeleteMessage(entry.id)
+              } label: {
+                  Image(systemName: "trash")
+                      .font(.caption)
+              }
+              .buttonStyle(.plain)
+              .foregroundStyle(Color.red)
+              .help("Delete this message")
+          }
+          .padding(.horizontal, 12)
+          .padding(.bottom, 8)
+
           if isExpanded, let trace = model.trace(for: entry.id) {
               Divider().overlay(DeckTheme.subtleBorder)
               reasoningPanel(trace, noteID: entry.id)
@@ -257,6 +284,10 @@ struct CommsFeedView: View {
             RoundedRectangle(cornerRadius: 10, style: .continuous)
                 .stroke(isSelected ? DeckTheme.accentBorder : DeckTheme.subtleBorder, lineWidth: 1)
         )
+        .contextMenu {
+            Button("Copy Message") { model.copyMessage(entry.id) }
+            Button("Delete Message\u{2026}", role: .destructive) { model.confirmAndDeleteMessage(entry.id) }
+        }
     }
 
     // MARK: - Reasoning

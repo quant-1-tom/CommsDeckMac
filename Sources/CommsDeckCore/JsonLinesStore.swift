@@ -31,18 +31,12 @@ enum JsonLinesStore {
         var lineData = try encoder.encode(value)
         lineData.append(0x0A) // '\n'
 
-        let fd = Darwin.open(fileURL.path, O_CREAT | O_WRONLY | O_APPEND, S_IRUSR | S_IWUSR | S_IRGRP | S_IROTH)
-        guard fd >= 0 else {
-            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
-        }
-        defer { Darwin.close(fd) }
-
-        // Acquire an exclusive advisory lock before writing so concurrent MCP processes
-        // never interleave partial lines. Note: `Darwin` exports both `struct flock`
-        // and `func flock(_:_:)` — binding the function signature disambiguates cleanly.
-        let flockFile: (Int32, Int32) -> Int32 = flock
-        _ = flockFile(fd, LOCK_EX)
-        defer { _ = flockFile(fd, LOCK_UN) }
+        // An exclusive advisory lock keeps concurrent MCP processes from interleaving partial
+        // lines. The lock is taken on the file that is on disk now: if a rewrite replaced the
+        // file while this waited, it reopens the new one, so a note is never written to a
+        // file that no longer exists.
+        let fd = try lockedDescriptor(for: fileURL, flags: O_WRONLY | O_APPEND)
+        defer { unlockAndClose(fd) }
 
         try lineData.withUnsafeBytes { rawBuffer in
             guard let baseAddress = rawBuffer.baseAddress else { return }
@@ -56,6 +50,81 @@ enum JsonLinesStore {
                 written += result
             }
         }
+    }
+
+    /// `Darwin` exports both `struct flock` and `func flock(_:_:)`; binding the function
+    /// signature disambiguates cleanly.
+    private static let flockFile: (Int32, Int32) -> Int32 = flock
+
+    /// Opens `fileURL` (creating it if needed), takes the exclusive lock, and returns the
+    /// descriptor once it is certain to refer to the file currently at that path.
+    private static func lockedDescriptor(for fileURL: URL, flags: Int32) throws -> Int32 {
+        while true {
+            let fd = Darwin.open(fileURL.path, flags | O_CREAT, S_IRUSR | S_IWUSR | S_IRGRP | S_IROTH)
+            guard fd >= 0 else {
+                throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+            }
+            _ = flockFile(fd, LOCK_EX)
+            var held = Darwin.stat()
+            var onDisk = Darwin.stat()
+            if Darwin.fstat(fd, &held) == 0,
+               lstat(fileURL.path, &onDisk) == 0,
+               held.st_ino == onDisk.st_ino, held.st_dev == onDisk.st_dev {
+                return fd
+            }
+            // The file was replaced while waiting for the lock. Try again on the new one.
+            _ = flockFile(fd, LOCK_UN)
+            Darwin.close(fd)
+        }
+    }
+
+    private static func unlockAndClose(_ fd: Int32) {
+        _ = flockFile(fd, LOCK_UN)
+        Darwin.close(fd)
+    }
+
+    /// Removes every line for which `shouldRemove` is true, and returns how many were removed.
+    ///
+    /// Lines that cannot be read are kept untouched. The rest are written to a new file that
+    /// replaces the old one in a single step, while the lock is held, so a reader sees either
+    /// the old file or the new one and never half of it.
+    @discardableResult
+    static func removeLines(
+        from fileURL: URL,
+        where shouldRemove: (Data) -> Bool,
+        fileManager: FileManager = .default
+    ) throws -> Int {
+        guard fileManager.fileExists(atPath: fileURL.path) else { return 0 }
+        let fd = try lockedDescriptor(for: fileURL, flags: O_RDWR)
+        defer { unlockAndClose(fd) }
+
+        let contents = try Data(contentsOf: fileURL)
+        var kept = Data()
+        var removed = 0
+        for line in contents.split(separator: 0x0A, omittingEmptySubsequences: true) {
+            let lineData = Data(line)
+            if shouldRemove(lineData) {
+                removed += 1
+            } else {
+                kept.append(lineData)
+                kept.append(0x0A)
+            }
+        }
+        guard removed > 0 else { return 0 }
+
+        let temporary = fileURL.deletingLastPathComponent()
+            .appendingPathComponent(".\(fileURL.lastPathComponent).\(UUID().uuidString).tmp")
+        do {
+            try kept.write(to: temporary)
+            try fileManager.setAttributes([.posixPermissions: 0o644], ofItemAtPath: temporary.path)
+            guard Darwin.rename(temporary.path, fileURL.path) == 0 else {
+                throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+            }
+        } catch {
+            try? fileManager.removeItem(at: temporary)
+            throw error
+        }
+        return removed
     }
 
     /// Reads and decodes all valid JSON lines from `fileURL` in file order.

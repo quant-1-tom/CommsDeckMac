@@ -221,6 +221,13 @@ public struct TurnTraceStore: Sendable {
         return Set(files.filter { $0.pathExtension == "json" }.map { $0.deletingPathExtension().lastPathComponent })
     }
 
+    /// Deletes the saved trace for one reply. Returns whether there was one to delete.
+    @discardableResult
+    public func delete(noteID: String) -> Bool {
+        guard let url = file(for: noteID), FileManager.default.fileExists(atPath: url.path) else { return false }
+        return (try? FileManager.default.removeItem(at: url)) != nil
+    }
+
     /// Deletes every saved trace and returns how many were removed.
     @discardableResult
     public func deleteAll() -> Int {
