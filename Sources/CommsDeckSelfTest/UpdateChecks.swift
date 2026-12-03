@@ -254,3 +254,25 @@ let updateChecks: [Check] = [
         }
     },
 ]
+
+/// `--live-update`: reads the real GitHub release, downloads it, and installs it over a 0.2.0
+/// stand-in in a temporary folder. The running app is not touched. Needs network access.
+func runLiveUpdateCheck() -> Int32 {
+    do {
+        let folder = try makeUpdateFolder("live")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let target = folder.appendingPathComponent("CommsDeck.app")
+        try makeAppBundle(at: target, version: "0.2.0", marker: "old")
+
+        let release = try awaitValue { try await AppUpdate.latestRelease() }
+        print("Latest release on GitHub: \(release.version)")
+        print("Installing it over a 0.2.0 stand-in at \(target.path)")
+        try awaitValue { try await AppUpdate.install(release, replacing: target) }
+        let installed = try versionInBundle(target)
+        print("Installed app says version \(installed)")
+        return installed == release.version ? 0 : 1
+    } catch {
+        print("Live update check failed: \(error.localizedDescription)")
+        return 1
+    }
+}

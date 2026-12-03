@@ -9,6 +9,10 @@
 
 import Foundation
 
+if CommandLine.arguments.contains("--live-update") {
+    exit(runLiveUpdateCheck())
+}
+
 if CommandLine.arguments.contains("--live-grok") {
     exit(runLiveGrokCheck())
 }
