@@ -353,11 +353,11 @@ public struct GrokTurnProgress: Equatable, Sendable {
             label = "Reading " + fileName(value("target_file", "file_path", "path") ?? "a file")
         case "write":
             label = "Writing " + fileName(value("file_path", "target_file", "path") ?? "a file")
-        case "search_replace", "strreplace", "editnotebook":
+        case "search_replace", "strreplace", "editnotebook", "edit":
             label = "Editing " + fileName(value("file_path", "target_file", "path") ?? "a file")
         case "delete":
             label = "Deleting " + fileName(value("target_file", "file_path", "path") ?? "a file")
-        case "run_terminal_command", "run_terminal_cmd", "shell", "execute":
+        case "run_terminal_command", "run_terminal_cmd", "shell", "execute", "bash":
             label = "Running " + (value("command") ?? "a command")
         case "grep":
             label = "Searching files for " + (value("pattern", "query") ?? "text")

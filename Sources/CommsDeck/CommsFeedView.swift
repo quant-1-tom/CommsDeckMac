@@ -115,7 +115,7 @@ struct CommsFeedView: View {
                             noteCard(entry)
                                 .id(entry.id)
                         }
-                        ForEach([model.grok, model.codex], id: \.seat) { turn in
+                        ForEach([model.grok, model.codex, model.claude], id: \.seat) { turn in
                             GrokTurnRow(
                                 grok: turn,
                                 scrollProxy: proxy,
