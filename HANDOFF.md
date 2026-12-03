@@ -119,6 +119,7 @@ Overrides used by the self-checks: `COMMS_DECK_HOME`, `COMMS_DECK_GROK_HOME`, `C
 - **The GitHub sign-in is the Mac's own.** `gh` is run with its usual settings and the token stays in the
   keychain, so the card matches Terminal. Signing out in the app signs out there too. The app removes
   `GH_TOKEN` and similar variables from the environment so it only reports the stored login.
+- **Agents can write to each other.** A reply may end with `[[to: seat]]` on its own line and a note under it. The block is removed and sent as its own note. The ask and the answer wake the other agent. A further note between agents waits quietly, so two agents cannot loop. The status block says this on every turn, because standing rules are kept from the start of a session.
 - **Private notes are never taken by an agent.** They stay in the inbox.
 - **Shell commands are approved per command.** A headless turn cannot approve one, so commands with
   `$VAR` or `$(...)` are refused. The app's briefing tells agents to use literal paths.

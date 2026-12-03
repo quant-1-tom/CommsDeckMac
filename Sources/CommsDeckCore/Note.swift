@@ -42,9 +42,13 @@ public struct Note: Codable, Equatable, Identifiable, Sendable {
     /// The trimmed message body.
     public let text: String
 
+    /// How many agent-to-agent handoffs led here. A note from the owner is 0.
+    /// The ask is 1 and the answer is 2; anything further waits quietly so two agents cannot loop.
+    public let hops: Int
+
     /// Maps Swift property names to on-disk JSON keys.
     enum CodingKeys: String, CodingKey {
-        case kind, id, from, to, time, machine, quiet, text
+        case kind, id, from, to, time, machine, quiet, text, hops
         case isPrivate = "private"
     }
 
@@ -59,7 +63,8 @@ public struct Note: Codable, Equatable, Identifiable, Sendable {
         machine: String,
         quiet: Bool,
         isPrivate: Bool,
-        text: String
+        text: String,
+        hops: Int = 0
     ) {
         self.kind = kind
         self.id = id
@@ -70,6 +75,37 @@ public struct Note: Codable, Equatable, Identifiable, Sendable {
         self.quiet = quiet
         self.isPrivate = isPrivate
         self.text = text
+        self.hops = hops
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        kind = try container.decodeIfPresent(String.self, forKey: .kind) ?? "message"
+        id = try container.decode(String.self, forKey: .id)
+        from = try container.decode(String.self, forKey: .from)
+        to = try container.decode(String.self, forKey: .to)
+        time = try container.decode(String.self, forKey: .time)
+        machine = try container.decode(String.self, forKey: .machine)
+        quiet = try container.decodeIfPresent(Bool.self, forKey: .quiet) ?? false
+        isPrivate = try container.decodeIfPresent(Bool.self, forKey: .isPrivate) ?? false
+        text = try container.decode(String.self, forKey: .text)
+        hops = try container.decodeIfPresent(Int.self, forKey: .hops) ?? 0
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(kind, forKey: .kind)
+        try container.encode(id, forKey: .id)
+        try container.encode(from, forKey: .from)
+        try container.encode(to, forKey: .to)
+        try container.encode(time, forKey: .time)
+        try container.encode(machine, forKey: .machine)
+        try container.encode(quiet, forKey: .quiet)
+        try container.encode(isPrivate, forKey: .isPrivate)
+        try container.encode(text, forKey: .text)
+        if hops != 0 {
+            try container.encode(hops, forKey: .hops)
+        }
     }
 
     /// The individual recipient seat identifiers unpacked from `to`, preserving order.

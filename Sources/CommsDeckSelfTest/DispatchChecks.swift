@@ -54,6 +54,11 @@ private struct FakeTurnGrok {
           echo "error: sign in again at https://example.com/login?challenge=secret123 please" >&2
           exit 1
         fi
+        if [ "$MODE" = "tonote" ]; then
+          echo '{"type":"text","data":"Asking Codex.\\n\\n[[to: codex]]\\nPlease check the row drag."}'
+          echo "{\\"type\\":\\"end\\",\\"stopReason\\":\\"end_turn\\",\\"sessionId\\":\\"$SID\\"}"
+          exit 0
+        fi
         echo '{"type":"available_commands","tools":[]}'
         if [ "$MODE" != "silent" ]; then
           echo '{"type":"text","data":"Let me check. "}'
@@ -257,6 +262,8 @@ let dispatchChecks: [Check] = [
         let rules = briefing.rules()
         try expect(rules.contains("Comms Deck"), "names the app")
         try expect(rules.contains("posted automatically as a note"), "explains replies")
+        try expect(rules.contains("[[to: codex]]"), "explains how to write to another agent")
+        try expect(!rules.contains("cannot send notes"), "the old ban on messaging other agents is gone")
         try expect(rules.contains("never sent to you"), "mentions private notes")
         try expect(rules.contains("trust the newest one"), "tells it the status block wins over history")
         try expect(!rules.contains("Read files"), "standing rules carry no tool state, because a session keeps them")
@@ -674,6 +681,59 @@ let dispatchChecks: [Check] = [
             let prompt = value(after: "-p", in: fake.lastArguments) ?? ""
             try expect(preview.hasPrefix(rules), "preview starts with the standing rules")
             try expect(prompt.hasPrefix(String(preview.dropFirst(rules.count + 2))), "and continues with the same status block the message carries")
+        }
+    },
+
+    Check(name: "notes between agents: a reply block is sent on its own, and a further hop waits quietly") {
+        let asked = AgentNotes.plan(
+            text: "On it.\n\n[[to: codex]]\nPlease check the row drag.\n\n[[to: nobody]]\nnope",
+            sender: "grok",
+            replyTarget: "owner",
+            incomingHops: 0
+        )
+        try expectEqual(asked.reply, "On it.\n\n[[to: nobody]]\nnope", "the reply stays, and an unknown seat is left visible")
+        try expectEqual(asked.notes.count, 1, "one real note")
+        try expectEqual(asked.notes[0].recipient, "codex", "addressed to codex")
+        try expectEqual(asked.notes[0].text, "Please check the row drag.", "the note body")
+        try expect(!asked.notes[0].isQuiet, "the ask wakes them")
+        try expect(!asked.replyIsQuiet, "the owner is always answered")
+        try expectEqual(asked.hops, 1, "the first handoff")
+
+        let answered = AgentNotes.plan(
+            text: "The gap math holds.\n\n[[to: grok]]\nAlready telling you.",
+            sender: "codex",
+            replyTarget: "grok",
+            incomingHops: 1
+        )
+        try expectEqual(answered.reply, "The gap math holds.\n\nAlready telling you.", "a block to the person being answered is folded in")
+        try expect(answered.notes.isEmpty, "no second copy")
+        try expect(!answered.replyIsQuiet, "the answer still wakes the asker")
+        try expectEqual(answered.hops, 2, "the answer is hop 2")
+
+        let again = AgentNotes.plan(text: "And another thought.", sender: "grok", replyTarget: "codex", incomingHops: 2)
+        try expect(again.replyIsQuiet, "a further note between agents waits quietly")
+        try expectEqual(again.hops, 3, "hop 3 does not wake")
+
+        let old = #"{"kind":"message","id":"1","from":"owner","to":"grok","time":"2026-12-03 10:00:00","machine":"m","quiet":false,"private":false,"text":"hi"}"#
+        let decoded = try JSONDecoder().decode(Note.self, from: Data(old.utf8))
+        try expectEqual(decoded.hops, 0, "a note saved before hops existed reads as none")
+    },
+
+    Check(name: "dispatcher: a [[to:]] block becomes a note to that agent") {
+        try withDispatcher { mailbox, fake, dispatcher in
+            try fake.setMode("tonote")
+            try mailbox.send(from: "owner", to: "grok", text: "Can you ask Codex?")
+            try expectEqual(dispatcher.processInbox(), .replied(recipient: "owner"), "the owner is still answered")
+            let timeline = mailbox.timeline()
+            try expectEqual(timeline.count, 3, "the question, the reply, and the note to Codex")
+            try expectEqual(timeline[1].text, "Asking Codex.", "the block is not left in the reply")
+            try expectEqual(timeline[1].to, "owner", "the reply goes to the owner")
+            try expectEqual(timeline[2].from, "grok", "the note is from Grok")
+            try expectEqual(timeline[2].to, "codex", "and to Codex")
+            try expectEqual(timeline[2].text, "Please check the row drag.", "with the note's own text")
+            try expect(!timeline[2].quiet, "Codex is woken")
+            try expectEqual(timeline[2].hops, 1, "this is the ask")
+            try expectEqual(mailbox.pending(for: "codex").count, 1, "it is waiting in Codex's inbox")
         }
     },
 ]

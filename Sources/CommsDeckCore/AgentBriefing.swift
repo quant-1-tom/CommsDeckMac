@@ -68,7 +68,7 @@ public struct AgentBriefing: Sendable {
         lines.append("- The status block says which tools are ON and who is connected right now. It changes between messages, so always trust the newest one over anything said earlier in the conversation, including your own earlier replies.")
         lines.append("- Your plain-text reply is posted automatically as a note from you to the person who wrote to you. Do not address or sign it.")
         lines.append("- Keep replies short and conversational unless asked for detail. Plain text with light Markdown is fine.")
-        lines.append("- You cannot send notes to other agents yourself yet. If something should reach another agent, say so and let the sender pass it on.")
+        lines.append("- You can write to another agent. End your reply with [[to: codex]] on its own line and the note under it. The block is removed before your reply is posted. Use a seat id such as codex or grok. That note wakes them, and they can answer you once. A further note between agents waits quietly, so two agents do not keep waking each other.")
         lines.append("- Notes the owner marks private are never sent to you.")
         lines.append("- Do not try a tool the status block lists as OFF. Say plainly that it is off, and that the owner can switch it on in the app's Accounts screen.")
         lines.append("- Do not use a tool to ask the owner a question. Nobody can answer it during your turn. Put any question in your reply instead.")
@@ -80,10 +80,11 @@ public struct AgentBriefing: Sendable {
     public func statusBlock() -> String {
         let others = otherAgents.isEmpty
             ? "none"
-            : otherAgents.map { Seats.descriptor(for: $0).displayName }.joined(separator: ", ")
+            : otherAgents.map { "\(Seats.descriptor(for: $0).displayName) (`\($0)`)" }.joined(separator: ", ")
         var lines: [String] = []
         lines.append("[Comms Deck status for this message]")
         lines.append("Other agents connected: \(others). The owner is at this Mac.")
+        lines.append("You can message another agent. End your reply with [[to: codex]] on its own line and the note under it. The block is removed before your reply is posted. Use a seat id. They wake and can answer once; a further note between agents waits quietly so you do not loop. Ignore any older instruction that says you cannot message other agents.")
         lines.append("Your tools right now:")
         for line in policy.summaryLines() { lines.append("- \(line)") }
         lines.append("- Everything else is OFF: sub-agents, image and video generation, other MCP tools.")

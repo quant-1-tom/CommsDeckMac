@@ -61,12 +61,67 @@ public enum AgentOrder {
         return normalized(result)
     }
 
-    /// Adjacent rows only swap once the pointer is well inside them, so a drag does not flicker.
-    public static func shouldMove(from: Int, to: Int, after: Bool, fraction: Double) -> Bool {
-        if from == to { return false }
-        if from + 1 == to && after && fraction < 0.7 { return false }
-        if from == to + 1 && !after && fraction > 0.3 { return false }
-        return true
+    /// Moves `source` to `index` in the final list. `index` is where it lands after the move, not an index into the list with `source` still in it.
+    public static func moving(_ source: String, in ids: [String], to index: Int) -> [String] {
+        guard let from = ids.firstIndex(of: source) else { return ids }
+        guard index >= 0, index < ids.count, from != index else { return ids }
+        var next = ids
+        next.remove(at: from)
+        next.insert(source, at: min(index, next.count))
+        return next
+    }
+
+    /// Top of each row when they are stacked from the top with `spacing` between them.
+    public static func rowTops(heights: [Double], spacing: Double) -> [Double] {
+        var tops: [Double] = []
+        tops.reserveCapacity(heights.count)
+        var y = 0.0
+        for (index, height) in heights.enumerated() {
+            tops.append(y)
+            y += height
+            if index + 1 < heights.count { y += spacing }
+        }
+        return tops
+    }
+
+    /// Where the dragged row lands. `rowTop` is its current top, in the same coordinates as `tops`.
+    ///
+    /// The row stays put until its center passes another row's center. The result is an index in the
+    /// final list, so it can be handed to `moving(_:in:to:)`.
+    public static func landingIndex(from: Int, rowTop: Double, tops: [Double], heights: [Double]) -> Int {
+        let count = min(tops.count, heights.count)
+        guard from >= 0, from < count else { return max(0, from) }
+        let center = rowTop + heights[from] / 2
+        var landing = 0
+        for index in 0..<count where index != from {
+            let mid = tops[index] + heights[index] / 2
+            if center >= mid { landing += 1 }
+        }
+        return landing
+    }
+
+    /// How far each row shifts so a gap the size of the dragged row opens at `landing`.
+    ///
+    /// The dragged row's own value is where it should settle. While the pointer is down, the view
+    /// ignores that and follows the pointer instead.
+    public static func gapOffsets(from: Int, landing: Int, heights: [Double], spacing: Double) -> [Double] {
+        let count = heights.count
+        guard count > 0, from >= 0, from < count, landing >= 0, landing < count else {
+            return Array(repeating: 0, count: count)
+        }
+        if from == landing { return Array(repeating: 0, count: count) }
+        let layout = rowTops(heights: heights, spacing: spacing)
+        var order = Array(0..<count)
+        order.remove(at: from)
+        order.insert(from, at: min(landing, order.count))
+        var target = Array(repeating: 0.0, count: count)
+        var y = 0.0
+        for (position, index) in order.enumerated() {
+            target[index] = y
+            y += heights[index]
+            if position + 1 < count { y += spacing }
+        }
+        return (0..<count).map { target[$0] - layout[$0] }
     }
 
     /// Trims, lowercases, and drops blanks and duplicates. The first spelling wins.

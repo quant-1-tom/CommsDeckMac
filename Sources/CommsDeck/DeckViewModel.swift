@@ -61,6 +61,27 @@ enum CommsFilter: String, CaseIterable, Identifiable {
     var id: String { rawValue }
 }
 
+/// One agent row following the pointer. The list stays in `originIDs` until the drag settles.
+struct AgentDrag: Equatable {
+    let seatID: String
+    let originIDs: [String]
+    let originIndex: Int
+    /// Pointer movement when the drag passed the click threshold. Subtracting it keeps the grab point.
+    var translationOrigin: CGSize
+    var translation: CGSize
+    var landingIndex: Int
+    var isOutside: Bool
+    var isSettling: Bool
+
+    /// Movement since the row was picked up. Zero at the moment the drag starts, so the row does not jump.
+    var visualTranslation: CGSize {
+        CGSize(
+            width: translation.width - translationOrigin.width,
+            height: translation.height - translationOrigin.height
+        )
+    }
+}
+
 /// Combined snapshot of one agent seat for sidebar rows and inspectors.
 struct SeatSnapshot: Identifiable, Equatable {
     let descriptor: SeatDescriptor
@@ -330,11 +351,19 @@ final class DeckViewModel: ObservableObject {
     private let agentOrderStore: AgentOrderStore
     /// Saved sidebar order, including agents that are not connected right now.
     private var agentOrder: [String]
-    /// Seat being dragged in the agents list. Nil when nothing is dragging.
-    private(set) var draggingSeatID: String?
+    /// Row being reordered. The list stays in the order it had when the drag started until the row settles.
+    @Published private(set) var agentDrag: AgentDrag?
+    /// Bumped when a drag is cancelled out from under its settle animation, so that animation cannot save.
+    private var agentDragGeneration = 0
 
-    /// Measured height of each agent row, so a drag can tell its top from its bottom.
+    /// Measured height of each agent row, so a drag can open a gap the same size.
     @Published var agentRowHeights: [String: CGFloat] = [:]
+
+    /// Width and height of the agent list, so a drag can tell a release inside the list from one outside it.
+    @Published var agentListSize: CGSize = .zero
+
+    /// Space between agent rows. The list and the gap math both use this.
+    static let agentRowSpacing: CGFloat = 6
     private var traceCache: [String: GrokTurnTrace] = [:]
     private var timer: Timer?
 
@@ -454,8 +483,9 @@ final class DeckViewModel: ObservableObject {
         if next != seatSnapshots {
             seatSnapshots = next
         }
-        if let draggingSeatID, !ordered.contains(draggingSeatID) {
-            self.draggingSeatID = nil
+        if let drag = agentDrag, ordered != drag.originIDs {
+            agentDragGeneration += 1
+            agentDrag = nil
         }
         ownerPendingCount = mailbox.pendingCount(for: Seats.owner)
 
@@ -605,30 +635,114 @@ final class DeckViewModel: ObservableObject {
         sendToAllCrew.toggle()
     }
 
-    /// Focuses or clears a seat filter from the left sidebar, and jumps to Comms.
-    /// Starts a drag in the agents list. The row order updates as the pointer moves.
-    func beginAgentDrag(_ seatID: String) {
-        draggingSeatID = seatID
+    /// Records the list's measured size. Unchanged values are ignored so layout does not republish.
+    func setAgentListSize(_ size: CGSize) {
+        guard size != agentListSize else { return }
+        agentListSize = size
     }
 
-    /// Places the dragged agent before or after `targetID`. `fraction` is how far down that row the pointer is, from 0 to 1.
-    func reorderDraggedAgent(relativeTo targetID: String, after: Bool, fraction: CGFloat) {
-        guard let source = draggingSeatID, source != targetID else { return }
-        let visible = seatSnapshots.map(\.id)
-        guard let from = visible.firstIndex(of: source),
-              let to = visible.firstIndex(of: targetID),
-              AgentOrder.shouldMove(from: from, to: to, after: after, fraction: Double(fraction)) else { return }
-        let moved = AgentOrder.moving(source, in: visible, relativeTo: targetID, after: after)
-        guard moved != visible else { return }
+    /// Starts a drag. `translation` is the pointer movement so far, and becomes the grab point so the row does not jump.
+    func beginAgentDrag(_ seatID: String, translation: CGSize) {
+        guard agentDrag == nil else { return }
+        let ids = seatSnapshots.map(\.id)
+        guard let index = ids.firstIndex(of: seatID) else { return }
+        agentDragGeneration += 1
+        agentDrag = AgentDrag(
+            seatID: seatID,
+            originIDs: ids,
+            originIndex: index,
+            translationOrigin: translation,
+            translation: translation,
+            landingIndex: index,
+            isOutside: false,
+            isSettling: false
+        )
+    }
+
+    /// Tracks the pointer. Neighboring rows animate when the landing gap changes. The dragged row does not.
+    func updateAgentDrag(translation: CGSize, landingIndex: Int, isOutside: Bool) {
+        guard var drag = agentDrag, !drag.isSettling else { return }
+        let landingChanged = drag.landingIndex != landingIndex
+        drag.translation = translation
+        drag.landingIndex = min(max(landingIndex, 0), max(drag.originIDs.count - 1, 0))
+        drag.isOutside = isOutside
+        if landingChanged {
+            withAnimation(.easeInOut(duration: 0.18)) {
+                agentDrag = drag
+            }
+        } else {
+            agentDrag = drag
+        }
+    }
+
+    /// Drops the row into the gap, or puts it back if the pointer is outside the list.
+    func endAgentDrag() {
+        guard let drag = agentDrag, !drag.isSettling else { return }
+        if drag.isOutside {
+            cancelAgentDrag()
+            return
+        }
+        settle(drag, landing: drag.landingIndex, visualY: gapOffset(for: drag))
+    }
+
+    /// Puts the row back where it was. Escape and a release outside the list both come here.
+    func cancelAgentDrag() {
+        guard let drag = agentDrag, !drag.isSettling else { return }
+        settle(drag, landing: drag.originIndex, visualY: 0)
+    }
+
+    private func gapOffset(for drag: AgentDrag) -> CGFloat {
+        let heights = drag.originIDs.map { Double(agentRowHeights[$0] ?? 44) }
+        let offsets = AgentOrder.gapOffsets(
+            from: drag.originIndex,
+            landing: drag.landingIndex,
+            heights: heights,
+            spacing: Double(Self.agentRowSpacing)
+        )
+        guard drag.originIndex < offsets.count else { return 0 }
+        return CGFloat(offsets[drag.originIndex])
+    }
+
+    /// Animates the row to `visualY`, then saves the order if it landed somewhere new.
+    private func settle(_ drag: AgentDrag, landing: Int, visualY: CGFloat) {
+        var next = drag
+        next.landingIndex = landing
+        next.translation = CGSize(width: drag.translationOrigin.width, height: drag.translationOrigin.height + visualY)
+        next.isOutside = false
+        next.isSettling = true
+        let generation = agentDragGeneration
+        withAnimation(.easeInOut(duration: 0.2)) {
+            agentDrag = next
+        }
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 250_000_000)
+            self?.finishSettling(generation: generation)
+        }
+    }
+
+    private func finishSettling(generation: Int) {
+        guard agentDragGeneration == generation, let drag = agentDrag, drag.isSettling else { return }
+        var transaction = Transaction()
+        transaction.disablesAnimations = true
+        withTransaction(transaction) {
+            if drag.landingIndex != drag.originIndex {
+                commitAgentOrder(drag)
+            }
+            if agentDragGeneration == generation {
+                agentDrag = nil
+            }
+        }
+    }
+
+    private func commitAgentOrder(_ drag: AgentDrag) {
+        let moved = AgentOrder.moving(drag.seatID, in: drag.originIDs, to: drag.landingIndex)
+        guard moved != drag.originIDs else { return }
         let byID = Dictionary(uniqueKeysWithValues: seatSnapshots.map { ($0.id, $0) })
-        seatSnapshots = moved.compactMap { byID[$0] }
+        let reordered = moved.compactMap { byID[$0] }
+        guard reordered.count == moved.count else { return }
+        seatSnapshots = reordered
         agentOrder = AgentOrder.replacingVisible(agentOrder, with: moved)
         agentOrderStore.save(agentOrder)
-    }
-
-    /// Ends the drag. The order is already saved.
-    func finishAgentDrag() {
-        draggingSeatID = nil
     }
 
     func toggleSidebarSeat(_ seatID: String) {

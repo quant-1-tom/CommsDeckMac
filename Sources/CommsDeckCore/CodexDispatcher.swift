@@ -120,16 +120,20 @@ public final class CodexDispatcher: @unchecked Sendable, SeatTurnDispatcher {
         switch result {
         case .reply(let rawText, let threadID, var trace):
             let extracted = VersionChange.extractTag(from: rawText)
-            let text = extracted.text
             if let suggested = extracted.change { try? VersionChangeStore(root: mailbox.root).save(suggested) }
             if let threadID { try? sessions.save(threadID: threadID) }
             trace.seconds = Date().timeIntervalSince(turnStarted)
-            let body = text.count > Self.maxReplyCharacters
-                ? String(text.prefix(Self.maxReplyCharacters)) + "\n\n[Reply cut: it was longer than \(Self.maxReplyCharacters) characters.]"
-                : text
+            let plan = AgentNotes.plan(
+                text: extracted.text,
+                sender: Self.seat,
+                replyTarget: target,
+                incomingHops: AgentNotes.incomingHops(in: notes, excluding: Self.seat)
+            ).truncated(to: Self.maxReplyCharacters)
             do {
-                let reply = try mailbox.send(from: Self.seat, to: target, text: body)
-                try? TurnTraceStore(root: mailbox.root).save(trace, noteID: reply.id)
+                let posted = try AgentReplyPoster.post(plan, from: Self.seat, replyTarget: target, mailbox: mailbox)
+                if let traceID = posted.traceNoteID {
+                    try? TurnTraceStore(root: mailbox.root).save(trace, noteID: traceID)
+                }
             } catch {
                 _ = try? mailbox.updateSeatState(for: Self.seat, presence: .idle, statusText: .some("Could not post the reply"))
                 return .failed("Codex answered, but the reply could not be posted: \(error.localizedDescription)")

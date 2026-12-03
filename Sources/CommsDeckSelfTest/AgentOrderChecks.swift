@@ -66,12 +66,31 @@ let agentOrderChecks: [Check] = [
         )
     },
 
-    Check(name: "agent order: adjacent rows wait until the pointer is well inside them") {
-        try expect(!AgentOrder.shouldMove(from: 0, to: 1, after: true, fraction: 0.6), "not far enough to move down")
-        try expect(AgentOrder.shouldMove(from: 0, to: 1, after: true, fraction: 0.75), "far enough to move down")
-        try expect(!AgentOrder.shouldMove(from: 1, to: 0, after: false, fraction: 0.4), "not far enough to move up")
-        try expect(AgentOrder.shouldMove(from: 1, to: 0, after: false, fraction: 0.2), "far enough to move up")
-        try expect(AgentOrder.shouldMove(from: 0, to: 2, after: false, fraction: 0.4), "a row further away moves immediately")
+    Check(name: "agent order: a row lands where its center passes another row, and the others open a gap") {
+        let tops = [0.0, 50.0, 100.0]
+        let heights = [40.0, 40.0, 40.0]
+        try expectEqual(AgentOrder.landingIndex(from: 0, rowTop: 0, tops: tops, heights: heights), 0, "a row at rest stays")
+        try expectEqual(AgentOrder.landingIndex(from: 1, rowTop: 50, tops: tops, heights: heights), 1, "the middle row at rest stays")
+        try expectEqual(AgentOrder.landingIndex(from: 2, rowTop: 100, tops: tops, heights: heights), 2, "the last row at rest stays")
+        try expectEqual(AgentOrder.landingIndex(from: 0, rowTop: 49, tops: tops, heights: heights), 0, "not past the next center")
+        try expectEqual(AgentOrder.landingIndex(from: 0, rowTop: 51, tops: tops, heights: heights), 1, "past the next center")
+        try expectEqual(AgentOrder.landingIndex(from: 0, rowTop: 100, tops: tops, heights: heights), 2, "past the last center")
+        try expectEqual(AgentOrder.landingIndex(from: 2, rowTop: 50, tops: tops, heights: heights), 2, "not past the previous center")
+        try expectEqual(AgentOrder.landingIndex(from: 2, rowTop: 49, tops: tops, heights: heights), 1, "past the previous center")
+        try expectEqual(AgentOrder.landingIndex(from: 2, rowTop: -1, tops: tops, heights: heights), 0, "above the first center")
+        try expectEqual(
+            AgentOrder.moving("codex", in: ["codex", "claude", "grok"], to: 2),
+            ["claude", "grok", "codex"],
+            "landing index 2 is the end of the list"
+        )
+
+        let gap = AgentOrder.gapOffsets(from: 0, landing: 2, heights: [10, 20, 30], spacing: 4)
+        try expectEqual(gap, [58, -14, -14], "the picked-up row's slot opens at the end and the others slide up")
+        try expectEqual(
+            AgentOrder.gapOffsets(from: 1, landing: 1, heights: [10, 20, 30], spacing: 4),
+            [0, 0, 0],
+            "a row that stays put opens no gap"
+        )
     },
 
     Check(name: "agent order: the list is saved and read back") {

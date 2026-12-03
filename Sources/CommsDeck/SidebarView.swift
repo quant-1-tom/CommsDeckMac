@@ -8,14 +8,20 @@
 //    3. Live Crew list showing seat icons, presence dots, adapter mode, and queue badges
 //
 
+import AppKit
 import CommsDeckCore
 import SwiftUI
-import UniformTypeIdentifiers
 
 /// Left navigation and live crew sidebar.
 struct SidebarView: View {
 
     @ObservedObject var model: DeckViewModel
+
+    /// Named coordinate space for the agent rows, so a drag can tell the list's inside from its outside.
+    private static let agentListSpace = "agentList"
+
+    /// Movement below this is a click. Past it, the row is picked up where the pointer already is.
+    private static let dragSlop: CGFloat = 4
 
     var body: some View {
         ScrollView {
@@ -135,14 +141,28 @@ struct SidebarView: View {
                 .buttonStyle(.plain)
             }
 
-            ForEach(model.seatSnapshots) { snapshot in
-                seatRow(snapshot)
+            VStack(alignment: .leading, spacing: DeckViewModel.agentRowSpacing) {
+                ForEach(model.seatSnapshots) { snapshot in
+                    seatRow(snapshot)
+                }
             }
+            .coordinateSpace(name: Self.agentListSpace)
+            .background(
+                GeometryReader { proxy in
+                    Color.clear.preference(key: AgentListSizeKey.self, value: proxy.size)
+                }
+            )
+            .onPreferenceChange(AgentListSizeKey.self) { model.setAgentListSize($0) }
             .onPreferenceChange(AgentRowHeightKey.self) { heights in
                 if heights != model.agentRowHeights {
                     model.agentRowHeights = heights
                 }
             }
+            .background(
+                AgentDragEscapeMonitor(active: model.agentDrag?.isSettling == false) {
+                    model.cancelAgentDrag()
+                }
+            )
 
             if model.focusedSeatID != nil {
                 Button {
@@ -162,16 +182,16 @@ struct SidebarView: View {
     private func seatRow(_ snapshot: SeatSnapshot) -> some View {
         let isFocused = (model.focusedSeatID == snapshot.id)
         let seatColor = DeckTheme.color(for: snapshot.descriptor.accent)
-        let rowHeight = model.agentRowHeights[snapshot.id] ?? 44
+        let isLifted = model.agentDrag?.seatID == snapshot.id
+        let shift = rowShift(for: snapshot.id)
+        let rowFill: Color = {
+            if isLifted { return isFocused ? seatColor.opacity(0.22) : DeckTheme.cardBackground }
+            return isFocused ? seatColor.opacity(0.16) : Color.clear
+        }()
+        let border: Color = isFocused ? seatColor.opacity(0.5) : (isLifted ? DeckTheme.subtleBorder : Color.clear)
 
         return VStack(alignment: .leading, spacing: 3) {
             HStack(spacing: 8) {
-                Image(systemName: "line.3.horizontal")
-                    .font(.system(size: 9, weight: .bold))
-                    .foregroundStyle(.tertiary)
-                    .frame(width: 10)
-                    .help("Drag to reorder")
-
                 Image(systemName: snapshot.descriptor.symbolName)
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(seatColor)
@@ -209,49 +229,35 @@ struct SidebarView: View {
                     .font(.caption2)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
-                    .padding(.leading, 42)
+                    .padding(.leading, 24)
             } else if snapshot.descriptor.deliveryMode == .pullOnlyMCP {
                 Text("Pull-only MCP")
                     .font(.caption2)
                     .foregroundStyle(.tertiary)
-                    .padding(.leading, 42)
+                    .padding(.leading, 24)
             }
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 6)
         .background(
             RoundedRectangle(cornerRadius: 7, style: .continuous)
-                .fill(isFocused ? seatColor.opacity(0.16) : Color.clear)
+                .fill(rowFill)
         )
         .overlay(
             RoundedRectangle(cornerRadius: 7, style: .continuous)
-                .stroke(isFocused ? seatColor.opacity(0.5) : Color.clear, lineWidth: 1)
+                .stroke(border, lineWidth: 1)
         )
         .contentShape(Rectangle())
-        .onTapGesture {
-            model.toggleSidebarSeat(snapshot.id)
+        .offset(shift)
+        .zIndex(isLifted ? 1 : 0)
+        .shadow(color: isLifted ? Color.black.opacity(0.32) : .clear, radius: isLifted ? 14 : 0, y: isLifted ? 6 : 0)
+        .transaction { transaction in
+            // The lifted row tracks the pointer. Neighbors, and the settle at the end, animate.
+            if isLifted, model.agentDrag?.isSettling != true {
+                transaction.animation = nil
+            }
         }
-        .onDrag {
-            model.beginAgentDrag(snapshot.id)
-            return NSItemProvider(object: snapshot.id as NSString)
-        } preview: {
-            Text(snapshot.descriptor.displayName)
-                .font(.subheadline.weight(.semibold))
-                .padding(.horizontal, 10)
-                .padding(.vertical, 6)
-                .background(
-                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .fill(DeckTheme.cardBackground)
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .stroke(seatColor.opacity(0.7), lineWidth: 1)
-                )
-        }
-        .onDrop(
-            of: [.plainText, .utf8PlainText, .text],
-            delegate: AgentReorderDropDelegate(targetID: snapshot.id, rowHeight: rowHeight, model: model)
-        )
+        .gesture(rowDrag(snapshot))
         .background(
             GeometryReader { geo in
                 Color.clear.preference(key: AgentRowHeightKey.self, value: [snapshot.id: geo.size.height])
@@ -260,14 +266,75 @@ struct SidebarView: View {
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(.isButton)
         .accessibilityLabel(snapshot.descriptor.displayName)
-        .accessibilityHint("Drag to reorder")
+        .accessibilityHint("Click to show this agent's notes. Drag to reorder.")
         .accessibilityAction(.default) {
             model.toggleSidebarSeat(snapshot.id)
         }
     }
+
+    /// How this row moves during a drag: the picked-up row follows the pointer, and the others slide to open a gap.
+    private func rowShift(for id: String) -> CGSize {
+        guard let drag = model.agentDrag, let index = drag.originIDs.firstIndex(of: id) else { return .zero }
+        if id == drag.seatID { return drag.visualTranslation }
+        let heights = drag.originIDs.map { Double(model.agentRowHeights[$0] ?? 44) }
+        let offsets = AgentOrder.gapOffsets(
+            from: drag.originIndex,
+            landing: drag.landingIndex,
+            heights: heights,
+            spacing: Double(DeckViewModel.agentRowSpacing)
+        )
+        guard index < offsets.count else { return .zero }
+        return CGSize(width: 0, height: offsets[index])
+    }
+
+    /// A small movement is still a click. Past that, the row lifts under the pointer without jumping to it.
+    private func rowDrag(_ snapshot: SeatSnapshot) -> some Gesture {
+        DragGesture(minimumDistance: 0, coordinateSpace: .named(Self.agentListSpace))
+            .onChanged { value in
+                let distance = hypot(value.translation.width, value.translation.height)
+                if model.agentDrag?.seatID == snapshot.id {
+                    model.updateAgentDrag(
+                        translation: value.translation,
+                        landingIndex: landingIndex(for: value.translation),
+                        isOutside: Self.pointerIsOutside(value.location, in: model.agentListSize)
+                    )
+                    return
+                }
+                guard model.agentDrag == nil, distance >= Self.dragSlop else { return }
+                model.beginAgentDrag(snapshot.id, translation: value.translation)
+            }
+            .onEnded { value in
+                let distance = hypot(value.translation.width, value.translation.height)
+                if model.agentDrag?.seatID == snapshot.id {
+                    model.updateAgentDrag(
+                        translation: value.translation,
+                        landingIndex: landingIndex(for: value.translation),
+                        isOutside: Self.pointerIsOutside(value.location, in: model.agentListSize)
+                    )
+                    model.endAgentDrag()
+                } else if distance < Self.dragSlop {
+                    model.toggleSidebarSeat(snapshot.id)
+                }
+            }
+    }
+
+    /// Where the floating row would land if it were released now.
+    private func landingIndex(for translation: CGSize) -> Int {
+        guard let drag = model.agentDrag else { return 0 }
+        let heights = drag.originIDs.map { Double(model.agentRowHeights[$0] ?? 44) }
+        let tops = AgentOrder.rowTops(heights: heights, spacing: Double(DeckViewModel.agentRowSpacing))
+        let visualY = Double(translation.height - drag.translationOrigin.height)
+        let rowTop = (drag.originIndex < tops.count ? tops[drag.originIndex] : 0) + visualY
+        return AgentOrder.landingIndex(from: drag.originIndex, rowTop: rowTop, tops: tops, heights: heights)
+    }
+
+    private static func pointerIsOutside(_ point: CGPoint, in size: CGSize) -> Bool {
+        guard size.width > 1, size.height > 1 else { return false }
+        return point.x < 0 || point.y < 0 || point.x > size.width || point.y > size.height
+    }
 }
 
-/// Heights of the agent rows, so a drag can tell the top of a row from the bottom.
+/// Heights of the agent rows, so a drag can open a gap the same size.
 private struct AgentRowHeightKey: PreferenceKey {
     static var defaultValue: [String: CGFloat] = [:]
 
@@ -276,35 +343,55 @@ private struct AgentRowHeightKey: PreferenceKey {
     }
 }
 
-/// Drops one agent row onto another and asks the model to move it.
-private struct AgentReorderDropDelegate: DropDelegate {
-    let targetID: String
-    let rowHeight: CGFloat
-    let model: DeckViewModel
+/// The agent list's size, in its own coordinate space.
+private struct AgentListSizeKey: PreferenceKey {
+    static var defaultValue: CGSize = .zero
 
-    func validateDrop(info: DropInfo) -> Bool {
-        model.draggingSeatID != nil
+    static func reduce(value: inout CGSize, nextValue: () -> CGSize) {
+        let next = nextValue()
+        if next != .zero { value = next }
+    }
+}
+
+/// Watches for Escape while a row is being dragged, and puts the row back.
+private struct AgentDragEscapeMonitor: NSViewRepresentable {
+    var active: Bool
+    let onEscape: () -> Void
+
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView(frame: .zero)
+        view.isHidden = true
+        return view
     }
 
-    func dropEntered(info: DropInfo) {
-        move(with: info)
+    func updateNSView(_ nsView: NSView, context: Context) {
+        context.coordinator.onEscape = onEscape
+        context.coordinator.setActive(active)
     }
 
-    func dropUpdated(info: DropInfo) -> DropProposal? {
-        move(with: info)
-        return DropProposal(operation: .move)
-    }
+    func makeCoordinator() -> Coordinator { Coordinator() }
 
-    func performDrop(info: DropInfo) -> Bool {
-        move(with: info)
-        model.finishAgentDrag()
-        return true
-    }
+    final class Coordinator {
+        var onEscape: () -> Void = {}
+        private var monitor: Any?
 
-    private func move(with info: DropInfo) {
-        let height = rowHeight > 1 ? rowHeight : 44
-        let fraction = min(max(info.location.y / height, 0), 1)
-        model.reorderDraggedAgent(relativeTo: targetID, after: fraction > 0.5, fraction: fraction)
+        func setActive(_ active: Bool) {
+            if active, monitor == nil {
+                monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+                    let isEscape = event.keyCode == 53 || event.charactersIgnoringModifiers == "\u{1b}"
+                    guard isEscape else { return event }
+                    self?.onEscape()
+                    return nil
+                }
+            } else if !active, let monitor {
+                NSEvent.removeMonitor(monitor)
+                self.monitor = nil
+            }
+        }
+
+        deinit {
+            if let monitor { NSEvent.removeMonitor(monitor) }
+        }
     }
 }
 

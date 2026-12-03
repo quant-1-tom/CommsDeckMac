@@ -156,17 +156,21 @@ public final class GrokDispatcher: @unchecked Sendable {
         switch result {
         case .reply(let rawText, let sessionID, var trace):
             let extracted = VersionChange.extractTag(from: rawText)
-            let text = extracted.text
             if let suggested = extracted.change { try? VersionChangeStore(root: mailbox.root).save(suggested) }
             try? sessions.save(sessionID: sessionID, seat: Self.seat)
             trace.seconds = Date().timeIntervalSince(turnStarted)
-            let body = text.count > Self.maxReplyCharacters
-                ? String(text.prefix(Self.maxReplyCharacters)) + "\n\n[Reply cut: it was longer than \(Self.maxReplyCharacters) characters.]"
-                : text
+            let plan = AgentNotes.plan(
+                text: extracted.text,
+                sender: Self.seat,
+                replyTarget: target,
+                incomingHops: AgentNotes.incomingHops(in: notes, excluding: Self.seat)
+            ).truncated(to: Self.maxReplyCharacters)
             do {
-                let reply = try mailbox.send(from: Self.seat, to: target, text: body)
+                let posted = try AgentReplyPoster.post(plan, from: Self.seat, replyTarget: target, mailbox: mailbox)
                 // Keep how it got there, so the reply can be opened to show it.
-                try? TurnTraceStore(root: mailbox.root).save(trace, noteID: reply.id)
+                if let traceID = posted.traceNoteID {
+                    try? TurnTraceStore(root: mailbox.root).save(trace, noteID: traceID)
+                }
             } catch {
                 _ = try? mailbox.updateSeatState(for: Self.seat, presence: .idle, statusText: .some("Could not post the reply"))
                 return .failed("Grok answered, but the reply could not be posted: \(error.localizedDescription)")

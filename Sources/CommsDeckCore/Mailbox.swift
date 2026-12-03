@@ -100,6 +100,7 @@ public final class Mailbox {
         text rawText: String,
         quiet: Bool = false,
         isPrivate: Bool = false,
+        hops: Int = 0,
         now: Date = Date()
     ) throws -> Note {
         let text = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -119,7 +120,8 @@ public final class Mailbox {
             machine: ProcessInfo.processInfo.hostName,
             quiet: quiet,
             isPrivate: isPrivate,
-            text: text
+            text: text,
+            hops: hops
         )
 
         // 1. Queue first: write each recipient's atomic inbox file.
