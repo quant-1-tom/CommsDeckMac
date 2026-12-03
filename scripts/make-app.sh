@@ -20,6 +20,11 @@ BUNDLE_ID="local.commsdeck.mac"
 OUT_DIR="build"
 APP_DIR="${OUT_DIR}/${APP_NAME}.app"
 
+# The version is the VERSION file, bumped by hand for a release. The build number is the
+# number of commits, so each commit makes a new build with nothing to edit.
+APP_VERSION="$(tr -d '[:space:]' < VERSION)"
+BUILD_NUMBER="$(git rev-list --count HEAD 2>/dev/null || echo 1)"
+
 # Extra flags for SwiftPM, for example SWIFTPM_FLAGS="--disable-sandbox" when
 # building inside another sandbox. Empty by default.
 SWIFTPM_FLAGS="${SWIFTPM_FLAGS:-}"
@@ -52,9 +57,9 @@ cat > "${APP_DIR}/Contents/Info.plist" <<PLIST
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>0.2.0</string>
+    <string>${APP_VERSION}</string>
     <key>CFBundleVersion</key>
-    <string>1</string>
+    <string>${BUILD_NUMBER}</string>
     <key>LSMinimumSystemVersion</key>
     <string>13.0</string>
     <key>NSHighResolutionCapable</key>

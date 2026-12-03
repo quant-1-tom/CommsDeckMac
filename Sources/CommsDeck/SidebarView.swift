@@ -23,6 +23,11 @@ struct SidebarView: View {
                 navigationSection
                 Divider().overlay(DeckTheme.subtleBorder)
                 agentsSection
+                Divider().overlay(DeckTheme.subtleBorder)
+                Text(AppVersion.label)
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(.tertiary)
+                    .padding(.horizontal, 6)
             }
             .padding(14)
         }

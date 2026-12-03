@@ -110,6 +110,44 @@ final class DeckViewModel: ObservableObject {
         sidebarDragStartWidth = nil
     }
 
+    /// Asks first, then clears the app's own data and restarts the app. Sign-ins and tools are kept.
+    func confirmAndResetComms() {
+        let question = NSAlert()
+        question.messageText = "Reset Comms Deck?"
+        question.informativeText = "This clears every message, the saved replies and reasoning, the agents\u{2019} switches and workspaces, and the saved repository list, then restarts the app. Your Grok, Codex and GitHub sign-ins and installed tools are kept. Your project folders are not touched. This cannot be undone."
+        question.alertStyle = .warning
+        question.addButton(withTitle: "Reset and Restart")
+        question.addButton(withTitle: "Cancel")
+        guard question.runModal() == .alertFirstButtonReturn else { return }
+
+        do {
+            try AppReset.run(root: mailbox.root)
+        } catch {
+            let failed = NSAlert()
+            failed.messageText = "Could not reset Comms Deck"
+            failed.informativeText = error.localizedDescription
+            failed.alertStyle = .critical
+            failed.runModal()
+            return
+        }
+
+        let bundle = Bundle.main.bundleURL
+        guard bundle.pathExtension == "app" else {
+            // Not running from an app bundle (for example `swift run`), so there is nothing to reopen.
+            let done = NSAlert()
+            done.messageText = "Comms Deck was reset"
+            done.informativeText = "Quit and start Comms Deck again to begin from nothing."
+            done.runModal()
+            return
+        }
+        // A short delay lets this copy quit before the new one opens.
+        let relaunch = Process()
+        relaunch.executableURL = URL(fileURLWithPath: "/bin/sh")
+        relaunch.arguments = ["-c", "sleep 1; /usr/bin/open \"$0\"", bundle.path]
+        try? relaunch.run()
+        NSApp.terminate(nil)
+    }
+
     /// Updates `inspectorWidth` smoothly while dragging the right splitter, clamped to `240...420`.
     func dragInspectorSplitter(translationX: CGFloat) {
         let base = inspectorDragStartWidth ?? inspectorWidth

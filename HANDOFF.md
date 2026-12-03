@@ -65,6 +65,13 @@ All under `~/Library/Application Support/CommsDeck` (override with `COMMS_DECK_H
 `config/tools/<seat>.json`, `config/sessions/<seat>.json`, `config/workspace-grok.txt`,
 `reasoning/<noteID>.json`, `agents/<seat>/workspace/`, and the CLI homes `grok/` and `codex/`.
 
+## Version and reset
+
+- `VERSION` holds the marketing version, bumped by hand for a release. `scripts/make-app.sh` sets the build
+  number to the commit count, so each commit is a new build. The sidebar shows both.
+- **Start over** (Accounts) removes only the items listed in `AppReset.removedItems`. Sign-in folders and tool
+  folders are never on that list. A check enforces it. After a reset the app restarts itself.
+
 ## Build, test, package
 
 ```sh

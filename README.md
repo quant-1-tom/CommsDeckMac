@@ -45,6 +45,13 @@ GitHub's `gh`. For fetch, pull and push it asks `gh` for the sign-in for that on
 settings are not changed and the app never sees your token. You need to be signed in to GitHub on the
 Accounts screen for those and for pull requests. Agents cannot use this screen.
 
+## Start over
+
+**Accounts** has a **Start over** card. It clears every message, saved replies and reasoning, the agents'
+switches and workspaces, and the saved repository list, then restarts the app. Your sign-ins and installed
+tools are kept, and project folders are not touched. The version and build are shown at the bottom of the
+sidebar. The version is in `VERSION`; the build is the number of commits.
+
 ## Where things live
 
 | What | Where |
