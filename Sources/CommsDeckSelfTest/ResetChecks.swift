@@ -24,10 +24,10 @@ let resetChecks: [Check] = [
         let cleared = [
             "log/messages.jsonl", "inbox/a.json", "delivered/b.json", "seats/grok.json",
             "reasoning/n.json", "agents/grok/workspace/f.txt", "config/tools/grok.json",
-            "config/sessions/grok.json", "config/github-repos.json", "config/workspace-grok.txt",
+            "config/sessions/grok.json", "config/workspace-grok.txt",
         ]
         let kept = [
-            "grok/bin/grok", "codex/auth.json", "codex/config.toml", "github/bin/gh", "config/unknown.txt",
+            "grok/bin/grok", "codex/auth.json", "codex/config.toml", "github/bin/gh", "config/github-repos.json", "config/unknown.txt",
         ]
         for file in cleared + kept { try writeFile(file, in: root) }
 

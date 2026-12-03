@@ -48,7 +48,7 @@ Accounts screen for those and for pull requests. Agents cannot use this screen.
 ## Start over
 
 **Accounts** has a **Start over** card. It clears every message, saved replies and reasoning, the agents'
-switches and workspaces, and the saved repository list, then restarts the app. Your sign-ins and installed
+switches and workspaces, then restarts the app. The GitHub tab's repository list is kept. Your sign-ins and installed
 tools are kept, and project folders are not touched. The version and build are shown at the bottom of the
 sidebar. The version is in `VERSION`; the build is the number of commits.
 

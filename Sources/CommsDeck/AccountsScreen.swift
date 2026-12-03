@@ -61,8 +61,6 @@ struct AccountsView: View {
                     toolsFootnote: "Codex reads and edits through its shell, so \u{201C}Read files\u{201D} and \u{201C}Create and edit files\u{201D} let it run commands inside its sandbox. \u{201C}Run shell commands\u{201D} also allows network access."
                 )
 
-                StartOverCard(onReset: onReset)
-
                 GitHubAccountCard(
                     accounts: githubAccounts,
                     allowAll: grok.grantsGitHub && codex.grantsGitHub,
@@ -71,6 +69,8 @@ struct AccountsView: View {
                         codex.set(.githubAccess, to: isOn)
                     }
                 )
+
+                StartOverCard(onReset: onReset)
             }
             .padding(.bottom, 16)
         }

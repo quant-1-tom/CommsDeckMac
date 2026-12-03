@@ -22,7 +22,6 @@ public enum AppReset {
         "agents",
         "config/tools",
         "config/sessions",
-        "config/github-repos.json",
         "config/workspace-grok.txt",
     ]
 

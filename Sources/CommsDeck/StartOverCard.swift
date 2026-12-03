@@ -16,7 +16,7 @@ struct StartOverCard: View {
         VStack(alignment: .leading, spacing: 10) {
             Text("Start over")
                 .font(.headline)
-            Text("Clears every message, the saved replies and reasoning, the agents\u{2019} switches and workspaces, and the saved repository list, then restarts Comms Deck. Your Grok, Codex and GitHub sign-ins and installed tools are kept, and your project folders are not touched.")
+            Text("Clears every message, the saved replies and reasoning, the agents\u{2019} switches and workspaces, then restarts Comms Deck. Your Grok, Codex and GitHub sign-ins and installed tools are kept, and your project folders are not touched.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
             Button("Reset Comms Deck\u{2026}", role: .destructive, action: onReset)

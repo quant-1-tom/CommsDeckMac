@@ -114,7 +114,7 @@ final class DeckViewModel: ObservableObject {
     func confirmAndResetComms() {
         let question = NSAlert()
         question.messageText = "Reset Comms Deck?"
-        question.informativeText = "This clears every message, the saved replies and reasoning, the agents\u{2019} switches and workspaces, and the saved repository list, then restarts the app. Your Grok, Codex and GitHub sign-ins and installed tools are kept. Your project folders are not touched. This cannot be undone."
+        question.informativeText = "This clears every message, the saved replies and reasoning, the agents\u{2019} switches and workspaces, then restarts the app. Your Grok, Codex and GitHub sign-ins and installed tools are kept. Your project folders are not touched. This cannot be undone."
         question.alertStyle = .warning
         question.addButton(withTitle: "Reset and Restart")
         question.addButton(withTitle: "Cancel")

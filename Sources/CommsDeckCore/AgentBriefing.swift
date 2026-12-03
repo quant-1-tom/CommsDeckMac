@@ -29,18 +29,23 @@ public struct AgentBriefing: Sendable {
     /// The user's home folder, so commands can use literal paths.
     public var homePath: String
 
+    /// The GitHub repositories loaded in the GitHub tab.
+    public var repositories: [RepositoryContext]
+
     public init(
         seat: String,
         otherAgents: [String],
         policy: AgentToolPolicy,
         workspacePath: String,
-        homePath: String = NSHomeDirectory()
+        homePath: String = NSHomeDirectory(),
+        repositories: [RepositoryContext] = []
     ) {
         self.seat = seat
         self.otherAgents = otherAgents
         self.policy = policy
         self.workspacePath = workspacePath
         self.homePath = homePath
+        self.repositories = repositories
     }
 
     /// Text appended to the agent's system prompt (`--rules`).
