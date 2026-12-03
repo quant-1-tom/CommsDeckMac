@@ -260,12 +260,27 @@ private struct AgentAccountCard: View {
             VStack(alignment: .leading, spacing: 6) {
                 Text("The \(name) CLI is not installed.")
                     .font(.callout)
-                Text("Expected at:")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                Text(accounts.cli.executableURL.path)
-                    .font(.caption.monospaced())
-                    .textSelection(.enabled)
+                if accounts.canInstallCLI {
+                    if accounts.isInstalling {
+                        progressRow("Installing Claude Code…")
+                    } else {
+                        Button("Install Claude Code") { accounts.installCLI() }
+                            .buttonStyle(.borderedProminent)
+                            .tint(DeckTheme.brandPurple)
+                    }
+                    if let error = accounts.installError {
+                        Text(error)
+                            .font(.caption)
+                            .foregroundStyle(.red)
+                    }
+                } else {
+                    Text("Expected at:")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Text(accounts.cli.executableURL.path)
+                        .font(.caption.monospaced())
+                        .textSelection(.enabled)
+                }
             }
 
         case .signedOut:

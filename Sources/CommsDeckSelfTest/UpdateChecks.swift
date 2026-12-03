@@ -15,7 +15,7 @@ private final class ResultBox<T>: @unchecked Sendable {
 }
 
 /// Runs an async operation to the end and returns its value. The self-checks are synchronous.
-private func awaitValue<T>(_ work: @escaping () async throws -> T) throws -> T {
+func awaitValue<T>(_ work: @escaping () async throws -> T) throws -> T {
     let box = ResultBox<T>()
     let finished = DispatchSemaphore(value: 0)
     Task {

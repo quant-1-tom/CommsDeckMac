@@ -28,6 +28,9 @@ final class AccountsModel: ObservableObject {
     /// A message from the last failed sign-out, if any.
     @Published private(set) var signOutError: String?
 
+    @Published private(set) var isInstalling = false
+    @Published private(set) var installError: String?
+
     /// The CLI this model drives.
     let cli: any AgentCLI
 
@@ -49,11 +52,15 @@ final class AccountsModel: ObservableObject {
 
     /// Re-checks the account in the background. Skipped while a sign-in is running.
     func refresh() {
-        guard !login.isInProgress, !isSigningOut else { return }
+        guard !login.isInProgress, !isSigningOut, !isInstalling else { return }
         let cli = self.cli
+        let attempt = attemptID
         Task.detached {
             let latest = cli.authStatus()
-            await MainActor.run { [weak self] in self?.apply(latest) }
+            await MainActor.run { [weak self] in
+                guard let self, self.attemptID == attempt else { return }
+                self.apply(latest)
+            }
         }
     }
 
@@ -64,6 +71,34 @@ final class AccountsModel: ObservableObject {
         if case .signedIn = latest {
             onSignedIn?()
         }
+    }
+
+    // MARK: - Install
+
+    var canInstallCLI: Bool { cli is ClaudeCLI }
+
+    func installCLI() {
+        guard let claude = cli as? ClaudeCLI, case .cliMissing = status,
+              !isInstalling, !isSigningOut, !login.isInProgress else { return }
+
+        attemptID += 1
+        isInstalling = true
+        installError = nil
+        Task.detached { [weak self] in
+            do {
+                try await claude.install()
+                let latest = claude.authStatus()
+                await self?.finishInstall(status: latest, error: nil)
+            } catch {
+                await self?.finishInstall(status: nil, error: error.localizedDescription)
+            }
+        }
+    }
+
+    private func finishInstall(status: GrokAuthStatus?, error: String?) {
+        isInstalling = false
+        installError = error
+        if let status { apply(status) }
     }
 
     // MARK: - Sign In

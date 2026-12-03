@@ -1,7 +1,65 @@
 import CommsDeckCore
 import Foundation
 
+private final class ClaudeInstallerFixture: URLProtocol {
+    static var status = 200
+    static var body = Data()
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        guard let url = request.url, url.absoluteString == "https://claude.ai/install.sh",
+              let response = HTTPURLResponse(url: url, statusCode: Self.status,
+                                             httpVersion: nil, headerFields: nil) else {
+            client?.urlProtocol(self, didFailWithError: URLError(.unsupportedURL))
+            return
+        }
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Self.body)
+        client?.urlProtocolDidFinishLoading(self)
+    }
+
+    override func stopLoading() {}
+}
+
 let claudeChecks: [Check] = [
+    Check(name: "Claude Code installation requires a successful download and an executable") {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("comms-deck-claude-install-check-\(UUID().uuidString)", isDirectory: true)
+        let executable = root.appendingPathComponent("claude")
+        let cli = ClaudeCLI(home: root, executableURL: executable)
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [ClaudeInstallerFixture.self]
+        let session = URLSession(configuration: configuration)
+        defer { session.finishTasksAndInvalidate() }
+
+        ClaudeInstallerFixture.status = 503
+        ClaudeInstallerFixture.body = Data("exit 0".utf8)
+        var failure: String?
+        do {
+            try awaitValue { try await cli.install(session: session) }
+        } catch {
+            failure = error.localizedDescription
+        }
+        try expect(failure?.contains("Could not download") == true, "an HTTP error stops the install")
+
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let destination = "'" + executable.path.replacingOccurrences(of: "'", with: "'\\''") + "'"
+        let installer = """
+        /usr/bin/printf '#!/bin/sh\\nexit 0\\n' > \(destination)
+        /bin/chmod 700 \(destination)
+        """
+        ClaudeInstallerFixture.status = 200
+        ClaudeInstallerFixture.body = Data(installer.utf8)
+        try awaitValue { try await cli.install(session: session) }
+        try expect(cli.isInstalled, "successful installation is visible to the same CLI instance")
+
+        ClaudeInstallerFixture.status = 503
+        try awaitValue { try await cli.install(session: session) }
+    },
+
     Check(name: "Claude Code account status follows the CLI JSON") {
         let signedIn = CommandOutput(status: 0, stdout: #"{"loggedIn":true,"authMethod":"claude.ai"}"#, stderr: "")
         let signedOut = CommandOutput(status: 1, stdout: #"{"loggedIn":false}"#, stderr: "")

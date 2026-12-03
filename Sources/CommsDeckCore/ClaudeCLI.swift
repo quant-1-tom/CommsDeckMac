@@ -31,6 +31,69 @@ public struct ClaudeCLI: AgentCLI {
         FileManager.default.isExecutableFile(atPath: executableURL.path)
     }
 
+    /// Runs Anthropic's native user-local installer. Called only after the owner clicks Install.
+    public func install(session: URLSession? = nil) async throws {
+        guard !isInstalled else { return }
+
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.timeoutIntervalForRequest = 30
+        configuration.timeoutIntervalForResource = 120
+        let client = session ?? URLSession(configuration: configuration)
+        defer { if session == nil { client.finishTasksAndInvalidate() } }
+
+        let source = URL(string: "https://claude.ai/install.sh")!
+        let data: Data
+        do {
+            let (body, response) = try await client.data(from: source)
+            guard let http = response as? HTTPURLResponse,
+                  http.url?.scheme == "https", (200..<300).contains(http.statusCode), !body.isEmpty else {
+                throw InstallationError.download
+            }
+            data = body
+        } catch {
+            throw InstallationError.download
+        }
+
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("commsdeck-claude-install-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false,
+                                                attributes: [.posixPermissions: 0o700])
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let script = directory.appendingPathComponent("install.sh")
+        try data.write(to: script, options: .withoutOverwriting)
+
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/bash")
+        process.arguments = [script.path]
+        process.currentDirectoryURL = directory
+        process.standardInput = FileHandle.nullDevice
+        let inheritedKeys: Set<String> = ["HOME", "USER", "LOGNAME", "TMPDIR", "LANG", "LC_ALL"]
+        var environment = ProcessInfo.processInfo.environment.filter { inheritedKeys.contains($0.key) }
+        environment["PATH"] = "/usr/bin:/bin:/usr/sbin:/sbin"
+        process.environment = environment
+
+        let result = ProcessRunner.run(process, timeout: 300)
+        if result.timedOut { throw InstallationError.timedOut }
+        guard result.status == 0 else { throw InstallationError.failed(result.status) }
+        guard isInstalled else { throw InstallationError.binaryMissing }
+    }
+
+    private enum InstallationError: LocalizedError {
+        case download
+        case timedOut
+        case failed(Int32)
+        case binaryMissing
+
+        var errorDescription: String? {
+            switch self {
+            case .download: return "Could not download the Claude Code installer from Anthropic. Check your internet connection and try again."
+            case .timedOut: return "The Claude Code installer timed out. Try again."
+            case .failed(let status): return "The Claude Code installer failed (exit status \(status))."
+            case .binaryMissing: return "The installer finished, but Comms Deck could not find the Claude Code executable."
+            }
+        }
+    }
+
     public var loginArguments: [String] { ["auth", "login"] }
 
     public func makeProcess(arguments: [String], extraEnvironment: [String: String]) -> Process {
