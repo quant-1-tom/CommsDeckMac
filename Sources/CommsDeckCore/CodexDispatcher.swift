@@ -60,7 +60,8 @@ public final class CodexDispatcher: @unchecked Sendable, SeatTurnDispatcher {
             otherAgents: mailbox.configuredSeatIDs().filter { $0 != Self.seat },
             policy: tools.load(seat: Self.seat),
             workspacePath: workspace.path,
-            repositories: RepositoryContext.load(root: mailbox.root)
+            repositories: RepositoryContext.load(root: mailbox.root),
+            nextVersionChange: VersionChangeStore(root: mailbox.root).load()
         )
     }
 
@@ -116,7 +117,10 @@ public final class CodexDispatcher: @unchecked Sendable, SeatTurnDispatcher {
         }
 
         switch result {
-        case .reply(let text, let threadID, var trace):
+        case .reply(let rawText, let threadID, var trace):
+            let extracted = VersionChange.extractTag(from: rawText)
+            let text = extracted.text
+            if let suggested = extracted.change { try? VersionChangeStore(root: mailbox.root).save(suggested) }
             if let threadID { try? sessions.save(threadID: threadID) }
             trace.seconds = Date().timeIntervalSince(turnStarted)
             let body = text.count > Self.maxReplyCharacters

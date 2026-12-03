@@ -10,6 +10,11 @@ import Foundation
 
 enum AppVersion {
 
+    /// The version number alone, such as "0.3.0". Nil outside an app bundle.
+    static var number: String? {
+        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String
+    }
+
     /// For example "Version 0.3.0 (build 42)". Outside an app bundle, such as `swift run`, it says so.
     static var label: String {
         let info = Bundle.main.infoDictionary ?? [:]

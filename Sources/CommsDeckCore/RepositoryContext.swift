@@ -20,13 +20,16 @@ public struct RepositoryContext: Equatable, Sendable {
     public var branch: String?
     /// Whether this is the repository open in the GitHub tab.
     public var isOpen: Bool
+    /// The version in its `VERSION` file, if it has one.
+    public var version: String?
 
-    public init(name: String, folder: String, gitHubAddress: String?, branch: String?, isOpen: Bool) {
+    public init(name: String, folder: String, gitHubAddress: String?, branch: String?, isOpen: Bool, version: String? = nil) {
         self.name = name
         self.folder = folder
         self.gitHubAddress = gitHubAddress
         self.branch = branch
         self.isOpen = isOpen
+        self.version = version
     }
 
     /// Reads the owner's saved list from `root` and describes each repository.
@@ -45,7 +48,8 @@ public struct RepositoryContext: Equatable, Sendable {
                 folder: path,
                 gitHubAddress: address,
                 branch: branch(inHead: head),
-                isOpen: path == list.selected
+                isOpen: path == list.selected,
+                version: VersionChange.version(in: folder)
             )
         }
     }
@@ -77,7 +81,11 @@ public struct RepositoryContext: Equatable, Sendable {
     }
 
     /// Lines for the agent's status block.
-    public static func statusLines(_ repositories: [RepositoryContext], showFolders: Bool) -> [String] {
+    public static func statusLines(
+        _ repositories: [RepositoryContext],
+        showFolders: Bool,
+        nextChange: VersionChange = .fix
+    ) -> [String] {
         guard !repositories.isEmpty else {
             return ["GitHub repositories loaded in Comms Deck: none."]
         }
@@ -87,9 +95,12 @@ public struct RepositoryContext: Equatable, Sendable {
             if repository.isOpen { parts.append("open") }
             if let address = repository.gitHubAddress { parts.append(address) } else { parts.append("no GitHub remote") }
             if let branch = repository.branch { parts.append("branch \(branch)") }
+            if let version = repository.version { parts.append("version \(version)") }
             if showFolders { parts.append("folder \(repository.folder)") }
             lines.append("- " + parts.joined(separator: ", "))
         }
+        lines.append("Next push: the owner has set it to \(nextChange.title.lowercased()). A feature raises the middle number of the version and resets the last; a fix raises the last number.")
+        lines.append("When you finish a change, you may end your reply with [[version-change: feature]] or [[version-change: fix]] to set that for the next push. Use feature for a new capability or a visible change in how the app works; use fix for a correction or a small improvement. The tag is removed before your reply is posted. Leave it out when it does not matter.")
         return lines
     }
 }

@@ -28,6 +28,10 @@ struct AccountsView: View {
     @ObservedObject var githubAccounts: AccountsModel
     /// Where Grok works. Shown on its card.
     let grokFolder: AgentFolder
+    /// Checks for and installs a newer Comms Deck.
+    @ObservedObject var updates: AppUpdateModel
+    /// Restarts Comms Deck without clearing anything.
+    let onRestart: () -> Void
     /// Starts Comms Deck over from nothing, after the owner confirms.
     let onReset: () -> Void
 
@@ -69,6 +73,8 @@ struct AccountsView: View {
                         codex.set(.githubAccess, to: isOn)
                     }
                 )
+
+                UpdateAndRestartCard(updates: updates, onRestart: onRestart)
 
                 StartOverCard(onReset: onReset)
             }

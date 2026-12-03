@@ -45,6 +45,17 @@ GitHub's `gh`. For fetch, pull and push it asks `gh` for the sign-in for that on
 settings are not changed and the app never sees your token. You need to be signed in to GitHub on the
 Accounts screen for those and for pull requests. Agents cannot use this screen.
 
+## Updates and restart
+
+**Accounts** has an **Updates and restart** card, above **Start over**. It shows the version, and has three buttons:
+
+- **Check for Updates** looks at the newest release of this repository on GitHub.
+- **Install Version X and Restart** appears when a newer release exists. It downloads the release disk image,
+  checks it against its published checksum, replaces this app, and restarts. Messages, sign-ins and settings are kept.
+- **Restart Comms Deck** reopens the app and keeps everything.
+
+Updates replace the app you opened, so the app must be run from Applications (or another folder you own).
+
 ## Start over
 
 **Accounts** has a **Start over** card. It clears every message, saved replies and reasoning, the agents'

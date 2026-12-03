@@ -106,7 +106,8 @@ public final class GrokDispatcher: @unchecked Sendable {
             otherAgents: mailbox.configuredSeatIDs().filter { $0 != Self.seat },
             policy: tools.load(seat: Self.seat),
             workspacePath: workspace.path,
-            repositories: RepositoryContext.load(root: mailbox.root)
+            repositories: RepositoryContext.load(root: mailbox.root),
+            nextVersionChange: VersionChangeStore(root: mailbox.root).load()
         )
     }
 
@@ -152,7 +153,10 @@ public final class GrokDispatcher: @unchecked Sendable {
         }
 
         switch result {
-        case .reply(let text, let sessionID, var trace):
+        case .reply(let rawText, let sessionID, var trace):
+            let extracted = VersionChange.extractTag(from: rawText)
+            let text = extracted.text
+            if let suggested = extracted.change { try? VersionChangeStore(root: mailbox.root).save(suggested) }
             try? sessions.save(sessionID: sessionID, seat: Self.seat)
             trace.seconds = Date().timeIntervalSince(turnStarted)
             let body = text.count > Self.maxReplyCharacters

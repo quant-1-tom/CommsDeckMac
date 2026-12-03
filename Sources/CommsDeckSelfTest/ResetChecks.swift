@@ -97,6 +97,6 @@ let repositoryContextChecks: [Check] = [
         try expectEqual(RepositoryContext.branch(inHead: "abc123\n"), "detached", "detached")
         try expectEqual(RepositoryContext.branch(inHead: ""), nil, "empty HEAD")
         let line = RepositoryContext.statusLines([RepositoryContext(name: "local", folder: "/x", gitHubAddress: nil, branch: "main", isOpen: false)], showFolders: false)
-        try expect(line.last?.contains("no GitHub remote") == true, "no remote said")
+        try expect(line.contains { $0.contains("no GitHub remote") }, "no remote said")
     },
 ]

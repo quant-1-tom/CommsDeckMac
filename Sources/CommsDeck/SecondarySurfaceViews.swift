@@ -73,6 +73,8 @@ struct SecondarySurfaceCenterView: View {
                             codex: model.codex,
                             githubAccounts: model.githubAccounts,
                             grokFolder: model.grokFolderState(),
+                            updates: model.updates,
+                            onRestart: { model.restartComms() },
                             onReset: { model.confirmAndResetComms() }
                         )
                     case .comms, .github:

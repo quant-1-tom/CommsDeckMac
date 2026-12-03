@@ -119,6 +119,19 @@ public struct GitRepository: Sendable {
         }
     }
 
+    /// Raises `VERSION` for a push of `kind` and commits only that file. Returns the new version,
+    /// or `nil` when the repository has no `VERSION` file.
+    public func bumpVersion(_ kind: VersionChange) throws -> String? {
+        guard let current = VersionChange.version(in: root) else { return nil }
+        guard let next = kind.bumped(current) else {
+            throw GitError("VERSION holds \"\(current)\", which is not a number like 0.3.0, so it was not changed.")
+        }
+        try (next + "\n").write(to: root.appendingPathComponent("VERSION"), atomically: true, encoding: .utf8)
+        try perform(["add", "--", "VERSION"])
+        try perform(["commit", "-m", "Version \(next)", "--", "VERSION"], timeout: 120)
+        return next
+    }
+
     public func commit(summary: String, description: String) throws {
         let title = summary.replacingOccurrences(of: "\n", with: " ").trimmingCharacters(in: .whitespacesAndNewlines)
         guard !title.isEmpty else { throw GitError("Write a summary for the commit.") }

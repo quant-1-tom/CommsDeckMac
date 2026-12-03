@@ -71,6 +71,19 @@ All under `~/Library/Application Support/CommsDeck` (override with `COMMS_DECK_H
   number to the commit count, so each commit is a new build. The sidebar shows both.
 - **Start over** (Accounts) removes only the items listed in `AppReset.removedItems`. Sign-in folders and tool
   folders are never on that list. A check enforces it. After a reset the app restarts itself.
+- **Updates and restart** (Accounts, above Start over). `AppUpdate` (in `CommsDeckCore`) reads
+  `releases/latest` from `quant-1-tom/CommsDeckMac`, refuses download links that are not on GitHub over https,
+  downloads `CommsDeck-<version>.dmg` and its `.sha256`, checks the digest, mounts the image read-only, checks
+  the bundle id and version inside it, copies it beside the running app with `ditto`, and swaps it in with
+  `replaceItemAt`. `AppRelauncher` then waits for this process to quit and opens the bundle. The checksum
+  catches damaged downloads only. It does not prove who published a release. The app is ad-hoc signed and
+  not notarized, so the update path does not change that.
+- The update needs a release newer than the running app. It also needs the release to carry both files,
+  named exactly as above. `scripts/build-release.sh` makes both.
+- **Version on push.** The GitHub tab's version control sets whether the next push is a fix (last number) or a
+  feature (middle number, last resets to 0). The owner or an agent can set it. Agents are told about it in the
+  status block, and reply with `[[version-change: fix|feature]]`. Pushing commits `VERSION` in its own commit,
+  then pushes.
 
 ## Agents and the GitHub tab
 
@@ -125,7 +138,10 @@ Overrides used by the self-checks: `COMMS_DECK_HOME`, `COMMS_DECK_GROK_HOME`, `C
    by the app's dispatcher.
 6. **Stale Grok sandbox file.** `grok/sandbox.toml` from before the change is still on the owner's
    Mac. `AgentSandbox.install` is no longer called for Grok, but its code and checks remain.
-7. **Not checked visually.** No one has looked at the window since the Accounts changes, and the whole
+7. **Update path not run against a published release.** The engine is checked with real `hdiutil` and a
+   local release feed (install, checksum refusal, untrusted links). The live GitHub feed and a real download
+   need a release newer than the running app.
+   **Not checked visually.** No one has looked at the window since the Accounts changes, and the whole
    GitHub screen has only been compiled, never seen. Screen Recording permission was not available to
    take a screenshot. Check layout, the diff colours, and the Changes / History / Branches / PRs tabs first.
 8. **Not signed or notarized.** The download needs the first-open steps in the README.

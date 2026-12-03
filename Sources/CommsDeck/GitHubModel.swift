@@ -68,6 +68,11 @@ final class GitHubModel: ObservableObject {
     @Published private(set) var remoteURL: String?
     @Published private(set) var branches: [GitBranch] = []
 
+    /// The version in the open repository's `VERSION` file, if it has one.
+    @Published private(set) var repositoryVersion: String?
+    /// What the next push does to the version. Set by the owner here, or by an agent's reply tag.
+    @Published private(set) var releaseKind: VersionChange = .fix
+
     // Changes
     @Published private(set) var selectedChangePath: String?
     @Published private(set) var diff: ParsedDiff?
@@ -126,6 +131,7 @@ final class GitHubModel: ObservableObject {
     }
 
     private let store: RepositoryStore
+    private let versionStore: VersionChangeStore
     private let runner: GitRunner
     private var pollTask: Task<Void, Never>?
     private var lastHead: String?
@@ -133,8 +139,10 @@ final class GitHubModel: ObservableObject {
 
     init(root: URL, runner: GitRunner = GitRunner()) {
         store = RepositoryStore(root: root)
+        versionStore = VersionChangeStore(root: root)
         self.runner = runner
         list = store.load()
+        releaseKind = versionStore.load()
     }
 
     // MARK: - Derived
@@ -191,6 +199,17 @@ final class GitHubModel: ObservableObject {
     }
 
     var isWorking: Bool { busy != nil }
+
+    /// The version the next push will give, or `nil` without a `VERSION` file.
+    var nextVersion: String? {
+        repositoryVersion.flatMap { releaseKind.bumped($0) }
+    }
+
+    func setReleaseKind(_ kind: VersionChange) {
+        guard kind != releaseKind else { return }
+        releaseKind = kind
+        try? versionStore.save(kind)
+    }
 
     var canCommit: Bool {
         guard let status else { return false }
@@ -249,6 +268,7 @@ final class GitHubModel: ObservableObject {
         let status: GitStatus
         let remotes: [String]
         let remoteURL: String?
+        let version: String?
     }
 
     private func loadStatus() async {
@@ -258,7 +278,7 @@ final class GitHubModel: ObservableObject {
         }
         let path = repo.root.path
         let result = await inBackground {
-            Snapshot(status: try repo.status(), remotes: try repo.remotes(), remoteURL: repo.remoteURL())
+            Snapshot(status: try repo.status(), remotes: try repo.remotes(), remoteURL: repo.remoteURL(), version: VersionChange.version(in: repo.root))
         }
         guard list.selected == path else { return }
         switch result {
@@ -273,6 +293,7 @@ final class GitHubModel: ObservableObject {
             if status != snapshot.status { status = snapshot.status }
             remotes = snapshot.remotes
             remoteURL = snapshot.remoteURL
+            repositoryVersion = snapshot.version
             if let selected = selectedChangePath, !snapshot.status.changes.contains(where: { $0.path == selected }) {
                 selectedChangePath = nil
             }
@@ -520,8 +541,15 @@ final class GitHubModel: ObservableObject {
         case .pull:
             perform("Pulling…", success: "Pulled the latest commits.") { try $0.pull() }
         case .push, .publish:
-            perform(hasUpstream ? "Pushing…" : "Publishing…", success: hasUpstream ? "Pushed." : "Published \(branch) to GitHub.") {
-                try $0.push(branch: branch, hasUpstream: hasUpstream)
+            let kind = releaseKind
+            perform(hasUpstream ? "Pushing…" : "Publishing…", then: { [weak self] (version: String?) in
+                let done = hasUpstream ? "Pushed." : "Published \(branch) to GitHub."
+                self?.notice = GitNotice(text: version.map { "Pushed version \($0)." } ?? done, isError: false)
+            }) { repo in
+                // The version is raised and committed first, so the push sends it too.
+                let version = try repo.bumpVersion(kind)
+                try repo.push(branch: branch, hasUpstream: hasUpstream)
+                return version
             }
         }
     }

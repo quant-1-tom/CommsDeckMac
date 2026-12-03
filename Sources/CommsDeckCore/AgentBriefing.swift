@@ -32,13 +32,17 @@ public struct AgentBriefing: Sendable {
     /// The GitHub repositories loaded in the GitHub tab.
     public var repositories: [RepositoryContext]
 
+    /// What the next push will do to the version, as the owner set it.
+    public var nextVersionChange: VersionChange
+
     public init(
         seat: String,
         otherAgents: [String],
         policy: AgentToolPolicy,
         workspacePath: String,
         homePath: String = NSHomeDirectory(),
-        repositories: [RepositoryContext] = []
+        repositories: [RepositoryContext] = [],
+        nextVersionChange: VersionChange = .fix
     ) {
         self.seat = seat
         self.otherAgents = otherAgents
@@ -46,6 +50,7 @@ public struct AgentBriefing: Sendable {
         self.workspacePath = workspacePath
         self.homePath = homePath
         self.repositories = repositories
+        self.nextVersionChange = nextVersionChange
     }
 
     /// Text appended to the agent's system prompt (`--rules`).
@@ -93,7 +98,7 @@ public struct AgentBriefing: Sendable {
         } else {
             lines.append("You can only reply with text. You cannot read files, run commands, or browse.")
         }
-        lines += RepositoryContext.statusLines(repositories, showFolders: policy.allowsAnyTool)
+        lines += RepositoryContext.statusLines(repositories, showFolders: policy.allowsAnyTool, nextChange: nextVersionChange)
         return lines.joined(separator: "\n")
     }
 

@@ -154,6 +154,7 @@ struct GitHubScreen: View {
             repositoryMenu
             branchMenu
             syncButton
+            versionControl
             Spacer(minLength: 8)
             if model.githubRemote != nil {
                 Button {
@@ -267,6 +268,28 @@ struct GitHubScreen: View {
         .buttonStyle(.bordered)
         .disabled(action == .none || model.isWorking)
         .help(action == .none ? "This repository has no remote yet." : syncTitle(action))
+    }
+
+    /// The version and what the next push does to it, set by the owner here or by an agent.
+    @ViewBuilder
+    private var versionControl: some View {
+        if let version = model.repositoryVersion {
+            HStack(spacing: 8) {
+                Text(model.nextVersion.map { "\(version) \u{2192} \($0)" } ?? version)
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                Picker("", selection: Binding(get: { model.releaseKind }, set: { model.setReleaseKind($0) })) {
+                    ForEach(VersionChange.allCases) { kind in
+                        Text(kind.title).tag(kind)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .fixedSize()
+                .help("The next push raises the version. Fix raises the last number; feature raises the middle number and resets the last. An agent can also set this.")
+            }
+        }
     }
 
     private func syncSymbol(_ action: GitHubModel.SyncAction) -> String {

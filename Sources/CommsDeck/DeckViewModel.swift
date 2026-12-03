@@ -131,21 +131,23 @@ final class DeckViewModel: ObservableObject {
             return
         }
 
-        let bundle = Bundle.main.bundleURL
-        guard bundle.pathExtension == "app" else {
+        restartComms(afterReset: true)
+    }
+
+    /// Restarts Comms Deck. Messages, sign-ins and settings are kept.
+    func restartComms() {
+        restartComms(afterReset: false)
+    }
+
+    private func restartComms(afterReset: Bool) {
+        guard AppRelauncher.restart(bundle: Bundle.main.bundleURL) else {
             // Not running from an app bundle (for example `swift run`), so there is nothing to reopen.
             let done = NSAlert()
-            done.messageText = "Comms Deck was reset"
-            done.informativeText = "Quit and start Comms Deck again to begin from nothing."
+            done.messageText = afterReset ? "Comms Deck was reset" : "Comms Deck cannot restart from here"
+            done.informativeText = "Quit and start Comms Deck again."
             done.runModal()
             return
         }
-        // A short delay lets this copy quit before the new one opens.
-        let relaunch = Process()
-        relaunch.executableURL = URL(fileURLWithPath: "/bin/sh")
-        relaunch.arguments = ["-c", "sleep 1; /usr/bin/open \"$0\"", bundle.path]
-        try? relaunch.run()
-        NSApp.terminate(nil)
     }
 
     /// Updates `inspectorWidth` smoothly while dragging the right splitter, clamped to `240...420`.
@@ -227,6 +229,9 @@ final class DeckViewModel: ObservableObject {
 
     /// Sign-in state for Codex.
     let codexAccounts: AccountsModel
+    /// Checks GitHub for a newer Comms Deck and installs it.
+    let updates = AppUpdateModel()
+
     /// GitHub sign-in. Not an agent: it has no seat, only an account.
     let githubAccounts: AccountsModel
 
