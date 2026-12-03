@@ -80,7 +80,9 @@ struct SecondarySurfaceCenterView: View {
                             onRestart: { model.restartComms() },
                             onReset: { model.confirmAndResetComms() },
                             rebuildsFromSource: model.resetRebuildsFromSource,
-                            isRebuilding: model.isRebuilding
+                            isRebuilding: model.isRebuilding,
+                            onRebuildAndRestart: { model.rebuildAndRestart() },
+                            loginItem: model.loginItem
                         )
                     case .comms, .github:
                         EmptyView()

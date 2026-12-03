@@ -157,6 +157,32 @@ final class DeckViewModel: ObservableObject {
         }
     }
 
+    /// Rebuilds the project copy from source, then restarts. Messages, sign-ins and settings are kept.
+    func rebuildAndRestart() {
+        guard !isRebuilding, let source = DevAppRebuild.sourceRoot(for: Bundle.main.bundleURL) else { return }
+        let question = NSAlert()
+        question.messageText = "Rebuild and restart Comms Deck?"
+        question.informativeText = "This builds the app from the project folder, then restarts it. Messages, sign-ins and settings are kept. A reply still being written may be cut off."
+        question.addButton(withTitle: "Rebuild and Restart")
+        question.addButton(withTitle: "Cancel")
+        guard question.runModal() == .alertFirstButtonReturn else { return }
+
+        isRebuilding = true
+        Task {
+            do {
+                try await Task.detached { try DevAppRebuild.rebuild(sourceRoot: source) }.value
+                restartComms()
+            } catch {
+                isRebuilding = false
+                let failed = NSAlert()
+                failed.messageText = "Could not rebuild Comms Deck"
+                failed.informativeText = error.localizedDescription
+                failed.alertStyle = .critical
+                failed.runModal()
+            }
+        }
+    }
+
     /// Restarts Comms Deck. Messages, sign-ins and settings are kept.
     func restartComms() {
         restartComms(afterReset: false)
@@ -266,6 +292,9 @@ final class DeckViewModel: ObservableObject {
     let codexAccounts: AccountsModel
     /// Checks GitHub for a newer Comms Deck and installs it.
     let updates = AppUpdateModel()
+
+    /// Whether Comms Deck opens when you log in.
+    let loginItem = LoginItemModel()
 
     /// GitHub sign-in. Not an agent: it has no seat, only an account.
     let githubAccounts: AccountsModel

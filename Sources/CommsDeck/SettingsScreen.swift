@@ -20,6 +20,10 @@ struct SettingsView: View {
     let rebuildsFromSource: Bool
     /// True while that rebuild is running.
     let isRebuilding: Bool
+    /// Rebuilds from source, then restarts. Keeps everything.
+    let onRebuildAndRestart: () -> Void
+    /// Whether Comms Deck opens at login.
+    @ObservedObject var loginItem: LoginItemModel
 
     var body: some View {
         ScrollView {
@@ -32,7 +36,14 @@ struct SettingsView: View {
                         .foregroundStyle(.secondary)
                 }
 
-                UpdateAndRestartCard(updates: updates, onRestart: onRestart)
+                UpdateAndRestartCard(
+                    updates: updates,
+                    onRestart: onRestart,
+                    canRebuild: rebuildsFromSource,
+                    isRebuilding: isRebuilding,
+                    onRebuildAndRestart: onRebuildAndRestart,
+                    loginItem: loginItem
+                )
 
                 StartOverCard(onReset: onReset, rebuildsFromSource: rebuildsFromSource, isRebuilding: isRebuilding)
             }

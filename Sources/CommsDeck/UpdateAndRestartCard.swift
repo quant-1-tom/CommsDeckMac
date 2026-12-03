@@ -14,6 +14,13 @@ struct UpdateAndRestartCard: View {
     @ObservedObject var updates: AppUpdateModel
     /// Restarts Comms Deck without clearing anything.
     let onRestart: () -> Void
+    /// Whether this copy is the project's build, so it can rebuild from source.
+    let canRebuild: Bool
+    /// True while a rebuild is running.
+    let isRebuilding: Bool
+    /// Rebuilds from source, then restarts. Keeps everything.
+    let onRebuildAndRestart: () -> Void
+    @ObservedObject var loginItem: LoginItemModel
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -46,7 +53,36 @@ struct UpdateAndRestartCard: View {
 
                 Button("Restart Comms Deck", action: onRestart)
                     .buttonStyle(.bordered)
-                    .disabled(updates.isBusy)
+                    .disabled(updates.isBusy || isRebuilding)
+            }
+
+            if canRebuild {
+                HStack(spacing: 10) {
+                    Button("Rebuild and Restart", action: onRebuildAndRestart)
+                        .buttonStyle(.bordered)
+                        .disabled(updates.isBusy || isRebuilding)
+                    if isRebuilding {
+                        ProgressView().controlSize(.small)
+                        Text("Building from the project folder\u{2026}")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                Text("Builds the newest code from the project folder, then restarts. Use it after a code change. Messages are kept.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
+            Toggle(isOn: Binding(get: { loginItem.isOn }, set: { loginItem.set($0) })) {
+                Text("Open Comms Deck when I log in")
+                    .font(.callout)
+            }
+            .toggleStyle(.switch)
+            if let message = loginItem.message {
+                Text(message)
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
             }
 
             Text("Updates come from the newest release on GitHub. Installing keeps your messages, sign-ins and settings. Restart reopens Comms Deck and keeps everything.")
