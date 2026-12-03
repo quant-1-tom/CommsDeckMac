@@ -59,7 +59,9 @@ Updates replace the app you opened, so the app must be run from Applications (or
 ## Start over
 
 **Settings** has a **Start over** card. It clears every message, saved replies and reasoning, the agents'
-switches and workspaces, then restarts the app. The GitHub tab's repository list is kept. Your sign-ins and installed
+switches and workspaces, then restarts the app. When the app you are running is the one in this project's
+`build` folder, Reset rebuilds it from the source first, so the copy that opens includes the latest code.
+The GitHub tab's repository list is kept. Your sign-ins and installed
 tools are kept, and project folders are not touched. The version and build are shown at the bottom of the
 sidebar. The version is in `VERSION`; the build is the number of commits.
 

@@ -78,7 +78,9 @@ struct SecondarySurfaceCenterView: View {
                         SettingsView(
                             updates: model.updates,
                             onRestart: { model.restartComms() },
-                            onReset: { model.confirmAndResetComms() }
+                            onReset: { model.confirmAndResetComms() },
+                            rebuildsFromSource: model.resetRebuildsFromSource,
+                            isRebuilding: model.isRebuilding
                         )
                     case .comms, .github:
                         EmptyView()

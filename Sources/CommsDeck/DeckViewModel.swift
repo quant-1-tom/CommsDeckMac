@@ -113,28 +113,48 @@ final class DeckViewModel: ObservableObject {
         sidebarDragStartWidth = nil
     }
 
+    /// True while Reset is rebuilding the copy in the project folder.
+    @Published private(set) var isRebuilding = false
+
+    /// This copy is `build/CommsDeck.app` inside the repository, so Reset rebuilds it first.
+    var resetRebuildsFromSource: Bool {
+        DevAppRebuild.sourceRoot(for: Bundle.main.bundleURL) != nil
+    }
+
     /// Asks first, then clears the app's own data and restarts the app. Sign-ins and tools are kept.
+    /// The copy in the project folder is rebuilt from source first, so the app that opens is current.
     func confirmAndResetComms() {
+        guard !isRebuilding else { return }
+        let rebuilds = resetRebuildsFromSource
         let question = NSAlert()
         question.messageText = "Reset Comms Deck?"
-        question.informativeText = "This clears every message, the saved replies and reasoning, the agents\u{2019} switches and workspaces, then restarts the app. Your Grok, Codex and GitHub sign-ins and installed tools are kept. Your project folders are not touched. This cannot be undone."
+        question.informativeText = rebuilds
+            ? "This rebuilds Comms Deck from the project folder, clears every message, the saved replies and reasoning, the agents\u{2019} switches and workspaces, then restarts. Your Grok, Codex and GitHub sign-ins and installed tools are kept. Your project folders are not touched. This cannot be undone."
+            : "This clears every message, the saved replies and reasoning, the agents\u{2019} switches and workspaces, then restarts the app. Your Grok, Codex and GitHub sign-ins and installed tools are kept. Your project folders are not touched. This cannot be undone."
         question.alertStyle = .warning
-        question.addButton(withTitle: "Reset and Restart")
+        question.addButton(withTitle: rebuilds ? "Rebuild, Reset and Restart" : "Reset and Restart")
         question.addButton(withTitle: "Cancel")
         guard question.runModal() == .alertFirstButtonReturn else { return }
 
-        do {
-            try AppReset.run(root: mailbox.root)
-        } catch {
-            let failed = NSAlert()
-            failed.messageText = "Could not reset Comms Deck"
-            failed.informativeText = error.localizedDescription
-            failed.alertStyle = .critical
-            failed.runModal()
-            return
+        let bundle = Bundle.main.bundleURL
+        let source = DevAppRebuild.sourceRoot(for: bundle)
+        isRebuilding = source != nil
+        Task {
+            do {
+                if let source {
+                    try await Task.detached { try DevAppRebuild.rebuild(sourceRoot: source) }.value
+                }
+                try AppReset.run(root: mailbox.root)
+                restartComms(afterReset: true)
+            } catch {
+                isRebuilding = false
+                let failed = NSAlert()
+                failed.messageText = "Could not reset Comms Deck"
+                failed.informativeText = error.localizedDescription
+                failed.alertStyle = .critical
+                failed.runModal()
+            }
         }
-
-        restartComms(afterReset: true)
     }
 
     /// Restarts Comms Deck. Messages, sign-ins and settings are kept.

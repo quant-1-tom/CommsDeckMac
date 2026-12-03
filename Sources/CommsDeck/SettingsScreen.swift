@@ -16,6 +16,10 @@ struct SettingsView: View {
     let onRestart: () -> Void
     /// Starts Comms Deck over from nothing, after the owner confirms.
     let onReset: () -> Void
+    /// The running copy is the one in the project folder, so Reset rebuilds it first.
+    let rebuildsFromSource: Bool
+    /// True while that rebuild is running.
+    let isRebuilding: Bool
 
     var body: some View {
         ScrollView {
@@ -30,7 +34,7 @@ struct SettingsView: View {
 
                 UpdateAndRestartCard(updates: updates, onRestart: onRestart)
 
-                StartOverCard(onReset: onReset)
+                StartOverCard(onReset: onReset, rebuildsFromSource: rebuildsFromSource, isRebuilding: isRebuilding)
             }
             .padding(.bottom, 16)
         }

@@ -53,6 +53,37 @@ let resetChecks: [Check] = [
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         try expectEqual(try AppReset.run(root: root), [], "nothing to remove on a fresh folder")
     },
+
+    Check(name: "reset rebuild: only the project copy of the app is rebuilt") {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("comms-deck-rebuild-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let bundle = root.appendingPathComponent("build/CommsDeck.app", isDirectory: true)
+        try FileManager.default.createDirectory(at: bundle, withIntermediateDirectories: true)
+        try "package".write(to: root.appendingPathComponent("Package.swift"), atomically: true, encoding: .utf8)
+        let script = root.appendingPathComponent("scripts/make-app.sh")
+        try FileManager.default.createDirectory(at: script.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try "#!/bin/bash\nprintf rebuilt > rebuilt-marker\n".write(to: script, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
+
+        try expectEqual(DevAppRebuild.sourceRoot(for: bundle)?.path, root.path, "the repository beside build/")
+        let installed = URL(fileURLWithPath: "/Applications/CommsDeck.app", isDirectory: true)
+        try expect(DevAppRebuild.sourceRoot(for: installed) == nil, "an installed app is not rebuilt")
+        let other = root.appendingPathComponent("build/Other.app", isDirectory: true)
+        try expect(DevAppRebuild.sourceRoot(for: other) == nil, "a different app name is not rebuilt")
+
+        try DevAppRebuild.rebuild(sourceRoot: root)
+        let marker = try String(contentsOf: root.appendingPathComponent("rebuilt-marker"), encoding: .utf8)
+        try expectEqual(marker, "rebuilt", "the build script ran")
+
+        try "#!/bin/bash\necho swift failed\nexit 1\n".write(to: script, atomically: true, encoding: .utf8)
+        do {
+            try DevAppRebuild.rebuild(sourceRoot: root)
+            try expect(false, "a failed script should throw")
+        } catch {
+            try expect(error.localizedDescription.contains("swift failed"), "the script output is kept: \(error.localizedDescription)")
+        }
+    },
 ]
 
 let repositoryContextChecks: [Check] = [

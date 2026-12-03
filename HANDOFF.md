@@ -72,7 +72,9 @@ All under `~/Library/Application Support/CommsDeck` (override with `COMMS_DECK_H
 - `VERSION` holds the marketing version, bumped by hand for a release. `scripts/make-app.sh` sets the build
   number to the commit count, so each commit is a new build. The sidebar shows both.
 - **Start over** (Settings) removes only the items listed in `AppReset.removedItems`. Sign-in folders and tool
-  folders are never on that list. A check enforces it. After a reset the app restarts itself.
+  folders are never on that list. A check enforces it. After a reset the app restarts itself. When the
+  running app is `build/CommsDeck.app` inside this repository, Reset runs `scripts/make-app.sh` first, so
+  the copy that opens includes the latest source. An installed copy only restarts.
 - **Updates and restart** (Settings, above Start over). `AppUpdate` (in `CommsDeckCore`) reads
   `releases/latest` from `quant-1-tom/CommsDeckMac`, refuses download links that are not on GitHub over https,
   downloads `CommsDeck-<version>.dmg` and its `.sha256`, checks the digest, mounts the image read-only, checks
