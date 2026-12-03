@@ -31,23 +31,26 @@ public enum CodexSandbox {
     /// As `writeProfile`, and commands may reach the network.
     public static let networkWriteProfile = "commsdeck-write-net"
 
+    /// As `networkWriteProfile`, and the keychain is readable, so `gh` can use the GitHub sign-in.
+    public static let githubProfile = "commsdeck-github"
+
     /// The text of `config.toml` for the app's Codex home. Pure, so it is unit-checked.
     public static func configFile(appRoot: URL, home: URL = FileManager.default.homeDirectoryForCurrentUser) -> String {
-        let denied = AgentSandbox.deniedPaths(appRoot: appRoot, home: home, ownCLI: "codex")
-        let exact = denied.filter { !$0.contains("*") }
-        let globs = denied.filter { $0.contains("*") }
-
         var lines = [
             "# Written by Comms Deck. Changes you make here are overwritten.",
             "default_permissions = \"\(readProfile)\"",
             "",
         ]
-        let profiles: [(name: String, access: String, network: Bool)] = [
-            (readProfile, "read", false),
-            (writeProfile, "write", false),
-            (networkWriteProfile, "write", true),
+        let profiles: [(name: String, access: String, network: Bool, keychain: Bool)] = [
+            (readProfile, "read", false, false),
+            (writeProfile, "write", false, false),
+            (networkWriteProfile, "write", true, false),
+            (githubProfile, "write", true, true),
         ]
         for profile in profiles {
+            let denied = AgentSandbox.deniedPaths(appRoot: appRoot, home: home, ownCLI: "codex", keychainAllowed: profile.keychain)
+            let exact = denied.filter { !$0.contains("*") }
+            let globs = denied.filter { $0.contains("*") }
             lines.append("[permissions.\(profile.name).filesystem]")
             lines.append("\":minimal\" = \"read\"")
             lines.append("\":root\" = \"read\"")
@@ -84,12 +87,13 @@ extension AgentToolPolicy {
     /// Whether commands (the shell tool) are available at all. Codex has no separate
     /// file-reading tool, so reading and editing both need the shell.
     public var codexShellOn: Bool {
-        isEnabled(.readFiles) || isEnabled(.editFiles) || isEnabled(.runCommands)
+        isEnabled(.readFiles) || isEnabled(.editFiles) || grantsShell
     }
 
     /// The permission profile for this turn.
     public var codexProfile: String {
-        if isEnabled(.runCommands) { return CodexSandbox.networkWriteProfile }
+        if grantsGitHub { return CodexSandbox.githubProfile }
+        if grantsShell { return CodexSandbox.networkWriteProfile }
         if isEnabled(.editFiles) { return CodexSandbox.writeProfile }
         return CodexSandbox.readProfile
     }

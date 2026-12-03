@@ -303,6 +303,7 @@ public extension CodexCLI {
         let output = run(
             request.cliArguments(),
             timeout: timeout,
+            environment: request.policy.environment(gitHubBin: GitHubCLI.appOwned().home.appendingPathComponent("bin").path),
             onStdoutLines: onProgress.map { report in
                 { lines in
                     for line in lines { CodexTurnParser.applyProgress(line: line, to: &progress) }

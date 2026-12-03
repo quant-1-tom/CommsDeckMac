@@ -79,8 +79,11 @@ public struct AgentBriefing: Sendable {
         lines.append("- Everything else is OFF: sub-agents, image and video generation, other MCP tools.")
         if policy.allowsAnyTool {
             lines.append("You can change files only inside your workspace folder, \(workspacePath). Some places are blocked even for reading: the app's own messages, keys, browser data, Documents, Desktop and Downloads.")
-            if policy.isEnabled(.runCommands) {
+            if policy.grantsShell {
                 lines.append("When you run a shell command, write literal paths (the home folder is \(homePath)) and avoid shell variables such as $HOME and substitutions such as $(...). Nobody is there to approve a command the app cannot check in advance, so it is refused and does not run. Plain paths, ~, pipes and ; all work.")
+            }
+            if policy.grantsGitHub {
+                lines.append("GitHub: you have git and gh, signed in as the owner on this Mac. Anything you do on GitHub is done as the owner, so do only what the owner or a note asks, and say what you changed.")
             }
         } else {
             lines.append("You can only reply with text. You cannot read files, run commands, or browse.")

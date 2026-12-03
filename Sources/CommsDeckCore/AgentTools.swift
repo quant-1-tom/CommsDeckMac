@@ -29,6 +29,7 @@ public enum AgentCapability: String, CaseIterable, Codable, Identifiable, Sendab
     case readFiles
     case editFiles
     case runCommands
+    case githubAccess
     case useWeb
     case remember
 
@@ -40,6 +41,7 @@ public enum AgentCapability: String, CaseIterable, Codable, Identifiable, Sendab
         case .readFiles: return "Read files"
         case .editFiles: return "Create and edit files"
         case .runCommands: return "Run shell commands"
+        case .githubAccess: return "Use GitHub with full access"
         case .useWeb: return "Search and fetch the web"
         case .remember: return "Remember across conversations"
         }
@@ -54,6 +56,8 @@ public enum AgentCapability: String, CaseIterable, Codable, Identifiable, Sendab
             return "Create and change files in its own workspace folder only, without asking each time."
         case .runCommands:
             return "Run commands without asking. They can change files only in its workspace folder, but they can reach the internet."
+        case .githubAccess:
+            return "Let it use git and gh as you, with your GitHub sign-in: read and change any repository your account can reach, push, open and merge pull requests, delete branches, and change settings. It also turns on shell commands and internet access. Nothing asks first."
         case .useWeb:
             return "Look things up online. What it searches for leaves this Mac."
         case .remember:
@@ -63,7 +67,7 @@ public enum AgentCapability: String, CaseIterable, Codable, Identifiable, Sendab
 
     /// Whether switching it on deserves a warning colour.
     public var isHighImpact: Bool {
-        self == .editFiles || self == .runCommands
+        self == .editFiles || self == .runCommands || self == .githubAccess
     }
 
     /// Permission-rule prefixes the Grok CLI uses for this capability.
@@ -72,6 +76,8 @@ public enum AgentCapability: String, CaseIterable, Codable, Identifiable, Sendab
         case .readFiles: return ["Read", "Grep", "Glob"]
         case .editFiles: return ["Edit", "Write"]
         case .runCommands: return ["Bash"]
+        // GitHub access works through the shell, so it adds no rules or removed tools of its own.
+        case .githubAccess: return []
         case .useWeb: return ["WebFetch", "WebSearch"]
         case .remember: return []
         }
@@ -86,6 +92,8 @@ public enum AgentCapability: String, CaseIterable, Codable, Identifiable, Sendab
             return ["write", "search_replace", "StrReplace", "Write", "Delete", "EditNotebook"]
         case .runCommands:
             return ["run_terminal_cmd", "run_terminal_command", "Shell", "Execute", "Await"]
+        case .githubAccess:
+            return []
         case .useWeb:
             return ["web_search", "web_fetch", "WebSearch", "WebFetch", "XSearch"]
         case .remember:
@@ -123,7 +131,18 @@ public struct AgentToolPolicy: Codable, Equatable, Sendable {
 
     /// Whether the agent can use any tool at all (memory is a setting, not a tool).
     public var allowsAnyTool: Bool {
-        enabled.contains { !$0.ruleNames.isEmpty }
+        effective.contains { !$0.ruleNames.isEmpty }
+    }
+
+    /// GitHub full access is on.
+    public var grantsGitHub: Bool { enabled.contains(.githubAccess) }
+
+    /// Shell commands run: switched on directly, or through GitHub access (git and gh are shell commands).
+    public var grantsShell: Bool { enabled.contains(.runCommands) || grantsGitHub }
+
+    /// The switches that take effect. GitHub access adds shell commands here.
+    var effective: Set<AgentCapability> {
+        grantsShell ? enabled.union([.runCommands]) : enabled
     }
 
     // MARK: Fixed settings
@@ -149,17 +168,17 @@ public struct AgentToolPolicy: Codable, Equatable, Sendable {
             // Nothing is on: one rule that matches every tool.
             arguments += ["--deny", "*"]
         } else {
-            for capability in AgentCapability.allCases where !isEnabled(capability) {
+            for capability in AgentCapability.allCases where !effective.contains(capability) {
                 for rule in capability.ruleNames { arguments += ["--deny", rule] }
             }
             for rule in Self.alwaysDeniedRules { arguments += ["--deny", rule] }
-            for capability in AgentCapability.allCases where isEnabled(capability) {
+            for capability in AgentCapability.allCases where effective.contains(capability) {
                 for rule in capability.ruleNames { arguments += ["--allow", rule] }
             }
         }
 
         var removed: [String] = []
-        for capability in AgentCapability.allCases where !isEnabled(capability) {
+        for capability in AgentCapability.allCases where !effective.contains(capability) {
             removed += capability.toolNames
         }
         removed += Self.alwaysRemovedTools
@@ -170,16 +189,22 @@ public struct AgentToolPolicy: Codable, Equatable, Sendable {
     }
 
     /// Environment variables for one turn. Memory and workflows are off unless allowed.
-    public func environment() -> [String: String] {
-        [
+    /// With GitHub access on, `gitHubBin` (the folder holding `gh`) goes first on `PATH`.
+    public func environment(gitHubBin: String? = nil) -> [String: String] {
+        var values = [
             "GROK_MEMORY": isEnabled(.remember) ? "1" : "0",
             "GROK_WORKFLOWS": "0",
         ]
+        if grantsGitHub, let gitHubBin {
+            let base = ProcessInfo.processInfo.environment["PATH"] ?? "/usr/bin:/bin:/usr/sbin:/sbin"
+            values["PATH"] = gitHubBin + ":" + base
+        }
+        return values
     }
 
     /// Plain-language list for the agent's briefing and for the app's preview.
     public func summaryLines() -> [String] {
-        AgentCapability.allCases.map { "\($0.title): \(isEnabled($0) ? "ON" : "OFF")" }
+        AgentCapability.allCases.map { "\($0.title): \(isEnabled($0) || effective.contains($0) ? "ON" : "OFF")" }
     }
 }
 

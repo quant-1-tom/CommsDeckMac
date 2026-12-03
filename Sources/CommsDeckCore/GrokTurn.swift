@@ -219,7 +219,7 @@ public extension GrokCLI {
         let output = run(
             request.cliArguments(),
             timeout: timeout,
-            environment: request.policy.environment(),
+            environment: request.policy.environment(gitHubBin: GitHubCLI.appOwned().home.appendingPathComponent("bin").path),
             onStdoutLines: onProgress.map { report in
                 { lines in
                     progress.apply(lines: lines)

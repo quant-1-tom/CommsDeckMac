@@ -59,7 +59,14 @@ struct AccountsView: View {
                     toolsFootnote: "Codex reads and edits through its shell, so \u{201C}Read files\u{201D} and \u{201C}Create and edit files\u{201D} let it run commands inside its sandbox. \u{201C}Run shell commands\u{201D} also allows network access."
                 )
 
-                GitHubAccountCard(accounts: githubAccounts)
+                GitHubAccountCard(
+                    accounts: githubAccounts,
+                    allowAll: grok.grantsGitHub && codex.grantsGitHub,
+                    setAllowAll: { isOn in
+                        grok.set(.githubAccess, to: isOn)
+                        codex.set(.githubAccess, to: isOn)
+                    }
+                )
             }
             .padding(.bottom, 16)
         }
@@ -344,9 +351,11 @@ private struct AgentAccountCard: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
             ForEach(AgentCapability.allCases) { capability in
+                // Shell commands are already on while GitHub full access is on, so the switch shows that.
+                let includedByGitHub = capability == .runCommands && agent.grantsGitHub
                 VStack(alignment: .leading, spacing: 2) {
                     Toggle(isOn: Binding(
-                        get: { agent.isEnabled(capability) },
+                        get: { includedByGitHub || agent.isEnabled(capability) },
                         set: { agent.set(capability, to: $0) }
                     )) {
                         HStack(spacing: 6) {
@@ -361,7 +370,8 @@ private struct AgentAccountCard: View {
                         }
                     }
                     .toggleStyle(.switch)
-                    Text(capability.detail)
+                    .disabled(includedByGitHub)
+                    Text(includedByGitHub ? "On because GitHub full access is on." : capability.detail)
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .padding(.leading, 2)

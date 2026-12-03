@@ -13,6 +13,10 @@ import SwiftUI
 struct GitHubAccountCard: View {
 
     @ObservedObject var accounts: AccountsModel
+    /// Whether GitHub full access is on for every agent.
+    var allowAll: Bool = false
+    /// Turns GitHub full access on or off for every agent at once.
+    var setAllowAll: (Bool) -> Void = { _ in }
 
     /// Whether the card's contents are open. Remembered between launches.
     @AppStorage("accountsCardExpanded.github") private var isExpanded = true
@@ -25,6 +29,19 @@ struct GitHubAccountCard: View {
         switch accounts.login {
         case .starting, .awaitingBrowser, .verifying: return true
         default: return false
+        }
+    }
+
+    private var allowAllSection: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Toggle(isOn: Binding(get: { allowAll }, set: { setAllowAll($0) })) {
+                Text("Allow GitHub full access for all agents")
+                    .font(.callout.weight(.medium))
+            }
+            .toggleStyle(.switch)
+            Text("Sets the GitHub switch under Codex and Grok together. Each agent also has its own switch. With it on, an agent can use git and gh as you and change anything your GitHub account can, and nothing asks first.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
         }
     }
 
@@ -54,6 +71,8 @@ struct GitHubAccountCard: View {
 
             if showsContents {
                 content
+
+                allowAllSection
 
                 if let error = accounts.signOutError {
                     Text(error)
