@@ -71,19 +71,23 @@ public final class ClaudeDispatcher: SeatTurnDispatcher, @unchecked Sendable {
             excluding: Set(notes.map(\.id))
         )
         let timeout = ReplyTimeLimit.seconds(root: mailbox.root)
-        var outcome = runTurn(
+        let started = Date()
+        var (outcome, activity) = runTurn(
             prompt: briefing.turnPrompt(notes: notes, earlier: saved == nil ? earlier : []),
             briefing: briefing,
             sessionID: saved,
-            timeout: timeout
+            timeout: timeout,
+            onProgress: onProgress
         )
         if outcome.text == nil, outcome.mentionsSession, saved != nil {
             sessions.clear()
-            outcome = runTurn(
+            onProgress?(GrokTurnProgress())
+            (outcome, activity) = runTurn(
                 prompt: briefing.turnPrompt(notes: notes, earlier: earlier),
                 briefing: briefing,
                 sessionID: nil,
-                timeout: timeout
+                timeout: timeout,
+                onProgress: onProgress
             )
         }
         guard let reply = outcome.text else {
@@ -106,7 +110,10 @@ public final class ClaudeDispatcher: SeatTurnDispatcher, @unchecked Sendable {
             incomingHops: AgentNotes.incomingHops(in: notes, excluding: seatID)
         ).truncated(to: CodexDispatcher.maxReplyCharacters)
         do {
-            _ = try AgentReplyPoster.post(plan, from: seatID, replyTarget: target, mailbox: mailbox)
+            let posted = try AgentReplyPoster.post(plan, from: seatID, replyTarget: target, mailbox: mailbox)
+            if let id = posted.traceNoteID, let trace = activity.trace(seconds: Date().timeIntervalSince(started)) {
+                try? TurnTraceStore(root: mailbox.root).save(trace, noteID: id)
+            }
         } catch {
             _ = try? mailbox.updateSeatState(for: seatID, presence: .idle, statusText: .some("Could not post the reply"))
             return .failed("Claude answered, but the reply could not be posted.")
@@ -116,13 +123,21 @@ public final class ClaudeDispatcher: SeatTurnDispatcher, @unchecked Sendable {
     }
 
     /// One Claude Code turn. `sessionID` continues the saved conversation.
-    private func runTurn(prompt: String, briefing: AgentBriefing, sessionID: String?, timeout: TimeInterval) -> ClaudeTurnReply {
+    private func runTurn(
+        prompt: String, briefing: AgentBriefing, sessionID: String?, timeout: TimeInterval,
+        onProgress: ((GrokTurnProgress) -> Void)?
+    ) -> (ClaudeTurnReply, ClaudeTurnActivity) {
+        var activity = ClaudeTurnActivity()
         let output = cli.run(
             ClaudeCLI.replyArguments(rules: briefing.rules(), policy: briefing.policy, sessionID: sessionID),
             timeout: timeout,
             input: prompt,
             workingDirectory: briefing.policy.allowsAnyTool ? workspace : nil
-        )
-        return ClaudeCLI.interpret(output)
+        ) { lines in
+            let previous = activity.progress
+            for line in lines { activity.apply(line) }
+            if activity.progress != previous { onProgress?(activity.progress) }
+        }
+        return (ClaudeCLI.interpret(output), activity)
     }
 }

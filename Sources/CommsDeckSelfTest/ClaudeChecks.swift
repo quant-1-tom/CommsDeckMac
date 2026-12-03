@@ -241,6 +241,9 @@ let claudeChecks: [Check] = [
             fi
           done
         fi
+        echo '{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"thinking_delta","thinking":"Reviewing the note"}}}'
+        echo '{"type":"assistant","message":{"content":[{"type":"thinking","thinking":"Reviewing the note"},{"type":"tool_use","id":"read1","name":"Read"}]}}'
+        echo '{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"read1","is_error":false}]}}'
         printf '%s\\n' '{"type":"result","subtype":"success","is_error":false,"result":"Claude reply","session_id":"\(session)"}'
         """
         try expect(FileManager.default.createFile(
@@ -252,7 +255,16 @@ let claudeChecks: [Check] = [
             cli: ClaudeCLI(home: root.appendingPathComponent("config/claude"), executableURL: executable)
         )
         _ = try mailbox.send(from: Seats.owner, to: "claude", text: "FIRST_MARKER")
-        try expectEqual(dispatcher.processInbox(), .replied(recipient: Seats.owner), "first reply")
+        var progress: [GrokTurnProgress] = []
+        try expectEqual(dispatcher.processInbox { progress.append($0) }, .replied(recipient: Seats.owner), "first reply")
+        try expect(progress.contains { $0.reasoning == "Reviewing the note" && $0.toolSteps == 1 },
+                   "Claude reports thinking and tools without repeating the streamed summary")
+        guard let reply = mailbox.timeline().first(where: { $0.from == "claude" }) else {
+            throw CheckFailure(message: "Claude reply missing")
+        }
+        let trace = TurnTraceStore(root: root).load(noteID: reply.id)
+        try expectEqual(trace?.reasoning, "Reviewing the note", "thinking is saved with the reply")
+        try expectEqual(trace?.steps.first?.outcome, "completed", "tool results close steps")
         try expectEqual(ClaudeSessionStore(root: root).load() ?? "", session, "the conversation id is saved")
 
         _ = try mailbox.send(from: Seats.owner, to: "claude", text: "SECOND_MARKER")

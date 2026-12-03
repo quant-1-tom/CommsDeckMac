@@ -163,7 +163,7 @@ public struct ClaudeCLI: AgentCLI {
     public static func replyArguments(rules: String, policy: AgentToolPolicy = .allOff, sessionID: String? = nil) -> [String] {
         let tools = toolList(for: policy)
         var arguments = [
-            "--print", "--output-format", "json",
+            "--print", "--output-format", "stream-json", "--verbose", "--include-partial-messages",
             "--disable-slash-commands",
             "--tools", tools,
             "--strict-mcp-config", "--mcp-config", #"{"mcpServers":{}}"#,
@@ -192,7 +192,9 @@ public struct ClaudeCLI: AgentCLI {
             let result: String?
             let session_id: String?
         }
-        let decoded = try? JSONDecoder().decode(Reply.self, from: Data(output.stdout.utf8))
+        let decoded = output.stdout.split(whereSeparator: \.isNewline).reversed().lazy.compactMap { line in
+            try? JSONDecoder().decode(Reply.self, from: Data(line.utf8))
+        }.first { $0.type == "result" }
         let text: String?
         if output.status == 0, !output.timedOut,
            let reply = decoded,
