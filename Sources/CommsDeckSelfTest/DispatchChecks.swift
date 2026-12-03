@@ -1,0 +1,679 @@
+//
+//  DispatchChecks.swift
+//  CommsDeckSelfTest
+//
+//  Checks for the tool switches, the agent briefing, the turn parser, and the
+//  dispatcher that turns notes into Grok replies. A shell script stands in for the
+//  real `grok`, records what it was given, and prints realistic streaming output.
+//
+
+import CommsDeckCore
+import Foundation
+
+// MARK: - Fake CLI for turns
+
+/// A temporary Grok home whose `bin/grok` answers turns the way the real one prints them.
+///
+/// It writes its arguments (separated by NUL) to `last-args`, counts calls in `calls`,
+/// and behaves according to the word in `mode`: empty for a normal answer, `fail` for a
+/// crash that prints a sign-in link, `resumefail` to refuse `-r`, `silent` for no text,
+/// `stream` to show a tool step and then pause before the reply.
+private struct FakeTurnGrok {
+    let home: URL
+    let cli: GrokCLI
+
+    init() throws {
+        home = FileManager.default.temporaryDirectory
+            .appendingPathComponent("comms-deck-faketurn-\(UUID().uuidString)", isDirectory: true)
+        let bin = home.appendingPathComponent("bin", isDirectory: true)
+        try FileManager.default.createDirectory(at: bin, withIntermediateDirectories: true)
+        let script = """
+        #!/bin/sh
+        printf '%s\\0' "$@" > "$GROK_HOME/last-args"
+        echo "$GROK_MEMORY/$GROK_WORKFLOWS" > "$GROK_HOME/last-env"
+        echo called >> "$GROK_HOME/calls"
+        MODE=$(cat "$GROK_HOME/mode" 2>/dev/null)
+        prev=""; SID=""
+        for a in "$@"; do
+          if [ "$prev" = "-s" ] || [ "$prev" = "-r" ]; then SID="$a"; fi
+          if [ "$MODE" = "resumefail" ] && [ "$a" = "-r" ]; then
+            echo "error: session not found" >&2; exit 1
+          fi
+          prev="$a"
+        done
+        if [ "$MODE" = "stream" ]; then
+          echo '{"type":"thought","data":"Checking the file"}'
+          echo '{"type":"tool_call","toolName":"read_file","rawInput":{"target_file":"/x/hello.txt"}}'
+          sleep 1.2
+          echo '{"type":"tool_call_update","status":"completed"}'
+          echo '{"type":"text","data":"Done."}'
+          echo '{"type":"end","stopReason":"end_turn","sessionId":"'"$SID"'"}'
+          exit 0
+        fi
+        if [ "$MODE" = "fail" ]; then
+          echo "error: sign in again at https://example.com/login?challenge=secret123 please" >&2
+          exit 1
+        fi
+        echo '{"type":"available_commands","tools":[]}'
+        if [ "$MODE" != "silent" ]; then
+          echo '{"type":"text","data":"Let me check. "}'
+          echo '{"type":"tool_call","toolName":"read_file"}'
+          echo '{"type":"tool_call_update","status":"completed"}'
+          echo '{"type":"text","data":"Pong "}'
+          echo '{"type":"text","data":"from fake Grok."}'
+        fi
+        echo "{\\"type\\":\\"end\\",\\"stopReason\\":\\"end_turn\\",\\"sessionId\\":\\"$SID\\"}"
+        """
+        let executable = bin.appendingPathComponent("grok")
+        try script.write(to: executable, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: executable.path)
+        cli = GrokCLI(home: home)
+    }
+
+    func setMode(_ mode: String) throws {
+        try mode.write(to: home.appendingPathComponent("mode"), atomically: true, encoding: .utf8)
+    }
+
+    var callCount: Int {
+        let text = (try? String(contentsOf: home.appendingPathComponent("calls"), encoding: .utf8)) ?? ""
+        return text.split(separator: "\n").count
+    }
+
+    var lastArguments: [String] {
+        let text = (try? String(contentsOf: home.appendingPathComponent("last-args"), encoding: .utf8)) ?? ""
+        return text.split(separator: "\0", omittingEmptySubsequences: false).map(String.init).dropLast().map { $0 }
+    }
+
+    var lastEnvironment: String {
+        ((try? String(contentsOf: home.appendingPathComponent("last-env"), encoding: .utf8)) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    func cleanup() {
+        try? FileManager.default.removeItem(at: home)
+    }
+}
+
+/// Runs `body` with a fresh mailbox, a fake Grok, and a dispatcher wired to both.
+private func withDispatcher(
+    _ body: (Mailbox, FakeTurnGrok, GrokDispatcher) throws -> Void
+) throws {
+    try withTemporaryMailbox { mailbox in
+        let fake = try FakeTurnGrok()
+        defer { fake.cleanup() }
+        let dispatcher = GrokDispatcher(mailbox: mailbox, cli: fake.cli, turnTimeout: 20)
+        try body(mailbox, fake, dispatcher)
+    }
+}
+
+/// The value that follows `flag` in `arguments`, if any.
+private func value(after flag: String, in arguments: [String]) -> String? {
+    guard let index = arguments.firstIndex(of: flag), index + 1 < arguments.count else { return nil }
+    return arguments[index + 1]
+}
+
+/// Every value that follows each occurrence of `flag`.
+private func values(of flag: String, in arguments: [String]) -> [String] {
+    arguments.indices.compactMap { index in
+        arguments[index] == flag && index + 1 < arguments.count ? arguments[index + 1] : nil
+    }
+}
+
+// MARK: - Checks
+
+let dispatchChecks: [Check] = [
+
+    // MARK: Tool switches
+
+    Check(name: "tools: everything off denies every tool and turns memory off") {
+        let policy = AgentToolPolicy.allOff
+        let arguments = policy.cliArguments()
+        try expectEqual(values(of: "--deny", in: arguments), ["*"], "one blanket deny")
+        try expect(!arguments.contains("--allow"), "nothing is allowed")
+        let removed = (value(after: "--disallowed-tools", in: arguments) ?? "").split(separator: ",").map(String.init)
+        for tool in ["run_terminal_command", "Execute", "Shell", "Await", "Task"] {
+            try expect(removed.contains(tool), "\(tool) is removed from the model's list")
+        }
+        try expectEqual(policy.environment()["GROK_MEMORY"] ?? "", "0", "memory off")
+        try expectEqual(policy.environment()["GROK_WORKFLOWS"] ?? "", "0", "workflows off")
+    },
+
+    Check(name: "tools: reading on allows reads and still denies everything else") {
+        var policy = AgentToolPolicy.allOff
+        policy.set(.readFiles, to: true)
+        let arguments = policy.cliArguments()
+        try expectEqual(Set(values(of: "--allow", in: arguments)), ["Read", "Grep", "Glob"], "read rules allowed")
+        let denied = Set(values(of: "--deny", in: arguments))
+        for rule in ["Bash", "Edit", "Write", "WebFetch", "WebSearch", "MCPTool"] {
+            try expect(denied.contains(rule), "\(rule) is denied")
+        }
+        try expect(!denied.contains("*") && !denied.contains("Read"), "reading is not blocked")
+        let removed = (value(after: "--disallowed-tools", in: arguments) ?? "").split(separator: ",").map(String.init)
+        try expect(!removed.contains("read_file"), "read_file stays available")
+        try expect(removed.contains("Execute"), "the shell stays removed")
+    },
+
+    Check(name: "tools: shell on allows Bash; MCP tools and sub-agents stay off regardless") {
+        var policy = AgentToolPolicy.allOff
+        policy.set(.runCommands, to: true)
+        let arguments = policy.cliArguments()
+        try expectEqual(values(of: "--allow", in: arguments), ["Bash"], "only Bash allowed")
+        try expect(values(of: "--deny", in: arguments).contains("MCPTool"), "MCP tools denied")
+
+        var everything = AgentToolPolicy(enabled: Set(AgentCapability.allCases))
+        everything.set(.remember, to: true)
+        let all = everything.cliArguments()
+        try expect(values(of: "--deny", in: all).contains("MCPTool"), "MCP denied even with everything on")
+        let removed = (value(after: "--disallowed-tools", in: all) ?? "").split(separator: ",").map(String.init)
+        try expect(removed.contains("Task") && removed.contains("GenerateImage"), "sub-agents and images stay removed")
+        try expectEqual(everything.environment()["GROK_MEMORY"] ?? "", "1", "memory on when switched on")
+    },
+
+    Check(name: "tools: switches are saved outside seats/, default to off, and refuse unsafe names") {
+        try withTemporaryMailbox { mailbox in
+            let store = AgentToolStore(root: mailbox.root)
+            try expectEqual(store.load(seat: "grok"), .allOff, "nothing saved means everything off")
+
+            var policy = AgentToolPolicy.allOff
+            policy.set(.readFiles, to: true)
+            try store.save(policy, seat: "grok")
+            try expectEqual(store.load(seat: "grok"), policy, "round trip")
+            try expect(mailbox.configuredSeatIDs().isEmpty, "saving switches does not make a seat configured")
+
+            var failed = false
+            do { try store.save(policy, seat: "../escape") } catch { failed = true }
+            try expect(failed, "a path-like seat id is refused")
+            try expectEqual(store.load(seat: "../escape"), .allOff, "and loads as off")
+        }
+    },
+
+    Check(name: "tools: a damaged or unknown saved file falls back to everything off") {
+        try withTemporaryMailbox { mailbox in
+            let folder = mailbox.root.appendingPathComponent("config/tools", isDirectory: true)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            try "{\"enabled\":[\"readFiles\",\"launchMissiles\"]}".write(
+                to: folder.appendingPathComponent("grok.json"), atomically: true, encoding: .utf8)
+            try expectEqual(AgentToolStore(root: mailbox.root).load(seat: "grok"), .allOff, "unknown capability")
+        }
+    },
+
+    // MARK: Sandbox
+
+    Check(name: "sandbox: the profile extends workspace and blocks the app's own messages and secrets") {
+        let home = URL(fileURLWithPath: "/Users/tester", isDirectory: true)
+        let root = URL(fileURLWithPath: "/Users/tester/Library/Application Support/CommsDeck", isDirectory: true)
+        let text = AgentSandbox.profileFile(appRoot: root, home: home)
+        try expect(text.contains("[profiles.\(AgentSandbox.profileName)]"), "profile header")
+        try expect(text.contains("extends = \"workspace\""), "extends workspace")
+        for folder in ["log", "inbox", "delivered", "seats", "config", "reasoning"] {
+            try expect(text.contains("\"~/Library/Application Support/CommsDeck/\(folder)\""), "\(folder) is blocked")
+        }
+        for blocked in ["~/.ssh", "~/Documents", "~/Library/Keychains", "**/.env"] {
+            try expect(text.contains("\"\(blocked)\""), "\(blocked) is blocked")
+        }
+    },
+
+    Check(name: "sandbox: paths outside home stay absolute, and odd characters are quoted") {
+        let home = URL(fileURLWithPath: "/Users/tester", isDirectory: true)
+        let root = URL(fileURLWithPath: "/tmp/we\"ird\\root", isDirectory: true)
+        let text = AgentSandbox.profileFile(appRoot: root, home: home)
+        try expect(text.contains("\"/tmp/we\\\"ird\\\\root/log\""), "quoted and absolute: \(text.prefix(300))")
+    },
+
+    Check(name: "sandbox: install writes the profile once and leaves an up-to-date file alone") {
+        try withTemporaryMailbox { mailbox in
+            let grokHome = mailbox.root.appendingPathComponent("grokhome", isDirectory: true)
+            try AgentSandbox.install(appRoot: mailbox.root, grokHome: grokHome)
+            let file = grokHome.appendingPathComponent("sandbox.toml")
+            let first = try String(contentsOf: file, encoding: .utf8)
+            try expect(first.contains("extends = \"workspace\""), "written")
+
+            let before = try FileManager.default.attributesOfItem(atPath: file.path)[.modificationDate] as? Date
+            Thread.sleep(forTimeInterval: 0.05)
+            try AgentSandbox.install(appRoot: mailbox.root, grokHome: grokHome)
+            let after = try FileManager.default.attributesOfItem(atPath: file.path)[.modificationDate] as? Date
+            try expectEqual(before, after, "an unchanged profile is not rewritten")
+
+            try "[profiles.other]\nextends = \"off\"\n".write(to: file, atomically: true, encoding: .utf8)
+            try AgentSandbox.install(appRoot: mailbox.root, grokHome: grokHome)
+            try expectEqual(try String(contentsOf: file, encoding: .utf8), first, "a changed file is restored")
+        }
+    },
+
+    Check(name: "dispatcher: every turn runs with Grok's file sandbox disabled") {
+        try withDispatcher { mailbox, fake, dispatcher in
+            try mailbox.send(from: "owner", to: "grok", text: "hello")
+            dispatcher.processInbox()
+            try expectEqual(value(after: "--sandbox", in: fake.lastArguments), "disabled", "sandbox disabled")
+        }
+    },
+
+    // MARK: Briefing
+
+    Check(name: "briefing: says where Grok is, how replies work, and what is on and off") {
+        var policy = AgentToolPolicy.allOff
+        policy.set(.readFiles, to: true)
+        let briefing = AgentBriefing(seat: "grok", otherAgents: ["claude"], policy: policy, workspacePath: "/tmp/ws")
+        let rules = briefing.rules()
+        try expect(rules.contains("Comms Deck"), "names the app")
+        try expect(rules.contains("posted automatically as a note"), "explains replies")
+        try expect(rules.contains("never sent to you"), "mentions private notes")
+        try expect(rules.contains("trust the newest one"), "tells it the status block wins over history")
+        try expect(!rules.contains("Read files"), "standing rules carry no tool state, because a session keeps them")
+
+        let status = briefing.statusBlock()
+        try expect(status.contains("Read files: ON"), "read is on")
+        try expect(status.contains("Run shell commands: OFF"), "shell is off")
+        try expect(status.contains("Claude"), "lists the other connected agent")
+        try expect(status.contains("/tmp/ws"), "names the workspace when tools are on")
+    },
+
+    Check(name: "briefing: shell guidance (literal paths, no $VARS) appears only while shell commands are on") {
+        var policy = AgentToolPolicy.allOff
+        policy.set(.readFiles, to: true)
+        let without = AgentBriefing(seat: "grok", otherAgents: [], policy: policy, workspacePath: "/tmp/ws", homePath: "/Users/someone").statusBlock()
+        try expect(!without.contains("literal paths"), "no shell advice while shell is off")
+
+        policy.set(.runCommands, to: true)
+        let with = AgentBriefing(seat: "grok", otherAgents: [], policy: policy, workspacePath: "/tmp/ws", homePath: "/Users/someone").statusBlock()
+        try expect(with.contains("literal paths"), "advice present while shell is on")
+        try expect(with.contains("/Users/someone"), "gives the real home folder")
+        try expect(with.contains("$HOME"), "names the variable that gets refused")
+    },
+
+    Check(name: "briefing: with nothing on it says text only, and with no other agents says so") {
+        let text = AgentBriefing(seat: "grok", otherAgents: [], policy: .allOff, workspacePath: "/tmp/ws").statusBlock()
+        try expect(text.contains("only reply with text"), "text only")
+        try expect(!text.contains("/tmp/ws"), "no workspace mentioned when no file tools are on")
+        try expect(text.contains("Other agents connected: none"), "alone")
+    },
+
+    Check(name: "briefing: turn prompt shows sender and time, marks FYI notes, and picks the reply target") {
+        let live = Note(id: "2", from: "owner", to: "grok", time: "2026-12-03 10:00:05", machine: "m", quiet: false, isPrivate: false, text: "What is 2+2?")
+        let fyi = Note(id: "1", from: "claude", to: "grok+owner", time: "2026-12-03 10:00:01", machine: "m", quiet: true, isPrivate: false, text: "FYI build is green")
+        let prompt = AgentBriefing(seat: "grok", otherAgents: [], policy: .allOff, workspacePath: "/tmp/ws").turnPrompt(notes: [fyi, live])
+        try expect(prompt.hasPrefix("[Comms Deck status for this message]"), "status block comes first")
+        try expect(prompt.contains("[2026-12-03 10:00:01] from Claude (also sent to grok, owner) [FYI, no reply needed]:"), "FYI header")
+        try expect(prompt.contains("from You:\nWhat is 2+2?"), "live note")
+        try expectEqual(AgentBriefing.replyTarget(for: [fyi, live], excluding: "grok") ?? "", "owner", "target is the live sender")
+        try expect(AgentBriefing.replyTarget(for: [fyi], excluding: "grok") == nil, "FYI alone has no target")
+    },
+
+    // MARK: Turn parsing
+
+    Check(name: "turn: the reply is the text after the last tool use, and non-JSON lines are ignored") {
+        let stdout = """
+        warning: not json
+        {"type":"text","data":"I'll look. "}
+        {"type":"tool_call","toolName":"read_file"}
+        {"type":"tool_call_update","status":"completed"}
+        {"type":"text","data":"It is "}
+        {"type":"text","data":"pineapple."}
+        {"type":"end","stopReason":"end_turn","sessionId":"abc"}
+        """
+        let parsed = GrokTurnParser.parse(stdout)
+        try expectEqual(parsed.reply, "It is pineapple.", "reply")
+        try expectEqual(parsed.toolCalls, 1, "tool calls")
+        try expectEqual(parsed.sessionID ?? "", "abc", "session")
+        try expect(parsed.sawEnd, "end seen")
+    },
+
+    Check(name: "turn: arguments create a new session with -s, resume with -r, and always use the app sandbox profile") {
+        let base = GrokTurnRequest(prompt: "hi", rules: "be brief", sessionID: "id-1", isNewSession: true,
+                                   workspace: URL(fileURLWithPath: "/tmp/ws"), policy: .allOff)
+        let fresh = base.cliArguments()
+        try expectEqual(value(after: "-s", in: fresh) ?? "", "id-1", "new session")
+        try expect(!fresh.contains("-r"), "no resume flag on a new session")
+        try expectEqual(value(after: "--sandbox", in: fresh) ?? "", GrokSessionStore.sandboxSetting, "sandbox setting")
+        try expectEqual(value(after: "--rules", in: fresh) ?? "", "be brief", "briefing passed")
+        try expectEqual(value(after: "--cwd", in: fresh) ?? "", "/tmp/ws", "workspace")
+        try expectEqual(value(after: "-p", in: fresh) ?? "", "hi", "prompt")
+
+        var resumed = base
+        resumed.isNewSession = false
+        let again = resumed.cliArguments()
+        try expectEqual(value(after: "-r", in: again) ?? "", "id-1", "resume")
+        try expect(!again.contains("-s"), "no new-session flag when resuming")
+        try expectEqual(value(after: "--sandbox", in: again) ?? "", GrokSessionStore.sandboxSetting, "same sandbox setting on resume")
+    },
+
+    Check(name: "turn: failures hide links and say what went wrong") {
+        let request = GrokTurnRequest(prompt: "hi", rules: "", sessionID: "x", isNewSession: true,
+                                      workspace: URL(fileURLWithPath: "/tmp"), policy: .allOff)
+        let crashed = GrokCLI.interpret(
+            CommandOutput(status: 1, stdout: "", stderr: "error: sign in at https://x.test/login?challenge=zzz now\n"),
+            request: request, timeout: 60)
+        guard case .failed(let message, _) = crashed else { throw CheckFailure(message: "expected failure, got \(crashed)") }
+        try expect(!message.contains("https://") && !message.contains("zzz"), "link hidden: \(message)")
+        try expect(message.contains("[link hidden]"), "says a link was hidden")
+
+        let slow = GrokCLI.interpret(CommandOutput(status: -1, stdout: "", stderr: "", timedOut: true), request: request, timeout: 300)
+        guard case .failed(let slowMessage, _) = slow else { throw CheckFailure(message: "expected timeout failure") }
+        try expect(slowMessage.contains("5 minutes"), "timeout message: \(slowMessage)")
+
+        let blank = GrokCLI.interpret(
+            CommandOutput(status: 0, stdout: "{\"type\":\"end\",\"stopReason\":\"max_turns\"}\n", stderr: ""),
+            request: request, timeout: 60)
+        guard case .failed(let blankMessage, _) = blank else { throw CheckFailure(message: "expected empty-reply failure") }
+        try expect(blankMessage.contains("max_turns"), "stop reason shown: \(blankMessage)")
+    },
+
+    // MARK: Progress
+
+    Check(name: "progress: reasoning is a short tail, links are hidden, and long text is cut") {
+        var progress = GrokTurnProgress()
+        progress.apply(lines: [
+            "not json",
+            "{\"type\":\"thought\",\"data\":\"The user wants me to open https://example.com/login?challenge=zzz now\"}",
+            "{\"type\":\"thought\",\"data\":\" and check the file\"}",
+        ])
+        try expect(progress.reasoning.contains("[link]") && !progress.reasoning.contains("zzz"), "link hidden: \(progress.reasoning)")
+        try expect(progress.reasoning.hasSuffix("check the file"), "newest words are shown: \(progress.reasoning)")
+
+        let long = String(repeating: "word ", count: 80)
+        progress.apply(lines: ["{\"type\":\"thought\",\"data\":\"\(long)\"}"])
+        try expect(progress.reasoning.hasPrefix("\u{2026}") && progress.reasoning.count <= 141, "cut to a tail: \(progress.reasoning.count)")
+    },
+
+    Check(name: "progress: each tool step is described in words, and writing the reply is shown") {
+        var progress = GrokTurnProgress()
+        progress.apply(lines: [
+            "{\"type\":\"tool_call\",\"toolName\":\"read_file\",\"rawInput\":{\"target_file\":\"/a/b/hello.txt\"}}",
+            "{\"type\":\"tool_call\",\"toolName\":\"run_terminal_command\",\"rawInput\":{\"command\":\"date\"}}",
+        ])
+        try expectEqual(progress.activity ?? "", "Running date", "command shown")
+        try expectEqual(progress.toolSteps, 2, "two steps counted")
+        progress.apply(lines: ["{\"type\":\"text\",\"data\":\"It is \"}"])
+        try expect(progress.isWritingReply, "reply text marks writing")
+
+        try expectEqual(GrokTurnProgress.describe(tool: "read_file", input: ["target_file": "/a/b/hello.txt"]), "Reading hello.txt", "file name only")
+        try expectEqual(GrokTurnProgress.describe(tool: "web_fetch", input: ["url": "https://example.com/a?token=secret"]), "Reading example.com", "web shows the site only")
+        try expectEqual(GrokTurnProgress.describe(tool: "grep", input: ["pattern": "TODO"]), "Searching files for TODO", "search")
+        try expectEqual(GrokTurnProgress.describe(tool: "SomethingNew", input: nil), "Using SomethingNew", "unknown tool")
+    },
+
+    Check(name: "progress: a streamed turn shows the tool step while it runs, before the reply") {
+        try withDispatcher { mailbox, fake, dispatcher in
+            try fake.setMode("stream")
+            try mailbox.send(from: "owner", to: "grok", text: "read it")
+            var seen: [GrokTurnProgress] = []
+            let outcome = dispatcher.processInbox(onProgress: { seen.append($0) })
+            try expectEqual(outcome, .replied(recipient: "owner"), "replied")
+
+            guard let firstRead = seen.firstIndex(where: { $0.activity == "Reading hello.txt" }) else {
+                throw CheckFailure(message: "the read was never shown during the turn")
+            }
+            guard let firstWrite = seen.firstIndex(where: { $0.isWritingReply }) else {
+                throw CheckFailure(message: "writing the reply was never shown")
+            }
+            try expect(firstRead < firstWrite, "the read came before the reply")
+            try expect(seen.contains { $0.reasoning.contains("Checking the file") }, "reasoning was streamed")
+            try expectEqual(mailbox.timeline().last?.text ?? "", "Done.", "the reply was posted")
+        }
+    },
+
+    // MARK: Reasoning kept with a reply
+
+    Check(name: "trace: reasoning is joined in order, steps get outcomes, and a failure keeps its reason") {
+        let stdout = """
+        {"type":"thought","data":"I should read "}
+        {"type":"thought","data":"the file first."}
+        {"type":"tool_call","toolCallId":"a","toolName":"read_file","rawInput":{"target_file":"/x/hello.txt"}}
+        {"type":"tool_call_update","toolCallId":"a","status":null,"content":[]}
+        {"type":"tool_call_update","toolCallId":"a","status":"completed","content":[]}
+        {"type":"tool_call","toolCallId":"b","toolName":"run_terminal_command","rawInput":{"command":"date"}}
+        {"type":"tool_call_update","toolCallId":"b","status":"failed","content":[{"type":"content","content":{"type":"text","text":"Denied by permission policy: deny rule on bash\\nmore"}}]}
+        {"type":"text","data":"ignored"}
+        """
+        let trace = GrokTurnTrace.from(stdout: stdout, seconds: 7)
+        try expectEqual(trace.reasoning, "I should read the file first.", "reasoning")
+
+        let resumed = GrokTurnTrace.from(stdout: """
+        {"type":"thought","data":"Before the tool."}
+        {"type":"tool_call","toolName":"grep","rawInput":{"pattern":"x"}}
+        {"type":"thought","data":"After the tool."}
+        """)
+        try expectEqual(resumed.reasoning, "Before the tool.\n\nAfter the tool.", "thinking after a step starts a new paragraph")
+        try expectEqual(trace.steps.map(\.label), ["Reading hello.txt", "Running date"], "steps in order")
+        try expectEqual(trace.steps[0].outcome ?? "", "completed", "first step finished")
+        try expect(trace.steps[1].didFail, "second step failed")
+        try expectEqual(trace.steps[1].detail ?? "", "Denied by permission policy: deny rule on bash", "reason is the first line")
+        try expectEqual(trace.seconds, 7, "duration carried")
+        try expect(trace.hasContent, "has content")
+    },
+
+    Check(name: "trace: an update with no id closes the newest open step; links are hidden; long reasoning is cut") {
+        let open = GrokTurnTrace.from(stdout: """
+        {"type":"tool_call","toolName":"grep","rawInput":{"pattern":"TODO"}}
+        {"type":"tool_call_update","status":"completed"}
+        """)
+        try expectEqual(open.steps.first?.outcome ?? "", "completed", "matched without an id")
+
+        let linked = GrokTurnTrace.from(stdout: "{\"type\":\"thought\",\"data\":\"Open https://example.com/login?challenge=zzz\\nthen go\"}")
+        try expect(!linked.reasoning.contains("zzz") && linked.reasoning.contains("[link]"), "link hidden: \(linked.reasoning)")
+        try expect(linked.reasoning.contains("\n"), "line breaks survive")
+
+        let big = String(repeating: "a", count: GrokTurnTrace.maxReasoningCharacters + 500)
+        let cut = GrokTurnTrace.from(stdout: "{\"type\":\"thought\",\"data\":\"\(big)\"}")
+        try expect(cut.isReasoningCut && cut.reasoning.count == GrokTurnTrace.maxReasoningCharacters, "cut to the cap")
+
+        try expect(!GrokTurnTrace.from(stdout: "{\"type\":\"text\",\"data\":\"hi\"}").hasContent, "nothing to show for a bare reply")
+    },
+
+    Check(name: "trace: the summary line and copy text read well") {
+        let trace = GrokTurnTrace(
+            reasoning: "because",
+            steps: [TurnStep(label: "Reading a.txt", outcome: "completed"),
+                    TurnStep(label: "Running date", outcome: "failed", detail: "Denied")],
+            seconds: 11.6)
+        try expectEqual(trace.summaryLine, "2 steps, 12 s", "summary")
+        try expectEqual(GrokTurnTrace(reasoning: "x", seconds: 0.2).summaryLine, "0 s", "no steps, no step count")
+        try expectEqual(trace.plainText,
+                        "Steps\n- Reading a.txt (completed)\n- Running date (failed): Denied\n\nReasoning\nbecause",
+                        "copy text")
+    },
+
+    Check(name: "trace store: saves per reply, lists ids, refuses unsafe ids, deletes all, and is not a seat") {
+        try withTemporaryMailbox { mailbox in
+            let store = TurnTraceStore(root: mailbox.root)
+            let trace = GrokTurnTrace(reasoning: "because", steps: [TurnStep(label: "Reading a.txt", outcome: "completed")], seconds: 3)
+            try store.save(trace, noteID: "00000000000000000001-123-0001")
+            try expectEqual(store.load(noteID: "00000000000000000001-123-0001"), trace, "round trip")
+            try expectEqual(store.noteIDs(), ["00000000000000000001-123-0001"], "listed")
+            try expect(mailbox.configuredSeatIDs().isEmpty, "not a configured seat")
+
+            var refused = false
+            do { try store.save(trace, noteID: "../../escape") } catch { refused = true }
+            try expect(refused, "a path-like id is refused")
+            try expect(store.load(noteID: "../x") == nil, "and never loads")
+
+            try store.save(GrokTurnTrace(), noteID: "00000000000000000002-123-0002")
+            try expectEqual(store.noteIDs().count, 1, "an empty trace is not saved")
+
+            try expectEqual(store.deleteAll(), 1, "one removed")
+            try expect(store.noteIDs().isEmpty, "none left")
+        }
+    },
+
+    Check(name: "dispatcher: the reply keeps its reasoning and steps, keyed by the reply's own id") {
+        try withDispatcher { mailbox, fake, dispatcher in
+            try fake.setMode("stream")
+            try mailbox.send(from: "owner", to: "grok", text: "read it")
+            dispatcher.processInbox()
+
+            guard let reply = mailbox.timeline().last(where: { $0.from == "grok" }) else {
+                throw CheckFailure(message: "no reply was posted")
+            }
+            guard let trace = TurnTraceStore(root: mailbox.root).load(noteID: reply.id) else {
+                throw CheckFailure(message: "no trace saved for reply \(reply.id)")
+            }
+            try expect(trace.reasoning.contains("Checking the file"), "reasoning kept: \(trace.reasoning)")
+            try expectEqual(trace.steps.map(\.label), ["Reading hello.txt"], "step kept")
+            try expectEqual(trace.steps.first?.outcome ?? "", "completed", "outcome kept")
+            try expect(trace.seconds >= 1, "duration measured: \(trace.seconds)")
+            try expectEqual(TurnTraceStore(root: mailbox.root).noteIDs(), [reply.id], "only the reply has one")
+        }
+    },
+
+    // MARK: Dispatcher
+
+    Check(name: "dispatcher: a note to Grok is delivered, answered, and the reply lands in the thread") {
+        try withDispatcher { mailbox, fake, dispatcher in
+            let sent = try mailbox.send(from: "owner", to: "grok", text: "Ping?")
+            try expect(dispatcher.hasWork(), "work is waiting")
+
+            let outcome = dispatcher.processInbox()
+            try expectEqual(outcome, .replied(recipient: "owner"), "outcome")
+
+            let timeline = mailbox.timeline()
+            try expectEqual(timeline.count, 2, "question and answer")
+            try expectEqual(timeline[1].from, "grok", "answer is from grok")
+            try expectEqual(timeline[1].to, "owner", "answer goes to the sender")
+            try expectEqual(timeline[1].text, "Pong from fake Grok.", "narration before the tool call is dropped")
+
+            let report = mailbox.deliveryReport(for: sent)
+            let receipt = report.recipients.first { $0.recipient == "grok" }
+            try expectEqual(receipt?.stage, .delivered, "a real delivered receipt")
+            try expect(receipt?.deliveredAt != nil, "with a delivery time")
+            try expectEqual(mailbox.pendingCount(for: "grok"), 0, "inbox empty")
+            try expectEqual(mailbox.seatState(for: "grok").presence, .idle, "idle after the turn")
+            try expectEqual(fake.callCount, 1, "one turn")
+            try expect(!dispatcher.hasWork(), "nothing waiting now")
+        }
+    },
+
+    Check(name: "dispatcher: the first turn creates a session and later turns resume it") {
+        try withDispatcher { mailbox, fake, dispatcher in
+            try mailbox.send(from: "owner", to: "grok", text: "one")
+            dispatcher.processInbox()
+            let first = fake.lastArguments
+            let created = value(after: "-s", in: first) ?? ""
+            try expect(UUID(uuidString: created) != nil, "a UUID session was created: \(created)")
+            try expectEqual(value(after: "--sandbox", in: first) ?? "", GrokSessionStore.sandboxSetting, "same setting from the first turn")
+
+            try mailbox.send(from: "owner", to: "grok", text: "two")
+            dispatcher.processInbox()
+            let second = fake.lastArguments
+            try expectEqual(value(after: "-r", in: second) ?? "", created, "same session resumed")
+            try expect(!second.contains("-s"), "not a new session")
+            try expectEqual(fake.callCount, 2, "two turns")
+        }
+    },
+
+    Check(name: "dispatcher: switches and briefing are applied on every turn, so a change takes effect next time") {
+        try withDispatcher { mailbox, fake, dispatcher in
+            try mailbox.send(from: "owner", to: "grok", text: "first")
+            dispatcher.processInbox()
+            try expectEqual(values(of: "--deny", in: fake.lastArguments), ["*"], "all off by default")
+            try expectEqual(fake.lastEnvironment, "0/0", "memory and workflows off")
+            let firstRules = value(after: "--rules", in: fake.lastArguments) ?? ""
+            try expect((value(after: "-p", in: fake.lastArguments) ?? "").contains("Read files: OFF"), "this message says off")
+
+            var policy = AgentToolPolicy.allOff
+            policy.set(.readFiles, to: true)
+            try AgentToolStore(root: mailbox.root).save(policy, seat: "grok")
+
+            try mailbox.send(from: "owner", to: "grok", text: "second")
+            dispatcher.processInbox()
+            try expect(values(of: "--allow", in: fake.lastArguments).contains("Read"), "read now allowed")
+            try expect((value(after: "-p", in: fake.lastArguments) ?? "").contains("Read files: ON"), "this message says on")
+            try expectEqual(value(after: "--rules", in: fake.lastArguments) ?? "", firstRules, "standing rules are identical, so a resumed session is never stale")
+        }
+    },
+
+    Check(name: "dispatcher: private notes are never sent to Grok and stay queued") {
+        try withDispatcher { mailbox, fake, dispatcher in
+            try mailbox.send(from: "owner", to: "grok", text: "secret", isPrivate: true)
+            try expect(!dispatcher.hasWork(), "private alone is not work")
+            try expectEqual(dispatcher.processInbox(), .nothingToDo(heldPrivate: 1), "held")
+            try expectEqual(fake.callCount, 0, "Grok was not run")
+            try expectEqual(mailbox.pendingCount(for: "grok"), 1, "still queued")
+
+            try mailbox.send(from: "owner", to: "grok", text: "public question")
+            dispatcher.processInbox()
+            let prompt = value(after: "-p", in: fake.lastArguments) ?? ""
+            try expect(!prompt.contains("secret"), "the private note is not in the prompt")
+            try expect(prompt.contains("public question"), "the public one is")
+            try expectEqual(mailbox.pendingCount(for: "grok"), 1, "private note still waiting")
+        }
+    },
+
+    Check(name: "dispatcher: an FYI alone starts nothing, but rides along with the next live note") {
+        try withDispatcher { mailbox, fake, dispatcher in
+            try mailbox.send(from: "claude", to: "grok", text: "build is green", quiet: true)
+            try expectEqual(dispatcher.processInbox(), .nothingToDo(heldPrivate: 0), "no turn for an FYI")
+            try expectEqual(fake.callCount, 0, "not run")
+
+            try mailbox.send(from: "owner", to: "grok", text: "status?")
+            try expectEqual(dispatcher.processInbox(), .replied(recipient: "owner"), "answers the owner")
+            let prompt = value(after: "-p", in: fake.lastArguments) ?? ""
+            try expect(prompt.contains("build is green") && prompt.contains("[FYI, no reply needed]"), "FYI included as context")
+        }
+    },
+
+    Check(name: "dispatcher: a failed turn posts a labelled notice with no link, and the seat shows it") {
+        try withDispatcher { mailbox, fake, dispatcher in
+            try fake.setMode("fail")
+            try mailbox.send(from: "owner", to: "grok", text: "hello")
+            guard case .failed(let reason) = dispatcher.processInbox() else {
+                throw CheckFailure(message: "expected a failure")
+            }
+            try expect(!reason.contains("secret123"), "reason hides the link: \(reason)")
+
+            let last = mailbox.timeline().last
+            try expectEqual(last?.from ?? "", "grok", "notice is posted in the thread")
+            try expect((last?.text ?? "").hasPrefix("[Comms Deck]"), "clearly an app notice")
+            try expect(!(last?.text ?? "").contains("secret123"), "notice hides the link")
+            try expectEqual(mailbox.seatState(for: "grok").presence, .idle, "not stuck active")
+            try expectEqual(mailbox.seatState(for: "grok").statusText ?? "", "Last turn failed", "status")
+        }
+    },
+
+    Check(name: "dispatcher: a saved session that cannot be resumed is replaced by a fresh one") {
+        try withDispatcher { mailbox, fake, dispatcher in
+            let stale = UUID().uuidString.lowercased()
+            try GrokSessionStore(root: mailbox.root).save(sessionID: stale, seat: "grok")
+            try fake.setMode("resumefail")
+            try mailbox.send(from: "owner", to: "grok", text: "hello again")
+
+            try expectEqual(dispatcher.processInbox(), .replied(recipient: "owner"), "recovered")
+            try expectEqual(fake.callCount, 2, "tried to resume, then started fresh")
+            let fresh = value(after: "-s", in: fake.lastArguments) ?? ""
+            try expect(fresh != stale && UUID(uuidString: fresh) != nil, "a new session id was used")
+            try expectEqual(GrokSessionStore(root: mailbox.root).load(seat: "grok") ?? "", fresh, "and saved")
+        }
+    },
+
+    Check(name: "dispatcher: a turn with no text is reported as a failure, not posted as an empty note") {
+        try withDispatcher { mailbox, fake, dispatcher in
+            try fake.setMode("silent")
+            try mailbox.send(from: "owner", to: "grok", text: "hello")
+            guard case .failed = dispatcher.processInbox() else { throw CheckFailure(message: "expected failure") }
+            try expect(!(mailbox.timeline().last?.text ?? "").isEmpty, "the thread shows a notice, not an empty note")
+        }
+    },
+
+    Check(name: "dispatcher: the CLI missing is a clear failure") {
+        try withTemporaryMailbox { mailbox in
+            let missing = GrokCLI(home: mailbox.root.appendingPathComponent("no-grok-here"))
+            let dispatcher = GrokDispatcher(mailbox: mailbox, cli: missing)
+            try mailbox.send(from: "owner", to: "grok", text: "hello")
+            guard case .failed(let message) = dispatcher.processInbox() else { throw CheckFailure(message: "expected failure") }
+            try expect(message.contains("not installed"), message)
+        }
+    },
+
+    Check(name: "dispatcher: the preview briefing matches what a turn is given") {
+        try withDispatcher { mailbox, fake, dispatcher in
+            try mailbox.updateSeatState(for: "claude", presence: .idle)
+            let preview = dispatcher.currentBriefing()
+            try expect(preview.contains("Claude"), "preview lists configured agents")
+            try mailbox.send(from: "owner", to: "grok", text: "hi")
+            dispatcher.processInbox()
+            let rules = value(after: "--rules", in: fake.lastArguments) ?? ""
+            let prompt = value(after: "-p", in: fake.lastArguments) ?? ""
+            try expect(preview.hasPrefix(rules), "preview starts with the standing rules")
+            try expect(prompt.hasPrefix(String(preview.dropFirst(rules.count + 2))), "and continues with the same status block the message carries")
+        }
+    },
+]

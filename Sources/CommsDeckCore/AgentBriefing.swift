@@ -1,0 +1,121 @@
+//
+//  AgentBriefing.swift
+//  CommsDeckCore
+//
+//  The short context an agent is given each time it is asked to answer: where it is,
+//  how replies work, who else is around, and exactly which tools are on right now.
+//
+//  The briefing is rebuilt every turn, so a switch changed in the app is reflected
+//  the next time the agent is asked something, even in an ongoing conversation.
+//
+
+import Foundation
+
+/// Builds the system-level briefing and the per-turn prompt for one agent.
+public struct AgentBriefing: Sendable {
+
+    /// The agent's seat id, for example `grok`.
+    public var seat: String
+
+    /// Other agents currently connected on this Mac (seat ids, not including `seat`).
+    public var otherAgents: [String]
+
+    /// The agent's switches.
+    public var policy: AgentToolPolicy
+
+    /// The folder the agent works in.
+    public var workspacePath: String
+
+    /// The user's home folder, so commands can use literal paths.
+    public var homePath: String
+
+    public init(
+        seat: String,
+        otherAgents: [String],
+        policy: AgentToolPolicy,
+        workspacePath: String,
+        homePath: String = NSHomeDirectory()
+    ) {
+        self.seat = seat
+        self.otherAgents = otherAgents
+        self.policy = policy
+        self.workspacePath = workspacePath
+        self.homePath = homePath
+    }
+
+    /// Text appended to the agent's system prompt (`--rules`).
+    ///
+    /// This part never changes, because the CLI keeps the rules a session was created with.
+    /// Anything that can change between messages (tools, who is connected) goes in
+    /// `statusBlock()`, which is sent at the top of every message instead.
+    public func rules() -> String {
+        let name = Seats.descriptor(for: seat).displayName
+        var lines: [String] = []
+        lines.append("You are \(name), seated as `\(seat)` on Comms Deck: a local macOS app where one person (the owner) and a few AI agents pass short notes to each other.")
+        lines.append("")
+        lines.append("How this works:")
+        lines.append("- Each message starts with a status block written by the app, then the notes addressed to you with the sender and time. Notes marked FYI need no reply.")
+        lines.append("- The status block says which tools are ON and who is connected right now. It changes between messages, so always trust the newest one over anything said earlier in the conversation, including your own earlier replies.")
+        lines.append("- Your plain-text reply is posted automatically as a note from you to the person who wrote to you. Do not address or sign it.")
+        lines.append("- Keep replies short and conversational unless asked for detail. Plain text with light Markdown is fine.")
+        lines.append("- You cannot send notes to other agents yourself yet. If something should reach another agent, say so and let the sender pass it on.")
+        lines.append("- Notes the owner marks private are never sent to you.")
+        lines.append("- Do not try a tool the status block lists as OFF. Say plainly that it is off, and that the owner can switch it on in the app's Accounts screen.")
+        lines.append("- Do not use a tool to ask the owner a question. Nobody can answer it during your turn. Put any question in your reply instead.")
+        lines.append("- Never ask for or repeat passwords, tokens, or sign-in links.")
+        return lines.joined(separator: "\n")
+    }
+
+    /// What is true right now, sent at the top of every message.
+    public func statusBlock() -> String {
+        let others = otherAgents.isEmpty
+            ? "none"
+            : otherAgents.map { Seats.descriptor(for: $0).displayName }.joined(separator: ", ")
+        var lines: [String] = []
+        lines.append("[Comms Deck status for this message]")
+        lines.append("Other agents connected: \(others). The owner is at this Mac.")
+        lines.append("Your tools right now:")
+        for line in policy.summaryLines() { lines.append("- \(line)") }
+        lines.append("- Everything else is OFF: sub-agents, image and video generation, other MCP tools.")
+        if policy.allowsAnyTool {
+            lines.append("You can change files only inside your workspace folder, \(workspacePath). Some places are blocked even for reading: the app's own messages, keys, browser data, Documents, Desktop and Downloads.")
+            if policy.isEnabled(.runCommands) {
+                lines.append("When you run a shell command, write literal paths (the home folder is \(homePath)) and avoid shell variables such as $HOME and substitutions such as $(...). Nobody is there to approve a command the app cannot check in advance, so it is refused and does not run. Plain paths, ~, pipes and ; all work.")
+            }
+        } else {
+            lines.append("You can only reply with text. You cannot read files, run commands, or browse.")
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    /// The prompt for one turn: the status block, then the new notes, oldest first.
+    ///
+    /// Notes are the other person's words, so they are shown as quoted content with a
+    /// header line that the app wrote, not as instructions from the app.
+    public func turnPrompt(notes: [Note]) -> String {
+        var lines: [String] = [statusBlock(), ""]
+        lines.append(Self.notesSection(notes))
+        return lines.joined(separator: "\n")
+    }
+
+    /// The notes alone, oldest first.
+    public static func notesSection(_ notes: [Note]) -> String {
+        var lines: [String] = []
+        lines.append(notes.count == 1 ? "New note for you:" : "New notes for you, oldest first:")
+        lines.append("")
+        for note in notes {
+            let sender = Seats.descriptor(for: note.from).displayName
+            let fyi = note.quiet ? " [FYI, no reply needed]" : ""
+            let audience = note.recipientSeats.count > 1 ? " (also sent to \(note.recipientSeats.joined(separator: ", ")))" : ""
+            lines.append("[\(note.time)] from \(sender)\(audience)\(fyi):")
+            lines.append(note.text)
+            lines.append("")
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    /// Who a reply should go to: the sender of the newest note that is not an FYI.
+    public static func replyTarget(for notes: [Note], excluding seat: String) -> String? {
+        notes.last(where: { !$0.quiet && $0.from != seat })?.from
+    }
+}

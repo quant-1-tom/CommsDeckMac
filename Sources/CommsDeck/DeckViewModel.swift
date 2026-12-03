@@ -1,0 +1,624 @@
+//
+//  DeckViewModel.swift
+//  CommsDeck
+//
+//  Single source of UI state for the three-column macOS app and MenuBarExtra.
+//
+//  Architectural note:
+//  All view state—navigation selection, filter pills, selected message, and
+//  composer draft—is modeled here with `@Published` properties rather than
+//  view-local `@State` macros. That keeps views declarative, makes state easy
+//  to reason about, and allows compilation with standalone macOS Command Line Tools.
+//
+
+import AppKit
+import CommsDeckCore
+import SwiftUI
+
+/// Primary navigation destinations in the left sidebar (Slides 01, 04, 05, 06).
+enum DeckSection: String, CaseIterable, Identifiable {
+    case warpCore = "Warp Core"
+    case comms = "Comms"
+    case tasks = "Tasks"
+    case flightLog = "Flight Log"
+    case system = "System"
+    case accounts = "Accounts"
+
+    var id: String { rawValue }
+
+    /// SF Symbol matching the sidebar iconography in the product mockups.
+    var symbolName: String {
+        switch self {
+        case .warpCore:
+            return "atom"
+        case .comms:
+            return "bubble.left.and.bubble.right.fill"
+        case .tasks:
+            return "checkmark.square.fill"
+        case .flightLog:
+            return "book.closed.fill"
+        case .system:
+            return "gauge"
+        case .accounts:
+            return "key.fill"
+        }
+    }
+}
+
+/// Filter tabs atop the Comms chronological feed.
+enum CommsFilter: String, CaseIterable, Identifiable {
+    case all = "All"
+    case waiting = "Waiting"
+    case quiet = "Quiet"
+    case localOnly = "Local"
+
+    var id: String { rawValue }
+}
+
+/// Combined snapshot of one agent seat for sidebar rows and inspectors.
+struct SeatSnapshot: Identifiable, Equatable {
+    let descriptor: SeatDescriptor
+    let state: SeatState
+    let pendingCount: Int
+
+    var id: String { descriptor.id }
+}
+
+/// Pairs one chronological `Note` with its live `NoteDeliveryReport`.
+struct TimelineEntry: Identifiable, Equatable {
+    let note: Note
+    let report: NoteDeliveryReport
+
+    var id: String { note.id }
+}
+
+/// Coordinates disk polling, Comms filtering, message composition, and delivery inspection.
+@MainActor
+final class DeckViewModel: ObservableObject {
+
+    /// Disk polling cadence while the window or menu bar extra is running.
+    static let refreshInterval: TimeInterval = 1.5
+
+    // MARK: - Navigation & Split-Pane Layout State
+
+    /// User-adjustable width of the left navigation sidebar (clamped during drag).
+    @Published var sidebarWidth: CGFloat = 215
+    private var sidebarDragStartWidth: CGFloat?
+
+    /// User-adjustable width of the right Delivery Inspector (clamped during drag).
+    @Published var inspectorWidth: CGFloat = 300
+    private var inspectorDragStartWidth: CGFloat?
+
+    /// Whether the left sidebar is visible.
+    @Published var isSidebarVisible: Bool = true
+
+    /// Whether the right inspector is visible.
+    @Published var isInspectorVisible: Bool = true
+
+    /// Updates `sidebarWidth` smoothly while dragging the left splitter, clamped to `175...300`.
+    func dragSidebarSplitter(translationX: CGFloat) {
+        let base = sidebarDragStartWidth ?? sidebarWidth
+        sidebarDragStartWidth = base
+        sidebarWidth = min(max(base + translationX, 175), 300)
+    }
+
+    /// Commits the completed sidebar splitter drag.
+    func endSidebarSplitterDrag() {
+        sidebarDragStartWidth = nil
+    }
+
+    /// Updates `inspectorWidth` smoothly while dragging the right splitter, clamped to `240...420`.
+    func dragInspectorSplitter(translationX: CGFloat) {
+        let base = inspectorDragStartWidth ?? inspectorWidth
+        inspectorDragStartWidth = base
+        inspectorWidth = min(max(base - translationX, 240), 420)
+    }
+
+    /// Commits the completed inspector splitter drag.
+    func endInspectorSplitterDrag() {
+        inspectorDragStartWidth = nil
+    }
+
+    /// Currently active top-level section in the left sidebar. Defaults to `.comms` for Milestone 1.
+    @Published var selectedSection: DeckSection = .comms
+
+    /// Optional seat filter when the owner clicks an agent in the left sidebar (`nil` shows all seats).
+    @Published var focusedSeatID: String? = nil
+
+    // MARK: - Comms Feed & Inspector State
+
+    /// Active filter pill in the Comms header.
+    @Published var commsFilter: CommsFilter = .all
+
+    /// Chronological entries loaded from `Mailbox`.
+    @Published private(set) var entries: [TimelineEntry] = []
+
+    /// Live operational snapshots for every agent seat.
+    @Published private(set) var seatSnapshots: [SeatSnapshot] = []
+
+    /// Pending notes addressed to `owner`.
+    @Published private(set) var ownerPendingCount: Int = 0
+
+    /// Identifier of the note currently open in the right-hand Delivery Inspector.
+    @Published var selectedNoteID: String? = nil
+
+    /// Replies that have saved reasoning, so their cards can be opened.
+    @Published private(set) var traceNoteIDs: Set<String> = []
+
+    /// Replies whose reasoning is open right now.
+    @Published private(set) var expandedNoteIDs: Set<String> = []
+
+    // MARK: - Composer State ("Compose with intent" — Slide 05)
+
+    /// Ordered list of recipient seats toggled on in the composer chip bar.
+    /// Starts empty: only seats that have been set up are offered, so there is nothing to preselect.
+    @Published var composerRecipients: [String] = []
+
+    /// When `true`, addresses every agent seat (`all`).
+    @Published var sendToAllCrew: Bool = false
+
+    /// Draft message body in the composer.
+    @Published var draftText: String = ""
+
+    /// Marks the outgoing note as a non-waking FYI (`quiet: true`).
+    @Published var draftQuiet: Bool = false
+
+    /// Marks the outgoing note as private / local-only (`private: true`).
+    @Published var draftPrivate: Bool = false
+
+    /// Short feedback banner shown after sending or running an inspector action.
+    @Published private(set) var statusBanner: String = ""
+
+    /// Whether the most recent user action succeeded (controls banner tint).
+    @Published private(set) var statusIsError: Bool = false
+
+    // MARK: - Backing Services
+
+    /// On-disk relay root path displayed in Flight Log and tooltips.
+    let mailboxPath: String
+
+    /// Live CPU, memory, disk, network, and ping readings for the System screen.
+    /// Held here so the history survives switching between sections.
+    let system = SystemMonitorModel()
+
+    /// Sign-in state for Grok.
+    let accounts: AccountsModel
+
+    /// Sign-in state for Codex.
+    let codexAccounts: AccountsModel
+
+    /// Answers notes sent to Grok, and holds its tool switches.
+    let grok: AgentTurnModel
+
+    /// Answers notes sent to Codex, and holds its tool switches.
+    let codex: AgentTurnModel
+
+    private let mailbox: Mailbox
+    private let traces: TurnTraceStore
+    private var traceCache: [String: GrokTurnTrace] = [:]
+    private var timer: Timer?
+
+    init(mailbox: Mailbox) {
+        self.mailbox = mailbox
+        self.mailboxPath = mailbox.root.path
+        self.traces = TurnTraceStore(root: mailbox.root)
+        let grokCLI = GrokCLI.appOwned()
+        let codexCLI = CodexCLI.appOwned()
+        self.accounts = AccountsModel(cli: grokCLI)
+        self.codexAccounts = AccountsModel(cli: codexCLI)
+        self.grok = AgentTurnModel(mailbox: mailbox, dispatcher: GrokDispatcher(mailbox: mailbox, cli: grokCLI))
+        self.codex = AgentTurnModel(mailbox: mailbox, dispatcher: CodexDispatcher(mailbox: mailbox, cli: codexCLI))
+        refresh()
+        grok.start()
+        codex.start()
+        grok.onTurnFinished = { [weak self] in self?.refresh() }
+        codex.onTurnFinished = { [weak self] in self?.refresh() }
+
+        // Signing in to an agent sets up its seat; signing out removes it.
+        accounts.onSignedIn = { [weak self] in self?.connectSeat("grok", displayName: "Grok") }
+        accounts.onSignedOut = { [weak self] in self?.disconnectSeat("grok", displayName: "Grok") }
+        codexAccounts.onSignedIn = { [weak self] in self?.connectSeat("codex", displayName: "Codex") }
+        codexAccounts.onSignedOut = { [weak self] in self?.disconnectSeat("codex", displayName: "Codex") }
+        // Catch accounts that were already signed in before this launch.
+        accounts.refresh()
+        codexAccounts.refresh()
+
+        timer = Timer.scheduledTimer(withTimeInterval: DeckViewModel.refreshInterval, repeats: true) { [weak self] _ in
+            Task { @MainActor in
+                self?.refresh()
+            }
+        }
+    }
+
+    // MARK: - Derived Views
+
+    /// Total notes waiting across all agent seats (surfaced on the Comms badge and MenuBarExtra).
+    var totalWaitingNotes: Int {
+        seatSnapshots.reduce(0) { $0 + $1.pendingCount }
+    }
+
+    /// Number of seats currently reporting `.active` or `.idle` (i.e. reachable on this Mac).
+    var onlineSeatCount: Int {
+        seatSnapshots.filter { $0.state.presence == .active || $0.state.presence == .idle }.count
+    }
+
+    /// Filtered chronological entries shown in the center Comms feed.
+    var filteredEntries: [TimelineEntry] {
+        entries.filter { entry in
+            if let seat = focusedSeatID {
+                let involvesSeat = (entry.note.from == seat) || entry.note.recipientSeats.contains(seat)
+                if !involvesSeat { return false }
+            }
+            switch commsFilter {
+            case .all:
+                return true
+            case .waiting:
+                return !entry.report.isFullyDelivered
+            case .quiet:
+                return entry.note.quiet
+            case .localOnly:
+                return entry.note.isPrivate
+            }
+        }
+    }
+
+    /// Currently selected `TimelineEntry` for the right-hand Delivery Inspector.
+    var selectedEntry: TimelineEntry? {
+        if let id = selectedNoteID, let match = entries.first(where: { $0.id == id }) {
+            return match
+        }
+        return filteredEntries.last ?? entries.last
+    }
+
+    /// Snapshot for `focusedSeatID`, if an agent is selected in the sidebar.
+    var focusedSeatSnapshot: SeatSnapshot? {
+        guard let id = focusedSeatID else { return nil }
+        return seatSnapshots.first(where: { $0.id == id })
+    }
+
+    /// Whether the composer has non-empty text and at least one target recipient.
+    var canSendDraft: Bool {
+        let hasText = !draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let hasTarget = (sendToAllCrew && !seatSnapshots.isEmpty) || !composerRecipients.isEmpty
+        return hasText && hasTarget
+    }
+
+    /// Whether any agent has been set up yet. Drives the empty states.
+    var hasConfiguredSeats: Bool {
+        !seatSnapshots.isEmpty
+    }
+
+    // MARK: - Refreshing State from Disk
+
+    /// Reloads seat snapshots, chronological notes, and delivery reports from `Mailbox`.
+    func refresh() {
+        // Only agents that have been set up appear. The rest of the catalog stays hidden
+        // until it checks in over MCP or is connected from the Accounts screen.
+        let configured = mailbox.configuredSeatIDs()
+        seatSnapshots = configured.map { seatID in
+            SeatSnapshot(
+                descriptor: Seats.descriptor(for: seatID),
+                state: mailbox.seatState(for: seatID),
+                pendingCount: mailbox.pendingCount(for: seatID)
+            )
+        }
+        ownerPendingCount = mailbox.pendingCount(for: Seats.owner)
+
+        // Which replies have reasoning to show. Cheap, since it only lists a folder.
+        let traceIDs = traces.noteIDs()
+        if traceIDs != traceNoteIDs {
+            traceNoteIDs = traceIDs
+            traceCache = traceCache.filter { traceIDs.contains($0.key) }
+            if !expandedNoteIDs.isSubset(of: traceIDs) {
+                expandedNoteIDs.formIntersection(traceIDs)
+            }
+        }
+
+        // Drop selections that point at a seat that is no longer set up. Each is guarded so
+        // an unchanged value does not republish.
+        if composerRecipients.contains(where: { !configured.contains($0) }) {
+            composerRecipients.removeAll { !configured.contains($0) }
+        }
+        if sendToAllCrew && configured.isEmpty {
+            sendToAllCrew = false
+        }
+        if let focused = focusedSeatID, !configured.contains(focused) {
+            focusedSeatID = nil
+        }
+
+        // A note waiting for an agent is answered here, once its account is signed in.
+        var grokSignedIn = false
+        if case .signedIn = accounts.status { grokSignedIn = true }
+        grok.tick(isSignedIn: grokSignedIn)
+
+        var codexSignedIn = false
+        if case .signedIn = codexAccounts.status { codexSignedIn = true }
+        codex.tick(isSignedIn: codexSignedIn)
+
+        let notes = mailbox.timeline()
+        let reports = mailbox.deliveryReports(for: notes)
+
+        entries = notes.compactMap { note in
+            guard let report = reports[note.id] else { return nil }
+            return TimelineEntry(note: note, report: report)
+        }
+
+        // Keep selection valid, defaulting to the newest note when the feed first populates.
+        if selectedNoteID == nil || !entries.contains(where: { $0.id == selectedNoteID }) {
+            selectedNoteID = entries.last?.id
+        }
+    }
+
+    // MARK: - User Actions
+
+    /// Whether a reply has saved reasoning that can be opened.
+    func hasTrace(_ noteID: String) -> Bool {
+        traceNoteIDs.contains(noteID)
+    }
+
+    /// Whether a reply's reasoning is open.
+    func isExpanded(_ noteID: String) -> Bool {
+        expandedNoteIDs.contains(noteID)
+    }
+
+    /// Opens or closes a reply's reasoning. Does nothing if it has none.
+    func toggleExpanded(_ noteID: String) {
+        guard hasTrace(noteID) else { return }
+        if expandedNoteIDs.contains(noteID) {
+            expandedNoteIDs.remove(noteID)
+        } else {
+            expandedNoteIDs.insert(noteID)
+        }
+    }
+
+    /// The reply whose reasoning was just copied, so its button can say "Copied" for a moment.
+    @Published private(set) var copiedNoteID: String?
+
+    /// Copies a reply's steps and reasoning to the clipboard as plain text.
+    func copyReasoning(_ noteID: String) {
+        guard let trace = trace(for: noteID) else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(trace.plainText, forType: .string)
+        copiedNoteID = noteID
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 1_600_000_000)
+            if self?.copiedNoteID == noteID { self?.copiedNoteID = nil }
+        }
+    }
+
+    /// The saved reasoning for a reply. Read from disk once, then kept.
+    func trace(for noteID: String) -> GrokTurnTrace? {
+        if let cached = traceCache[noteID] { return cached }
+        guard let loaded = traces.load(noteID: noteID) else { return nil }
+        traceCache[noteID] = loaded
+        return loaded
+    }
+
+    /// Toggles a seat chip in the composer's recipient bar.
+    func toggleComposerRecipient(_ seatID: String) {
+        sendToAllCrew = false
+        if let idx = composerRecipients.firstIndex(of: seatID) {
+            composerRecipients.remove(at: idx)
+        } else {
+            composerRecipients.append(seatID)
+        }
+    }
+
+    /// Toggles the `@all` broadcast chip in the composer.
+    func toggleAllCrewRecipient() {
+        sendToAllCrew.toggle()
+    }
+
+    /// Focuses or clears a seat filter from the left sidebar, and jumps to Comms.
+    func toggleSidebarSeat(_ seatID: String) {
+        if focusedSeatID == seatID {
+            focusedSeatID = nil
+        } else {
+            focusedSeatID = seatID
+            selectedSection = .comms
+            // Also make sure this seat is included in composer targets for quick messaging.
+            if !sendToAllCrew && !composerRecipients.contains(seatID) {
+                composerRecipients = [seatID]
+            }
+        }
+    }
+
+    /// Sends the composed message as `owner` and selects the newly created note in the inspector.
+    func sendDraft() {
+        guard canSendDraft else { return }
+        // "@all crew" means every agent that is set up, not the whole catalog.
+        let recipients = sendToAllCrew ? seatSnapshots.map(\.id) : composerRecipients
+        let targetExpression = recipients.joined(separator: ", ")
+
+        do {
+            let note = try mailbox.send(
+                from: Seats.owner,
+                to: targetExpression,
+                text: draftText,
+                quiet: draftQuiet,
+                isPrivate: draftPrivate
+            )
+            draftText = ""
+            statusBanner = "Queued for \(note.to)."
+            statusIsError = false
+            refresh()
+            selectedNoteID = note.id
+        } catch {
+            statusBanner = error.localizedDescription
+            statusIsError = true
+        }
+    }
+
+    /// Simulates or triggers inbox pickup for `seatID` from the inspector so the owner
+    /// can test `Queued -> Delivered` receipt transitions directly on this Mac.
+    func markInboxDelivered(for seatID: String) {
+        do {
+            let taken = try mailbox.take(for: seatID)
+            if taken.isEmpty {
+                statusBanner = "No waiting notes for \(Seats.descriptor(for: seatID).displayName)."
+            } else {
+                statusBanner = "\(Seats.descriptor(for: seatID).displayName) took \(taken.count) note(s)."
+            }
+            statusIsError = false
+            refresh()
+        } catch {
+            statusBanner = error.localizedDescription
+            statusIsError = true
+        }
+    }
+
+    /// Updates a seat's operational state or draft flag (useful for testing wait-reason diagnostics
+    /// before external CLI hooks are attached in Milestone 3).
+    func setSeatPresence(_ seatID: String, presence: SeatPresence, hasUnsentDraft: Bool? = nil) {
+        do {
+            try mailbox.updateSeatState(
+                for: seatID,
+                presence: presence,
+                hasUnsentDraft: hasUnsentDraft
+            )
+            statusBanner = "\(Seats.descriptor(for: seatID).displayName) marked \(presence.label)."
+            statusIsError = false
+            refresh()
+        } catch {
+            statusBanner = error.localizedDescription
+            statusIsError = true
+        }
+    }
+
+    /// Toggles whether `seatID` currently reports an unsent terminal draft.
+    func toggleUnsentDraft(for seatID: String) {
+        let current = mailbox.seatState(for: seatID).hasUnsentDraft
+        setSeatPresence(seatID, presence: mailbox.seatState(for: seatID).presence, hasUnsentDraft: !current)
+    }
+
+    /// Seeds the Slide 05 sprint-plan walkthrough into the local mailbox so a fresh pilot
+    /// install can immediately inspect multi-hop notes, delivery receipts, and wait reasons.
+    func seedSampleSprintFlow() {
+        do {
+            // Set Claude to Active (busy) so the third note demonstrates a live wait reason.
+            try mailbox.updateSeatState(
+                for: "codex",
+                presence: .idle,
+                statusText: .some("Drafted sprint-plan.md")
+            )
+            try mailbox.updateSeatState(
+                for: "claude",
+                presence: .active,
+                statusText: .some("Reviewing architecture risks")
+            )
+            // The walkthrough also addresses Lumo, so it has to be set up to appear.
+            try mailbox.updateSeatState(for: "lumo", presence: .idle)
+
+            let base = Date().addingTimeInterval(-240)
+            _ = try mailbox.send(
+                from: Seats.owner,
+                to: "codex",
+                text: "Spin up a plan for the next sprint and hand it to Claude for review.",
+                now: base
+            )
+            _ = try mailbox.take(for: "codex", now: base.addingTimeInterval(12))
+
+            _ = try mailbox.send(
+                from: "codex",
+                to: "claude",
+                text: "Here's the sprint plan draft with scope, tasks, and risks. Please review and share feedback.",
+                now: base.addingTimeInterval(90)
+            )
+            _ = try mailbox.take(for: "claude", now: base.addingTimeInterval(110))
+
+            let queuedNote = try mailbox.send(
+                from: Seats.owner,
+                to: "claude, lumo",
+                text: "Capture review feedback on the local relay spec and flag any missing adapter checks.",
+                quiet: false,
+                isPrivate: true,
+                now: base.addingTimeInterval(180)
+            )
+
+            statusBanner = "Loaded sample crew flow."
+            statusIsError = false
+            refresh()
+            selectedNoteID = queuedNote.id
+        } catch {
+            statusBanner = error.localizedDescription
+            statusIsError = true
+        }
+    }
+
+    // MARK: - Connecting Agents
+
+    /// The turn model for an agent seat that answers notes itself, if there is one.
+    /// The folder Grok works in, with the actions the Accounts card uses to change it.
+    func grokFolderState() -> AgentFolder {
+        AgentFolder(
+            path: AgentWorkspace.grokFolder(root: mailbox.root).path,
+            isDefault: AgentWorkspace.isDefaultGrokFolder(root: mailbox.root),
+            choose: { [weak self] in self?.chooseGrokFolder() },
+            reset: { [weak self] in self?.resetGrokFolder() }
+        )
+    }
+
+    /// Asks for the folder Grok works in and saves it on this Mac.
+    func chooseGrokFolder() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.allowsMultipleSelection = false
+        panel.canCreateDirectories = true
+        panel.prompt = "Use This Folder"
+        panel.message = "Choose the folder Grok works in when its file or shell tools are on."
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        try? AgentWorkspace.setGrokFolder(url, root: mailbox.root)
+        objectWillChange.send()
+    }
+
+    /// Goes back to Grok's own folder.
+    func resetGrokFolder() {
+        try? AgentWorkspace.setGrokFolder(nil, root: mailbox.root)
+        objectWillChange.send()
+    }
+
+    func turnModel(for seat: String) -> AgentTurnModel? {
+        switch seat {
+        case "grok": return grok
+        case "codex": return codex
+        default: return nil
+        }
+    }
+
+    /// Sets up an agent's seat once its CLI is signed in. An existing record is left alone,
+    /// so an agent's live presence and status are not overwritten on every launch.
+    private func connectSeat(_ seat: String, displayName: String) {
+        guard !mailbox.isConfigured(seat) else { return }
+        do {
+            try mailbox.updateSeatState(
+                for: seat,
+                presence: .idle,
+                statusText: .some("Ready for notes")
+            )
+            refresh()
+        } catch {
+            statusBanner = "Could not add \(displayName) to the deck: \(error.localizedDescription)"
+            statusIsError = true
+        }
+    }
+
+    /// Removes an agent's seat after its CLI signs out. Notes already queued for it are kept.
+    private func disconnectSeat(_ seat: String, displayName: String) {
+        do {
+            try mailbox.removeSeatState(for: seat)
+            refresh()
+        } catch {
+            statusBanner = "Could not remove \(displayName) from the deck: \(error.localizedDescription)"
+            statusIsError = true
+        }
+    }
+
+    /// Brings the main Comms Deck window to the foreground when triggered from `MenuBarExtra`.
+    func activateMainWindow() {
+        NSApplication.shared.activate(ignoringOtherApps: true)
+        for window in NSApplication.shared.windows where window.canBecomeMain {
+            window.makeKeyAndOrderFront(nil)
+        }
+    }
+}

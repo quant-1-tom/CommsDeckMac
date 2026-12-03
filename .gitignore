@@ -1,0 +1,17 @@
+# Swift Package Manager build output
+.build/
+.swiftpm/
+
+# Packaged app bundles from scripts/make-app.sh
+build/
+
+# Xcode user data
+*.xcuserstate
+xcuserdata/
+
+# macOS
+.DS_Store
+
+# Release disk images from scripts/build-release.sh
+dist/
+

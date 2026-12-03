@@ -1,0 +1,236 @@
+//
+//  AgentTools.swift
+//  CommsDeckCore
+//
+//  What an agent may do while it answers a note, as a short list of switches.
+//
+//  Design notes
+//  ------------
+//  * Every switch starts OFF. An agent with nothing switched on can only talk.
+//  * A switch is enforced by the Grok CLI's permission rules (`--allow` / `--deny`),
+//    which a probe showed are honoured even when the model reaches for a tool by
+//    another name. `--deny '*'` blocks every tool. The matching tools are also
+//    removed from the model's list (`--disallowed-tools`) as a second layer, but the
+//    probe showed removal alone is not reliable, so the rules are what count.
+//  * Where files can be read or changed is limited by an operating-system sandbox
+//    (see `AgentSandbox`), not by these switches.
+//  * Tools the app has no switch for (sub-agents, image and video generation, extra
+//    MCP servers, goals) are always off.
+//  * Switches are saved in `config/tools/<seat>.json`, never in `seats/`: any JSON
+//    file in `seats/` counts as a configured agent.
+//
+
+import Foundation
+
+// MARK: - Capabilities
+
+/// One thing an agent can be allowed to do.
+public enum AgentCapability: String, CaseIterable, Codable, Identifiable, Sendable {
+    case readFiles
+    case editFiles
+    case runCommands
+    case useWeb
+    case remember
+
+    public var id: String { rawValue }
+
+    /// Short label for the switch.
+    public var title: String {
+        switch self {
+        case .readFiles: return "Read files"
+        case .editFiles: return "Create and edit files"
+        case .runCommands: return "Run shell commands"
+        case .useWeb: return "Search and fetch the web"
+        case .remember: return "Remember across conversations"
+        }
+    }
+
+    /// One sentence on what the switch lets the agent do, including the catch.
+    public var detail: String {
+        switch self {
+        case .readFiles:
+            return "Open files on this Mac. Blocked: this app\u{2019}s own messages, SSH keys, keychains, browser data, Documents, Desktop and Downloads."
+        case .editFiles:
+            return "Create and change files in its own workspace folder only, without asking each time."
+        case .runCommands:
+            return "Run commands without asking. They can change files only in its workspace folder, but they can reach the internet."
+        case .useWeb:
+            return "Look things up online. What it searches for leaves this Mac."
+        case .remember:
+            return "Let the agent keep its own long-term notes between chats. They are stored in that agent's folder in the app."
+        }
+    }
+
+    /// Whether switching it on deserves a warning colour.
+    public var isHighImpact: Bool {
+        self == .editFiles || self == .runCommands
+    }
+
+    /// Permission-rule prefixes the Grok CLI uses for this capability.
+    fileprivate var ruleNames: [String] {
+        switch self {
+        case .readFiles: return ["Read", "Grep", "Glob"]
+        case .editFiles: return ["Edit", "Write"]
+        case .runCommands: return ["Bash"]
+        case .useWeb: return ["WebFetch", "WebSearch"]
+        case .remember: return []
+        }
+    }
+
+    /// Tool names to take away from the model while the switch is off.
+    fileprivate var toolNames: [String] {
+        switch self {
+        case .readFiles:
+            return ["read_file", "list_dir", "grep", "ReadFile", "Grep"]
+        case .editFiles:
+            return ["write", "search_replace", "StrReplace", "Write", "Delete", "EditNotebook"]
+        case .runCommands:
+            return ["run_terminal_cmd", "run_terminal_command", "Shell", "Execute", "Await"]
+        case .useWeb:
+            return ["web_search", "web_fetch", "WebSearch", "WebFetch", "XSearch"]
+        case .remember:
+            return []
+        }
+    }
+}
+
+// MARK: - Policy
+
+/// The switches that are on for one agent.
+public struct AgentToolPolicy: Codable, Equatable, Sendable {
+
+    /// Capabilities that are switched on.
+    public var enabled: Set<AgentCapability>
+
+    public init(enabled: Set<AgentCapability> = []) {
+        self.enabled = enabled
+    }
+
+    /// Everything off.
+    public static let allOff = AgentToolPolicy()
+
+    public func isEnabled(_ capability: AgentCapability) -> Bool {
+        enabled.contains(capability)
+    }
+
+    public mutating func set(_ capability: AgentCapability, to isOn: Bool) {
+        if isOn {
+            enabled.insert(capability)
+        } else {
+            enabled.remove(capability)
+        }
+    }
+
+    /// Whether the agent can use any tool at all (memory is a setting, not a tool).
+    public var allowsAnyTool: Bool {
+        enabled.contains { !$0.ruleNames.isEmpty }
+    }
+
+    // MARK: Fixed settings
+
+    /// Tools no switch can turn on in this version.
+    private static let alwaysRemovedTools = [
+        "Task", "task", "spawn_subagent", "Agent",
+        "GenerateImage", "GenerateVideo", "generate_image", "image_gen", "image_edit",
+        "CallMcpTool", "FetchMcpResource", "GetMcpTools", "ListMcpResources", "use_tool", "search_tool",
+        "CreateGoal", "UpdateGoal", "SwitchMode", "AskQuestion", "SendFeedback", "send_feedback",
+    ]
+
+    /// Permission rules that are always denied, whatever is switched on.
+    private static let alwaysDeniedRules = ["MCPTool"]
+
+    // MARK: CLI arguments
+
+    /// Permission and tool arguments for one `grok -p` turn. Pure, so it is unit-checked.
+    public func cliArguments() -> [String] {
+        var arguments: [String] = []
+
+        if !allowsAnyTool {
+            // Nothing is on: one rule that matches every tool.
+            arguments += ["--deny", "*"]
+        } else {
+            for capability in AgentCapability.allCases where !isEnabled(capability) {
+                for rule in capability.ruleNames { arguments += ["--deny", rule] }
+            }
+            for rule in Self.alwaysDeniedRules { arguments += ["--deny", rule] }
+            for capability in AgentCapability.allCases where isEnabled(capability) {
+                for rule in capability.ruleNames { arguments += ["--allow", rule] }
+            }
+        }
+
+        var removed: [String] = []
+        for capability in AgentCapability.allCases where !isEnabled(capability) {
+            removed += capability.toolNames
+        }
+        removed += Self.alwaysRemovedTools
+        var seen = Set<String>()
+        let unique = removed.filter { seen.insert($0).inserted }
+        arguments += ["--disallowed-tools", unique.joined(separator: ",")]
+        return arguments
+    }
+
+    /// Environment variables for one turn. Memory and workflows are off unless allowed.
+    public func environment() -> [String: String] {
+        [
+            "GROK_MEMORY": isEnabled(.remember) ? "1" : "0",
+            "GROK_WORKFLOWS": "0",
+        ]
+    }
+
+    /// Plain-language list for the agent's briefing and for the app's preview.
+    public func summaryLines() -> [String] {
+        AgentCapability.allCases.map { "\($0.title): \(isEnabled($0) ? "ON" : "OFF")" }
+    }
+}
+
+// MARK: - Storage
+
+/// Reads and writes each agent's switches under `<root>/config/tools/`.
+public struct AgentToolStore: Sendable {
+
+    public let root: URL
+
+    public init(root: URL) {
+        self.root = root
+    }
+
+    private var folder: URL {
+        root.appendingPathComponent("config/tools", isDirectory: true)
+    }
+
+    /// Seat ids become file names, so only plain ones are accepted.
+    static func isSafeSeatID(_ seat: String) -> Bool {
+        guard !seat.isEmpty, seat.count <= 40 else { return false }
+        return seat.unicodeScalars.allSatisfy { scalar in
+            (scalar.value >= 97 && scalar.value <= 122) ||   // a-z
+            (scalar.value >= 48 && scalar.value <= 57) ||    // 0-9
+            scalar == "-" || scalar == "_"
+        }
+    }
+
+    /// The saved switches for `seat`; everything off if nothing valid is saved.
+    public func load(seat: String) -> AgentToolPolicy {
+        let normalized = seat.lowercased()
+        guard Self.isSafeSeatID(normalized),
+              let data = try? Data(contentsOf: folder.appendingPathComponent("\(normalized).json")),
+              let policy = try? JSONDecoder().decode(AgentToolPolicy.self, from: data) else {
+            return .allOff
+        }
+        return policy
+    }
+
+    /// Saves the switches for `seat`.
+    public func save(_ policy: AgentToolPolicy, seat: String) throws {
+        let normalized = seat.lowercased()
+        guard Self.isSafeSeatID(normalized) else {
+            throw CocoaError(.fileWriteInvalidFileName)
+        }
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        try encoder.encode(policy).write(
+            to: folder.appendingPathComponent("\(normalized).json"),
+            options: .atomic
+        )
+    }
+}

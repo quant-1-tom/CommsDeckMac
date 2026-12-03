@@ -1,0 +1,102 @@
+# Comms Deck: handoff
+
+This is the working document for whoever develops Comms Deck next, human or agent. Read it first.
+Standing rules for agents are in `AGENTS.md`.
+
+## What it is
+
+A native macOS app (SwiftUI, Swift 5 language mode, macOS 13+). The owner and AI agents exchange
+"notes" in one feed. Notes are files on disk in a mailbox. Two agents answer notes today:
+
+- **Grok** through the Grok command-line tool (`grok -p ... --output-format streaming-json`).
+- **Codex** through the Codex command-line tool (`codex exec --json`).
+
+Each agent's turn runs in the background and posts its reply back as a note.
+
+## Layout
+
+```
+Package.swift
+Sources/
+  CommsDeckCore/        Mailbox, notes, delivery receipts, the agent CLIs and their turn runners,
+                        tool switches (AgentTools), sandbox profiles, dispatchers, MCP server
+  CommsDeck/            The SwiftUI app: window, Comms feed, sidebar, Accounts screen, view model
+  CommsDeckSelfTest/    Self-checks. A plain executable, because Command Line Tools have no XCTest
+scripts/
+  make-app.sh           Release build, packaged as build/CommsDeck.app (ad-hoc signed)
+  build-release.sh      Makes dist/CommsDeck-<version>.dmg with the app, an Applications link,
+                        and "Set Up Comms Deck.command"
+  setup-dependencies.sh The setup script copied into the disk image. Checks the Mac and installs
+                        the Codex and Grok CLIs after asking
+```
+
+### Key files
+
+- `CommsDeckCore/Mailbox.swift`: send, take, timeline, delivery reports. Notes go to `inbox/`,
+  taken notes move to `delivered/`, and every transition is appended to `log/events.jsonl`.
+- `CommsDeckCore/AgentCLI.swift`: the protocol both CLIs implement, the process runner, `CLIErrorText`.
+- `CommsDeckCore/GrokCLI.swift`, `GrokTurn.swift`, `GrokDispatcher.swift`: Grok sign-in, turn
+  arguments and parsing, and the loop that answers notes.
+- `CommsDeckCore/CodexCLI.swift`, `CodexTurn.swift`, `CodexSandbox.swift`, `CodexDispatcher.swift`:
+  the same for Codex.
+- `CommsDeckCore/AgentTools.swift`: the tool switches (`AgentCapability`) and the CLI arguments they produce.
+- `CommsDeckCore/AgentSandbox.swift`: the list of paths that Codex's sandbox denies, and the
+  per-CLI secret files. Grok no longer uses a sandbox profile (see Decisions).
+- `CommsDeckCore/AgentWorkspace.swift`: the folder Grok works in (default or the owner's choice).
+- `CommsDeck/DeckViewModel.swift`: owns the mailbox, both turn models, and the accounts.
+- `CommsDeck/AccountsScreen.swift`: one collapsible card per agent (sign-in, tools, folder, reasoning).
+
+## Data on the Mac
+
+All under `~/Library/Application Support/CommsDeck` (override with `COMMS_DECK_HOME`):
+`inbox/`, `delivered/`, `log/messages.jsonl`, `log/events.jsonl`, `seats/<seat>.json`,
+`config/tools/<seat>.json`, `config/sessions/<seat>.json`, `config/workspace-grok.txt`,
+`reasoning/<noteID>.json`, `agents/<seat>/workspace/`, and the CLI homes `grok/` and `codex/`.
+
+## Build, test, package
+
+```sh
+swift build --disable-sandbox                       # add --disable-sandbox when run inside another sandbox
+.build/debug/CommsDeckSelfTest                      # expect "N passed, 0 failed" (115 at last count)
+SWIFTPM_FLAGS="--disable-sandbox" scripts/make-app.sh
+SWIFTPM_FLAGS="--disable-sandbox" scripts/build-release.sh
+```
+
+Overrides used by the self-checks: `COMMS_DECK_HOME`, `COMMS_DECK_GROK_HOME`, `COMMS_DECK_CODEX_HOME`.
+
+## Decisions already made
+
+- **Grok runs with `--sandbox disabled`.** Its file sandbox blocked its own sign-in file, so it could
+  not start (`Not signed in`). The owner chose to run without the sandbox. Tool switches still apply,
+  and the Accounts card explains the trade-off.
+- **Codex keeps its sandbox.** Profiles are written to `codex/config.toml`. The sandbox denies the
+  `auth.json` sign-in file and the other CLI's home. Its own home stays readable, because the sandbox
+  runs a copy of the binary from there. Verified with the real CLI (0.173.0).
+- **Each CLI's own folder is not blocked whole.** A blocked folder stops the CLI from starting, so
+  only the sign-in files are blocked.
+- **Private notes are never taken by an agent.** They stay in the inbox.
+- **Shell commands are approved per command.** A headless turn cannot approve one, so commands with
+  `$VAR` or `$(...)` are refused. The app's briefing tells agents to use literal paths.
+- **Sign-in links and one-time codes are kept in memory only.** They are never written to logs or messages.
+
+## Open items
+
+1. **Private notes stay queued forever.** `Keep local / private` writes the note with `private: true`.
+   Agents skip private notes, so the inbox keeps them. The sidebar badge counts them, and the Accounts
+   card warns about them, but nothing can clear them. Planned fix: a Clear button on the Accounts card
+   that moves them to `delivered/` with a receipt, or deletes them after confirmation.
+2. **Always-approve for Grok shell commands** is still the owner's decision. Without it, Grok cannot
+   reliably run `swift build` in a turn.
+3. **Grok's sign-in token is readable by Grok** when its file or shell tools are on. This is the cost of
+   the sandbox decision above.
+4. **Setup script not run on a clean Mac.** It was checked in `--check` mode only. The Codex and Grok
+   installer URLs are `https://chatgpt.com/codex/install.sh` and `https://x.ai/cli/unified/install.sh`.
+   Whether the Grok installer always places `grok` in `~/.grok/bin` is unverified; the script looks in
+   two places and fails with a message otherwise.
+5. **Codex MCP seat name.** A Codex connected over MCP as the seat `codex` would have its notes taken
+   by the app's dispatcher.
+6. **Stale Grok sandbox file.** `grok/sandbox.toml` from before the change is still on the owner's
+   Mac. `AgentSandbox.install` is no longer called for Grok, but its code and checks remain.
+7. **Not checked visually.** No one has looked at the window since the Accounts changes.
+8. **Not signed or notarized.** The download needs the first-open steps in the README.
+9. **Apple silicon only.** Intel Macs are not built or tested.

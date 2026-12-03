@@ -1,0 +1,511 @@
+//
+//  CommsFeedView.swift
+//  CommsDeck
+//
+//  Center column when "Comms" is selected (Slide 05 — "Know where each note went"):
+//    - Filter bar (All, Waiting, Quiet, Local) + optional active seat filter pill
+//    - Chronological message timeline with sender -> recipient badges & live receipt status
+//    - Bottom composer with interactive recipient chips, Quiet / Local toggles, and Send button
+//
+
+import AppKit
+import CommsDeckCore
+import SwiftUI
+
+/// Chronological message timeline and multi-recipient composer.
+struct CommsFeedView: View {
+
+    @ObservedObject var model: DeckViewModel
+
+    var body: some View {
+        VStack(spacing: 0) {
+            feedHeader
+            Divider().overlay(DeckTheme.subtleBorder)
+            timelineBody
+            Divider().overlay(DeckTheme.subtleBorder)
+            composerPanel
+        }
+        .background(DeckTheme.canvasBackground)
+    }
+
+    // MARK: - Top Filter Bar
+
+    private var feedHeader: some View {
+        HStack(spacing: 10) {
+            Button {
+                model.isSidebarVisible.toggle()
+            } label: {
+                Image(systemName: "sidebar.left")
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .padding(5)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help("Toggle Left Sidebar")
+
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 6) {
+                    Text("Comms")
+                        .font(.headline)
+                    if let seatID = model.focusedSeatID {
+                        let descriptor = Seats.descriptor(for: seatID)
+                        Text("• \(descriptor.displayName)")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(DeckTheme.color(for: descriptor.accent))
+                    }
+                }
+                Text("Chronological local relay • \(model.filteredEntries.count) note(s)")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+
+            Spacer(minLength: 8)
+
+            HStack(spacing: 4) {
+                ForEach(CommsFilter.allCases) { filter in
+                    let active = (model.commsFilter == filter)
+                    Button {
+                        model.commsFilter = filter
+                    } label: {
+                        Text(filter.rawValue)
+                            .font(.caption.weight(active ? .semibold : .regular))
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 4)
+                            .background(
+                                Capsule()
+                                    .fill(active ? DeckTheme.brandPurple : DeckTheme.cardBackground)
+                            )
+                            .foregroundStyle(active ? Color.white : Color.secondary)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+
+            Button {
+                model.isInspectorVisible.toggle()
+            } label: {
+                Image(systemName: "sidebar.right")
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .padding(5)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help("Toggle Delivery Inspector")
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 11)
+    }
+
+    // MARK: - Chronological Message Feed
+
+    @ViewBuilder
+    private var timelineBody: some View {
+        if model.filteredEntries.isEmpty {
+            emptyFeedState
+        } else {
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 10) {
+                        ForEach(model.filteredEntries) { entry in
+                            noteCard(entry)
+                        }
+                        ForEach([model.grok, model.codex], id: \.seat) { turn in
+                            GrokTurnRow(
+                                grok: turn,
+                                scrollProxy: proxy,
+                                isVisible: model.commsFilter == .all
+                                    && (model.focusedSeatID == nil || model.focusedSeatID == turn.seat)
+                            )
+                        }
+                    }
+                    .padding(16)
+                }
+            }
+        }
+    }
+
+    private var emptyFeedState: some View {
+        VStack(spacing: 12) {
+            Spacer(minLength: 16)
+            Image(systemName: "tray")
+                .font(.system(size: 28))
+                .foregroundStyle(.secondary)
+
+            Text(model.entries.isEmpty ? "No notes in the local relay yet" : "No notes match the current filter")
+                .font(.headline)
+
+            Text("Send a note to Codex or Claude below, or load a sample multi-agent sprint review flow to inspect delivery receipts.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: 360)
+
+            if model.entries.isEmpty {
+                Button("Load Sample Crew Flow") {
+                    model.seedSampleSprintFlow()
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(DeckTheme.brandPurple)
+                .controlSize(.small)
+            }
+            Spacer(minLength: 16)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .padding()
+    }
+
+    private func noteCard(_ entry: TimelineEntry) -> some View {
+        let isSelected = (model.selectedEntry?.id == entry.id)
+        let sender = Seats.descriptor(for: entry.note.from)
+        let senderColor = DeckTheme.color(for: sender.accent)
+
+        let hasTrace = model.hasTrace(entry.id)
+        let isExpanded = model.isExpanded(entry.id)
+
+        return VStack(alignment: .leading, spacing: 0) {
+          Button {
+            model.selectedNoteID = entry.id
+            // A reply that kept its reasoning opens and closes when clicked.
+            if hasTrace {
+                withAnimation(.easeInOut(duration: 0.2)) { model.toggleExpanded(entry.id) }
+            }
+          } label: {
+            VStack(alignment: .leading, spacing: 8) {
+                // Top metadata line: clock time, Sender -> Recipients, flags, receipt pill.
+                HStack(spacing: 6) {
+                    Text(entry.note.shortClockTime)
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+
+                    Label(sender.displayName, systemImage: sender.symbolName)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(senderColor)
+
+                    Image(systemName: "arrow.right")
+                        .font(.system(size: 9, weight: .bold))
+                        .foregroundStyle(.secondary)
+
+                    recipientSummaryView(for: entry.note)
+
+                    Spacer(minLength: 4)
+
+                    if entry.note.quiet {
+                        badgePill(text: "Quiet", color: .teal)
+                    }
+                    if entry.note.isPrivate {
+                        badgePill(text: "Local", color: .indigo)
+                    }
+
+                    deliveryStatusPill(for: entry.report)
+                }
+
+                // Message body
+                Text(entry.note.text)
+                    .font(.body)
+                    .foregroundStyle(.primary)
+                    .multilineTextAlignment(.leading)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+
+                if hasTrace {
+                    reasoningHint(expanded: isExpanded, color: senderColor)
+                }
+            }
+            .padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+          }
+          .buttonStyle(.plain)
+
+          if isExpanded, let trace = model.trace(for: entry.id) {
+              Divider().overlay(DeckTheme.subtleBorder)
+              reasoningPanel(trace, noteID: entry.id)
+                  .padding(12)
+                  .transition(.opacity)
+          }
+        }
+        .background(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(isSelected ? DeckTheme.selectedCardBackground : DeckTheme.cardBackground)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .stroke(isSelected ? DeckTheme.accentBorder : DeckTheme.subtleBorder, lineWidth: 1)
+        )
+    }
+
+    // MARK: - Reasoning
+
+    /// The line at the foot of a reply that kept its reasoning.
+    private func reasoningHint(expanded: Bool, color: Color) -> some View {
+        HStack(spacing: 5) {
+            Image(systemName: expanded ? "chevron.down" : "chevron.right")
+                .font(.system(size: 9, weight: .bold))
+            Image(systemName: "lightbulb")
+                .font(.caption2)
+            Text(expanded ? "Hide reasoning" : "Show reasoning")
+                .font(.caption2.weight(.medium))
+        }
+        .foregroundStyle(color.opacity(0.9))
+    }
+
+    /// The steps Grok took and what it was thinking, opened under its reply.
+    private func reasoningPanel(_ trace: GrokTurnTrace, noteID: String) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                Text("How it got there")
+                    .font(.caption.weight(.semibold))
+                Text(trace.summaryLine)
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                Spacer()
+                let copied = model.copiedNoteID == noteID
+                Button {
+                    model.copyReasoning(noteID)
+                } label: {
+                    Label(copied ? "Copied" : "Copy to clipboard",
+                          systemImage: copied ? "checkmark" : "doc.on.doc")
+                        .font(.caption.weight(.medium))
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .tint(copied ? .green : nil)
+                .help("Copy the steps and reasoning as plain text")
+            }
+
+            if !trace.steps.isEmpty {
+                VStack(alignment: .leading, spacing: 5) {
+                    ForEach(Array(trace.steps.enumerated()), id: \.offset) { _, step in
+                        HStack(alignment: .firstTextBaseline, spacing: 6) {
+                            Image(systemName: step.didFail ? "xmark.octagon.fill" : (step.outcome == "completed" ? "checkmark.circle.fill" : "circle.dashed"))
+                                .font(.caption2)
+                                .foregroundStyle(step.didFail ? Color.red : (step.outcome == "completed" ? Color.green : Color.secondary))
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(step.label)
+                                    .font(.caption)
+                                if let detail = step.detail {
+                                    Text(detail)
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if !trace.reasoning.isEmpty {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Reasoning")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                    ScrollView {
+                        Text(trace.reasoning)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .frame(maxHeight: 240)
+                    if trace.isReasoningCut {
+                        Text("Cut: the reasoning was longer than the app keeps.")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            } else if trace.steps.isEmpty {
+                Text("Nothing was recorded for this reply.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private func recipientSummaryView(for note: Note) -> some View {
+        let recipients = note.recipientSeats
+        return HStack(spacing: 4) {
+            ForEach(Array(recipients.prefix(3)), id: \.self) { seatID in
+                let desc = Seats.descriptor(for: seatID)
+                Text(desc.displayName)
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(DeckTheme.color(for: desc.accent))
+            }
+            if recipients.count > 3 {
+                Text("+\(recipients.count - 3)")
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private func deliveryStatusPill(for report: NoteDeliveryReport) -> some View {
+        if report.isFullyDelivered {
+            return HStack(spacing: 4) {
+                Image(systemName: "checkmark.circle.fill")
+                    .font(.system(size: 10))
+                Text(report.recipients.count > 1 ? "Delivered \(report.deliveredCount)/\(report.recipients.count)" : "Delivered")
+                    .font(.caption2.monospacedDigit().weight(.medium))
+            }
+            .padding(.horizontal, 7)
+            .padding(.vertical, 2)
+            .background(Color.green.opacity(0.16))
+            .foregroundStyle(Color.green)
+            .clipShape(Capsule())
+        } else {
+            let primaryReason = report.recipients.first(where: { $0.stage == .queued })?.activeWaitReason
+            let label = report.recipients.count > 1
+                ? "Waiting \(report.waitingCount)/\(report.recipients.count)"
+                : (primaryReason?.shortLabel ?? "Queued")
+            return HStack(spacing: 4) {
+                Image(systemName: "clock.fill")
+                    .font(.system(size: 10))
+                Text(label)
+                    .font(.caption2.monospacedDigit().weight(.medium))
+            }
+            .padding(.horizontal, 7)
+            .padding(.vertical, 2)
+            .background(Color.orange.opacity(0.18))
+            .foregroundStyle(Color.orange)
+            .clipShape(Capsule())
+        }
+    }
+
+    private func badgePill(text: String, color: Color) -> some View {
+        Text(text)
+            .font(.caption2.weight(.medium))
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .background(color.opacity(0.18))
+            .foregroundStyle(color)
+            .clipShape(Capsule())
+    }
+
+    // MARK: - Bottom Composer ("Compose with intent")
+
+    private var composerPanel: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            // Recipient chip picker
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    Text("To:")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+
+                    if model.hasConfiguredSeats {
+                    Button {
+                        model.toggleAllCrewRecipient()
+                    } label: {
+                        Text("@all crew")
+                            .font(.caption.weight(.medium))
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background(
+                                Capsule().fill(model.sendToAllCrew ? DeckTheme.brandPurple : DeckTheme.cardBackground)
+                            )
+                            .overlay(Capsule().stroke(DeckTheme.subtleBorder, lineWidth: 1))
+                            .foregroundStyle(model.sendToAllCrew ? Color.white : Color.secondary)
+                    }
+                    .buttonStyle(.plain)
+                    }
+
+                    if !model.hasConfiguredSeats {
+                        Button {
+                            model.selectedSection = .accounts
+                        } label: {
+                            Text("No agents connected yet. Connect one in Accounts.")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.plain)
+                    }
+
+                    ForEach(model.seatSnapshots.map(\.descriptor)) { seat in
+                        let selected = !model.sendToAllCrew && model.composerRecipients.contains(seat.id)
+                        let color = DeckTheme.color(for: seat.accent)
+                        Button {
+                            model.toggleComposerRecipient(seat.id)
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: seat.symbolName)
+                                    .font(.system(size: 10))
+                                Text(seat.displayName)
+                                    .font(.caption.weight(.medium))
+                            }
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background(
+                                Capsule().fill(selected ? color.opacity(0.24) : DeckTheme.cardBackground)
+                            )
+                            .overlay(
+                                Capsule().stroke(selected ? color.opacity(0.8) : DeckTheme.subtleBorder, lineWidth: 1)
+                            )
+                            .foregroundStyle(selected ? color : Color.secondary)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+
+            // Message input + send button
+            HStack(alignment: .bottom, spacing: 8) {
+                TextField("Send a message to the selected seat(s)…", text: $model.draftText, axis: .vertical)
+                    .textFieldStyle(.plain)
+                    .lineLimit(1...4)
+                    .padding(9)
+                    .background(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .fill(DeckTheme.cardBackground)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .stroke(DeckTheme.subtleBorder, lineWidth: 1)
+                    )
+                    .onSubmit {
+                        model.sendDraft()
+                    }
+
+                Button {
+                    model.sendDraft()
+                } label: {
+                    Label("Send", systemImage: "arrow.up.circle.fill")
+                        .font(.subheadline.weight(.semibold))
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                        .background(
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .fill(model.canSendDraft ? DeckTheme.brandPurple : DeckTheme.cardBackground)
+                        )
+                        .foregroundStyle(model.canSendDraft ? Color.white : Color.secondary)
+                }
+                .buttonStyle(.plain)
+                .disabled(!model.canSendDraft)
+                .keyboardShortcut(.defaultAction)
+            }
+
+            // Intent options + feedback status
+            HStack(spacing: 14) {
+                Toggle("Quiet (FYI — don't wake)", isOn: $model.draftQuiet)
+                    .toggleStyle(.checkbox)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+
+                Toggle("Keep local / private", isOn: $model.draftPrivate)
+                    .toggleStyle(.checkbox)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+
+                Spacer(minLength: 4)
+
+                if !model.statusBanner.isEmpty {
+                    Text(model.statusBanner)
+                        .font(.caption2)
+                        .foregroundStyle(model.statusIsError ? Color.red : Color.secondary)
+                        .lineLimit(1)
+                }
+            }
+        }
+        .padding(14)
+        .background(DeckTheme.canvasBackground)
+    }
+}
