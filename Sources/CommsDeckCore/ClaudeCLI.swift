@@ -142,15 +142,34 @@ public struct ClaudeCLI: AgentCLI {
         return .signedIn(summary: "Signed in to Claude Code")
     }
 
-    /// The prompt is passed on stdin. Tool and MCP access are disabled for every turn.
-    public static func replyArguments(rules: String) -> [String] {
-        [
+    /// Built-in Claude Code tools for the switches that are on. Empty means text only.
+    /// Sub-agents, MCP, and hooks are never included.
+    public static func toolList(for policy: AgentToolPolicy) -> String {
+        var names: [String] = []
+        if policy.isEnabled(.readFiles) { names += ["Read", "Grep", "Glob"] }
+        if policy.isEnabled(.editFiles) { names += ["Edit", "Write"] }
+        if policy.grantsShell { names += ["Bash"] }
+        if policy.isEnabled(.useWeb) { names += ["WebFetch", "WebSearch"] }
+        return names.joined(separator: ",")
+    }
+
+    /// The prompt is passed on stdin. Tools that are off are not offered. MCP, hooks, and
+    /// session files stay disabled. Allowed tools skip the permission prompt, because a
+    /// headless turn has nobody to approve it.
+    public static func replyArguments(rules: String, policy: AgentToolPolicy = .allOff) -> [String] {
+        let tools = toolList(for: policy)
+        var arguments = [
             "--print", "--output-format", "json",
             "--no-session-persistence", "--disable-slash-commands",
-            "--tools", "", "--strict-mcp-config", "--mcp-config", #"{"mcpServers":{}}"#,
+            "--tools", tools,
+            "--strict-mcp-config", "--mcp-config", #"{"mcpServers":{}}"#,
             "--setting-sources", "", "--settings", #"{"disableAllHooks":true}"#,
-            "--append-system-prompt", rules,
         ]
+        if !tools.isEmpty {
+            arguments += ["--allowedTools", tools]
+        }
+        arguments += ["--append-system-prompt", rules]
+        return arguments
     }
 
     public static func replyText(from output: CommandOutput) -> String? {

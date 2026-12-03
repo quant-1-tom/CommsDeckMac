@@ -88,12 +88,25 @@ let claudeChecks: [Check] = [
             return arguments[index + 1]
         }
         try expectEqual(value(after: "--tools"), "", "no built-in tools")
+        try expectEqual(value(after: "--allowedTools"), nil, "nothing is pre-approved")
         try expectEqual(value(after: "--setting-sources"), "", "no local or project config")
         try expectEqual(value(after: "--settings"), #"{"disableAllHooks":true}"#, "no hooks")
         try expectEqual(value(after: "--mcp-config"), #"{"mcpServers":{}}"#, "empty MCP list")
         try expect(arguments.contains("--strict-mcp-config"), "use only the supplied MCP list")
         try expect(arguments.contains("--no-session-persistence"), "do not save the conversation")
         try expectEqual(value(after: "--append-system-prompt"), "Reply rules", "briefing rules")
+
+        let reading = ClaudeCLI.replyArguments(
+            rules: "Reply rules",
+            policy: AgentToolPolicy(enabled: [.readFiles, .githubAccess])
+        )
+        func enabled(_ flag: String, in arguments: [String]) -> String? {
+            guard let index = arguments.firstIndex(of: flag), index + 1 < arguments.count else { return nil }
+            return arguments[index + 1]
+        }
+        try expectEqual(enabled("--tools", in: reading), "Read,Grep,Glob,Bash", "read and GitHub tools")
+        try expectEqual(enabled("--allowedTools", in: reading), "Read,Grep,Glob,Bash", "those tools skip the prompt")
+        try expect(!reading.contains("Task") && !reading.contains("WebFetch"), "sub-agents and the web stay off")
     },
 
     Check(name: "Claude dispatcher posts replies and keeps private notes out of the CLI") {

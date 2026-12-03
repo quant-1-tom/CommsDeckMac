@@ -1,15 +1,22 @@
 import Foundation
 
-/// Answers Claude's inbox using one text-only Claude Code turn per batch of live notes.
+/// Answers Claude's inbox with one Claude Code turn. Tools follow the Accounts switches.
 public final class ClaudeDispatcher: SeatTurnDispatcher, @unchecked Sendable {
     public let seatID = "claude"
     private let mailbox: Mailbox
     private let cli: ClaudeCLI
+    private let tools: AgentToolStore
     private let lock = NSLock()
 
     public init(mailbox: Mailbox, cli: ClaudeCLI) {
         self.mailbox = mailbox
         self.cli = cli
+        self.tools = AgentToolStore(root: mailbox.root)
+    }
+
+    /// Claude's own folder. File and shell tools start here. The config directory stays separate.
+    public var workspace: URL {
+        mailbox.root.appendingPathComponent("agents/claude/workspace", isDirectory: true)
     }
 
     public func hasWork() -> Bool {
@@ -25,11 +32,10 @@ public final class ClaudeDispatcher: SeatTurnDispatcher, @unchecked Sendable {
         AgentBriefing(
             seat: seatID,
             otherAgents: mailbox.configuredSeatIDs().filter { $0 != seatID },
-            policy: AgentToolPolicy(),
-            workspacePath: "",
+            policy: tools.load(seat: seatID),
+            workspacePath: workspace.path,
             repositories: RepositoryContext.load(root: mailbox.root),
-            nextVersionChange: VersionChangeStore(root: mailbox.root).load(),
-            toolsConfigurable: false
+            nextVersionChange: VersionChangeStore(root: mailbox.root).load()
         )
     }
 
@@ -57,9 +63,10 @@ public final class ClaudeDispatcher: SeatTurnDispatcher, @unchecked Sendable {
         _ = try? mailbox.updateSeatState(for: seatID, presence: .active, statusText: .some("Answering \(senderName)"))
         let briefing = makeBriefing()
         let output = cli.run(
-            ClaudeCLI.replyArguments(rules: briefing.rules()),
+            ClaudeCLI.replyArguments(rules: briefing.rules(), policy: briefing.policy),
             timeout: ReplyTimeLimit.seconds(root: mailbox.root),
-            input: briefing.turnPrompt(notes: notes)
+            input: briefing.turnPrompt(notes: notes),
+            workingDirectory: briefing.policy.allowsAnyTool ? workspace : nil
         )
         guard let reply = ClaudeCLI.replyText(from: output) else {
             let reason = output.timedOut ? "The reply timed out." : "Claude Code did not return an answer. Check the Claude account in Accounts."

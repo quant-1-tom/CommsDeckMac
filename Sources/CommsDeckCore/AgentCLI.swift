@@ -60,6 +60,7 @@ public extension AgentCLI {
         timeout: TimeInterval = 30,
         environment extraEnvironment: [String: String] = [:],
         input: String? = nil,
+        workingDirectory: URL? = nil,
         onStdoutLines: (([String]) -> Void)? = nil
     ) -> CommandOutput {
         let temp = FileManager.default.temporaryDirectory
@@ -85,6 +86,12 @@ public extension AgentCLI {
         }
 
         let process = makeProcess(arguments: arguments, extraEnvironment: extraEnvironment)
+        if let workingDirectory {
+            try? FileManager.default.createDirectory(
+                at: workingDirectory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700]
+            )
+            process.currentDirectoryURL = workingDirectory
+        }
         if let input, let inputURL {
             guard FileManager.default.createFile(
                 atPath: inputURL.path, contents: Data(input.utf8), attributes: [.posixPermissions: 0o600]

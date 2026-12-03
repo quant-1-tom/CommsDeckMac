@@ -66,17 +66,18 @@ struct AccountsView: View {
                     seat: "claude",
                     accounts: claudeAccounts,
                     agent: claude,
-                    signInNote: "Claude Code answers Comms notes with text.",
-                    toolsFootnote: nil,
-                    showsToolSettings: false
+                    signInNote: "Notes you send to Claude in the Comms feed are answered here. Each answer is posted back as a note from Claude.",
+                    toolsFootnote: "A switch that is on is allowed on the next note, with no prompt, because a headless turn cannot ask. Claude Code is not in the app\u{2019}s file sandbox, so file and shell tools can reach more of this Mac than Grok or Codex. Sub-agents and other connected tools stay off.",
+                    detail: Self.claudeCapabilityDetail
                 )
 
                 GitHubAccountCard(
                     accounts: githubAccounts,
-                    allowAll: grok.grantsGitHub && codex.grantsGitHub,
+                    allowAll: grok.grantsGitHub && codex.grantsGitHub && claude.grantsGitHub,
                     setAllowAll: { isOn in
                         grok.set(.githubAccess, to: isOn)
                         codex.set(.githubAccess, to: isOn)
+                        claude.set(.githubAccess, to: isOn)
                     }
                 )
             }
@@ -87,6 +88,24 @@ struct AccountsView: View {
             codexAccounts.refresh()
             claudeAccounts.refresh()
             githubAccounts.refresh()
+        }
+    }
+
+    /// What each Claude switch actually does. Claude Code has no app sandbox.
+    private static func claudeCapabilityDetail(_ capability: AgentCapability) -> String {
+        switch capability {
+        case .readFiles:
+            return "Open files on this Mac. Claude Code is not in the app sandbox, so a path it can name is readable."
+        case .editFiles:
+            return "Create and change files. Claude is asked to stay in its workspace folder. Nothing forces that."
+        case .runCommands:
+            return "Run commands without asking. They can reach the internet and the rest of this Mac."
+        case .githubAccess:
+            return "Let it use git and gh as you, with your GitHub sign-in. It also turns on shell commands. Nothing asks first."
+        case .useWeb:
+            return "Look things up online. What it searches for leaves this Mac."
+        case .remember:
+            return "Claude is told it may keep notes between chats. Those notes live in Claude\u{2019}s own config folder."
         }
     }
 }
@@ -107,6 +126,8 @@ private struct AgentAccountCard: View {
     /// Extra text under the switches, when the agent needs one.
     let toolsFootnote: String?
     let showsToolSettings: Bool
+    /// Sentence under each switch. Defaults to the shared description.
+    let detail: (AgentCapability) -> String
 
     /// The folder the agent works in, when it has one to choose.
     var workingFolder: AgentFolder?
@@ -122,7 +143,8 @@ private struct AgentAccountCard: View {
         signInNote: String,
         toolsFootnote: String?,
         workingFolder: AgentFolder? = nil,
-        showsToolSettings: Bool = true
+        showsToolSettings: Bool = true,
+        detail: @escaping (AgentCapability) -> String = { $0.detail }
     ) {
         self.name = name
         self.seat = seat
@@ -131,6 +153,7 @@ private struct AgentAccountCard: View {
         self.signInNote = signInNote
         self.toolsFootnote = toolsFootnote
         self.showsToolSettings = showsToolSettings
+        self.detail = detail
         self.workingFolder = workingFolder
         _isExpanded = AppStorage(wrappedValue: true, "accountsCardExpanded.\(seat)")
     }
@@ -409,7 +432,7 @@ private struct AgentAccountCard: View {
                     }
                     .toggleStyle(.switch)
                     .disabled(includedByGitHub)
-                    Text(includedByGitHub ? "On because GitHub full access is on." : capability.detail)
+                    Text(includedByGitHub ? "On because GitHub full access is on." : detail(capability))
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .padding(.leading, 2)
