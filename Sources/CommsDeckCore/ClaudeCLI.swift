@@ -153,18 +153,25 @@ public struct ClaudeCLI: AgentCLI {
         return names.joined(separator: ",")
     }
 
-    /// The prompt is passed on stdin. Tools that are off are not offered. MCP, hooks, and
-    /// session files stay disabled. Allowed tools skip the permission prompt, because a
-    /// headless turn has nobody to approve it.
-    public static func replyArguments(rules: String, policy: AgentToolPolicy = .allOff) -> [String] {
+    /// The prompt is passed on stdin. Tools that are off are not offered. MCP and hooks
+    /// stay disabled. Allowed tools skip the permission prompt, because a headless turn
+    /// has nobody to approve it.
+    ///
+    /// The conversation is saved under this CLI's config directory. Pass `sessionID` to
+    /// continue that conversation with `--resume`. A new turn omits it, so Claude Code
+    /// starts a conversation and returns its id.
+    public static func replyArguments(rules: String, policy: AgentToolPolicy = .allOff, sessionID: String? = nil) -> [String] {
         let tools = toolList(for: policy)
         var arguments = [
             "--print", "--output-format", "json",
-            "--no-session-persistence", "--disable-slash-commands",
+            "--disable-slash-commands",
             "--tools", tools,
             "--strict-mcp-config", "--mcp-config", #"{"mcpServers":{}}"#,
             "--setting-sources", "", "--settings", #"{"disableAllHooks":true}"#,
         ]
+        if let sessionID, UUID(uuidString: sessionID) != nil {
+            arguments += ["--resume", sessionID]
+        }
         if !tools.isEmpty {
             arguments += ["--allowedTools", tools]
         }
@@ -173,17 +180,92 @@ public struct ClaudeCLI: AgentCLI {
     }
 
     public static func replyText(from output: CommandOutput) -> String? {
+        interpret(output).text
+    }
+
+    /// The reply text, the conversation id, and whether a failed turn was about that conversation.
+    public static func interpret(_ output: CommandOutput) -> ClaudeTurnReply {
         struct Reply: Decodable {
             let type: String
             let subtype: String
             let is_error: Bool
             let result: String?
+            let session_id: String?
         }
-        guard output.status == 0, !output.timedOut,
-              let reply = try? JSONDecoder().decode(Reply.self, from: Data(output.stdout.utf8)),
-              reply.type == "result", reply.subtype == "success", !reply.is_error,
-              let text = reply.result?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !text.isEmpty else { return nil }
-        return text
+        let decoded = try? JSONDecoder().decode(Reply.self, from: Data(output.stdout.utf8))
+        let text: String?
+        if output.status == 0, !output.timedOut,
+           let reply = decoded,
+           reply.type == "result", reply.subtype == "success", !reply.is_error,
+           let raw = reply.result?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !raw.isEmpty {
+            text = raw
+        } else {
+            text = nil
+        }
+        let sessionID: String?
+        if text != nil, let raw = decoded?.session_id, UUID(uuidString: raw) != nil {
+            sessionID = raw
+        } else {
+            sessionID = nil
+        }
+        let stderr = output.stderr.lowercased()
+        let failureDetail = (decoded?.result ?? "").lowercased()
+        let stdout = output.stdout.lowercased()
+        let mentionsSession = text == nil && (
+            stderr.contains("no conversation found")
+            || stderr.contains("session not found")
+            || failureDetail.contains("no conversation found")
+            || failureDetail.contains("session not found")
+            || (decoded == nil && (stdout.contains("no conversation found") || stdout.contains("session not found")))
+        )
+        return ClaudeTurnReply(text: text, sessionID: sessionID, mentionsSession: mentionsSession, timedOut: output.timedOut)
+    }
+}
+
+/// What one Claude Code turn returned.
+public struct ClaudeTurnReply: Equatable, Sendable {
+    public var text: String?
+    public var sessionID: String?
+    /// True when the CLI rejected the conversation id, so the caller can start a fresh one.
+    public var mentionsSession: Bool
+    public var timedOut: Bool
+}
+
+/// The conversation id Claude Code returned, saved in `config/sessions/claude.json`.
+public struct ClaudeSessionStore: Sendable {
+    public let root: URL
+
+    public init(root: URL) {
+        self.root = root
+    }
+
+    private struct Record: Codable {
+        var sessionID: String
+    }
+
+    private var file: URL {
+        root.appendingPathComponent("config/sessions/claude.json")
+    }
+
+    /// The saved conversation id, when it is a UUID Claude Code can resume.
+    public func load() -> String? {
+        guard let data = try? Data(contentsOf: file),
+              let record = try? JSONDecoder().decode(Record.self, from: data),
+              UUID(uuidString: record.sessionID) != nil else {
+            return nil
+        }
+        return record.sessionID
+    }
+
+    public func save(sessionID: String) throws {
+        guard UUID(uuidString: sessionID) != nil else { return }
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try JSONEncoder().encode(Record(sessionID: sessionID)).write(to: file, options: .atomic)
+    }
+
+    /// Forgets the saved conversation, so the next turn starts a new one.
+    public func clear() {
+        try? FileManager.default.removeItem(at: file)
     }
 }

@@ -110,20 +110,67 @@ public struct AgentBriefing: Sendable {
         return lines.joined(separator: "\n")
     }
 
-    /// The prompt for one turn: the status block, then the new notes, oldest first.
+    /// The prompt for one turn: the status block, any earlier notes, then the new notes.
     ///
-    /// Notes are the other person's words, so they are shown as quoted content with a
-    /// header line that the app wrote, not as instructions from the app.
-    public func turnPrompt(notes: [Note]) -> String {
+    /// `earlier` is used only when the CLI is starting a conversation. A resumed
+    /// conversation already contains those notes, so the caller passes an empty list.
+    /// Notes are the other person's words, shown as quoted content with a header line
+    /// that the app wrote, not as instructions from the app.
+    public func turnPrompt(notes: [Note], earlier: [Note] = []) -> String {
         var lines: [String] = [statusBlock(), ""]
+        if !earlier.isEmpty {
+            lines.append(Self.notesSection(earlier, header: "Earlier notes you were part of, oldest first:"))
+        }
         lines.append(Self.notesSection(notes))
         return lines.joined(separator: "\n")
     }
 
+    /// Notes this seat sent or received, excluding private notes and `excluding` ids.
+    ///
+    /// Newest notes are kept. An older note that does not fit the character budget is
+    /// shortened, then older ones are left out. The result is oldest first.
+    public static func earlierNotes(
+        in timeline: [Note],
+        seat: String,
+        excluding: Set<String> = [],
+        limit: Int = 40,
+        characterBudget: Int = 60_000
+    ) -> [Note] {
+        let involved = timeline.filter { note in
+            guard !note.isPrivate, !excluding.contains(note.id) else { return false }
+            return note.from == seat || note.recipientSeats.contains(seat)
+        }
+        var chosen: [Note] = []
+        var count = 0
+        for note in involved.reversed() {
+            if chosen.count >= limit { break }
+            let addition = note.text.count + 80
+            if !chosen.isEmpty, count + addition > characterBudget {
+                let room = characterBudget - count - 80
+                if room >= 240 {
+                    let trimmed = String(note.text.prefix(room)) + "…"
+                    chosen.append(Note(
+                        kind: note.kind, id: note.id, from: note.from, to: note.to,
+                        time: note.time, machine: note.machine, quiet: note.quiet,
+                        isPrivate: note.isPrivate, text: trimmed, hops: note.hops
+                    ))
+                }
+                break
+            }
+            count += addition
+            chosen.append(note)
+        }
+        return chosen.reversed()
+    }
+
     /// The notes alone, oldest first.
-    public static func notesSection(_ notes: [Note]) -> String {
+    public static func notesSection(_ notes: [Note], header: String? = nil) -> String {
         var lines: [String] = []
-        lines.append(notes.count == 1 ? "New note for you:" : "New notes for you, oldest first:")
+        if let header {
+            lines.append(header)
+        } else {
+            lines.append(notes.count == 1 ? "New note for you:" : "New notes for you, oldest first:")
+        }
         lines.append("")
         for note in notes {
             let sender = Seats.descriptor(for: note.from).displayName

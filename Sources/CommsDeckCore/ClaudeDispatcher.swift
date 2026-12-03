@@ -6,12 +6,14 @@ public final class ClaudeDispatcher: SeatTurnDispatcher, @unchecked Sendable {
     private let mailbox: Mailbox
     private let cli: ClaudeCLI
     private let tools: AgentToolStore
+    private let sessions: ClaudeSessionStore
     private let lock = NSLock()
 
     public init(mailbox: Mailbox, cli: ClaudeCLI) {
         self.mailbox = mailbox
         self.cli = cli
         self.tools = AgentToolStore(root: mailbox.root)
+        self.sessions = ClaudeSessionStore(root: mailbox.root)
     }
 
     /// Claude's own folder. File and shell tools start here. The config directory stays separate.
@@ -62,14 +64,30 @@ public final class ClaudeDispatcher: SeatTurnDispatcher, @unchecked Sendable {
         let senderName = Seats.descriptor(for: target).displayName
         _ = try? mailbox.updateSeatState(for: seatID, presence: .active, statusText: .some("Answering \(senderName)"))
         let briefing = makeBriefing()
-        let output = cli.run(
-            ClaudeCLI.replyArguments(rules: briefing.rules(), policy: briefing.policy),
-            timeout: ReplyTimeLimit.seconds(root: mailbox.root),
-            input: briefing.turnPrompt(notes: notes),
-            workingDirectory: briefing.policy.allowsAnyTool ? workspace : nil
+        let saved = sessions.load()
+        let earlier = AgentBriefing.earlierNotes(
+            in: mailbox.timeline(),
+            seat: seatID,
+            excluding: Set(notes.map(\.id))
         )
-        guard let reply = ClaudeCLI.replyText(from: output) else {
-            let reason = output.timedOut ? "The reply timed out." : "Claude Code did not return an answer. Check the Claude account in Accounts."
+        let timeout = ReplyTimeLimit.seconds(root: mailbox.root)
+        var outcome = runTurn(
+            prompt: briefing.turnPrompt(notes: notes, earlier: saved == nil ? earlier : []),
+            briefing: briefing,
+            sessionID: saved,
+            timeout: timeout
+        )
+        if outcome.text == nil, outcome.mentionsSession, saved != nil {
+            sessions.clear()
+            outcome = runTurn(
+                prompt: briefing.turnPrompt(notes: notes, earlier: earlier),
+                briefing: briefing,
+                sessionID: nil,
+                timeout: timeout
+            )
+        }
+        guard let reply = outcome.text else {
+            let reason = outcome.timedOut ? "The reply timed out." : "Claude Code did not return an answer. Check the Claude account in Accounts."
             _ = try? mailbox.send(
                 from: seatID, to: target, text: "[Comms Deck] Your note reached Claude. " + reason,
                 quiet: target != Seats.owner
@@ -78,6 +96,7 @@ public final class ClaudeDispatcher: SeatTurnDispatcher, @unchecked Sendable {
             return .failed(reason)
         }
 
+        if let sessionID = outcome.sessionID { try? sessions.save(sessionID: sessionID) }
         let extracted = VersionChange.extractTag(from: reply)
         if let suggested = extracted.change { try? VersionChangeStore(root: mailbox.root).save(suggested) }
         let plan = AgentNotes.plan(
@@ -94,5 +113,16 @@ public final class ClaudeDispatcher: SeatTurnDispatcher, @unchecked Sendable {
         }
         _ = try? mailbox.updateSeatState(for: seatID, presence: .idle, statusText: .some("Ready for notes"))
         return .replied(recipient: target)
+    }
+
+    /// One Claude Code turn. `sessionID` continues the saved conversation.
+    private func runTurn(prompt: String, briefing: AgentBriefing, sessionID: String?, timeout: TimeInterval) -> ClaudeTurnReply {
+        let output = cli.run(
+            ClaudeCLI.replyArguments(rules: briefing.rules(), policy: briefing.policy, sessionID: sessionID),
+            timeout: timeout,
+            input: prompt,
+            workingDirectory: briefing.policy.allowsAnyTool ? workspace : nil
+        )
+        return ClaudeCLI.interpret(output)
     }
 }
