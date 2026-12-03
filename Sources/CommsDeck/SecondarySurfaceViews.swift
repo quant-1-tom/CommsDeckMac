@@ -58,7 +58,7 @@ struct SecondarySurfaceCenterView: View {
                 VStack(alignment: .leading, spacing: 18) {
                     switch section {
                     case .warpCore:
-                        warpCoreOverview
+                        WarpCoreView(model: model)
                     case .tasks:
                         tasksOverview
                     case .flightLog:
@@ -95,103 +95,6 @@ struct SecondarySurfaceCenterView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(DeckTheme.canvasBackground)
-    }
-
-    // MARK: - Warp Core Crew Overview
-
-    private var warpCoreOverview: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            HStack {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("Warp Core")
-                        .font(.title2.bold())
-                    Text("Crew readiness and queue depth at a glance.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-                Spacer()
-                if model.hasConfiguredSeats {
-                    Text("ONLINE • \(model.onlineSeatCount)/\(model.seatSnapshots.count) SEATS")
-                        .font(.caption2.monospacedDigit().weight(.bold))
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 5)
-                        .background(Color.green.opacity(0.16))
-                        .foregroundStyle(.green)
-                        .clipShape(Capsule())
-                }
-            }
-
-            if !model.hasConfiguredSeats {
-                VStack(alignment: .leading, spacing: 10) {
-                    Text("No agents connected yet.")
-                        .font(.headline)
-                    Text("Agents appear here once they are set up. Connect Grok or Codex from Accounts, or let an agent check in over MCP.")
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                    Button("Open Accounts") {
-                        model.selectedSection = .accounts
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .tint(DeckTheme.brandPurple)
-                }
-                .padding(18)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .fill(DeckTheme.cardBackground)
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .stroke(DeckTheme.subtleBorder, lineWidth: 1)
-                )
-            }
-
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 190), spacing: 12)], spacing: 12) {
-                ForEach(model.seatSnapshots) { snapshot in
-                    let color = DeckTheme.color(for: snapshot.descriptor.accent)
-                    Button {
-                        model.toggleSidebarSeat(snapshot.id)
-                    } label: {
-                        VStack(alignment: .leading, spacing: 8) {
-                            HStack {
-                                Image(systemName: snapshot.descriptor.symbolName)
-                                    .foregroundStyle(color)
-                                Text(snapshot.descriptor.displayName)
-                                    .font(.headline)
-                                Spacer()
-                                Circle()
-                                    .fill(DeckTheme.presenceColor(snapshot.state.presence))
-                                    .frame(width: 8, height: 8)
-                            }
-                            Text(snapshot.state.statusText ?? snapshot.state.presence.label)
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-
-                            HStack {
-                                Text(snapshot.descriptor.deliveryMode.badgeLabel)
-                                    .font(.caption2)
-                                    .foregroundStyle(.secondary)
-                                Spacer()
-                                Text("\(snapshot.pendingCount) queued")
-                                    .font(.caption2.monospacedDigit().weight(.semibold))
-                                    .foregroundStyle(snapshot.pendingCount > 0 ? color : .secondary)
-                            }
-                        }
-                        .padding(14)
-                        .background(
-                            RoundedRectangle(cornerRadius: 11, style: .continuous)
-                                .fill(DeckTheme.cardBackground)
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 11, style: .continuous)
-                                .stroke(DeckTheme.subtleBorder, lineWidth: 1)
-                        )
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-        }
     }
 
     // MARK: - Tasks Surface

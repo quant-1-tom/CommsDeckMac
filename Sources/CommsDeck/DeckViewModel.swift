@@ -264,6 +264,15 @@ final class DeckViewModel: ObservableObject {
     /// Optional seat filter when the owner clicks an agent in the left sidebar (`nil` shows all seats).
     @Published var focusedSeatID: String? = nil
 
+    /// Planet under the pointer on the Warp Core, if any.
+    @Published var hoveredWarpSeatID: String?
+
+    /// Records the hovered planet. Unchanged values are ignored so the pointer does not republish.
+    func hoverWarpSeat(_ id: String?) {
+        guard id != hoveredWarpSeatID else { return }
+        hoveredWarpSeatID = id
+    }
+
     // MARK: - Comms Feed & Inspector State
 
     /// Active filter pill in the Comms header.
