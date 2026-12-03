@@ -202,9 +202,44 @@ final class DeckViewModel: ObservableObject {
         newTaskDetail = ""
     }
 
-    /// Gives a task to one seat. The previous holder is replaced.
+    /// Gives a task to one seat. The previous holder is replaced. A new agent holder gets a
+    /// note with the task, which wakes it; the task also stays in its status block.
     func assignTask(_ id: String, to holder: String) {
-        _ = storeTasks(CommsTaskBoard.assigning(holder, to: id, in: tasks, updated: Mailbox.timestamp(for: Date())))
+        let previous = tasks.first { $0.id == id }?.holder
+        let updated = CommsTaskBoard.assigning(holder, to: id, in: tasks, updated: Mailbox.timestamp(for: Date()))
+        guard storeTasks(updated), let task = updated.first(where: { $0.id == id }),
+              CommsTaskBoard.shouldNotify(task, previousHolder: previous, assignedBy: Seats.owner) else { return }
+        do {
+            _ = try mailbox.send(from: Seats.owner, to: task.holder, text: CommsTaskBoard.assignmentNote(for: task))
+            refresh()
+        } catch {
+            taskError = "Assigned, but the note to \(Seats.descriptor(for: task.holder).displayName) could not be sent: \(error.localizedDescription)"
+        }
+    }
+
+    /// Reads the board again, for example after fixing a damaged file.
+    func reloadTasks() {
+        do {
+            tasks = try taskStore.read()
+            taskBoardLocked = false
+            taskError = nil
+        } catch {
+            tasks = []
+            taskBoardLocked = true
+            taskError = error.localizedDescription
+        }
+    }
+
+    /// Moves a damaged board file aside (it is kept, not deleted) and starts an empty board.
+    func startNewTaskBoard() {
+        do {
+            try taskStore.setAside()
+            tasks = []
+            taskBoardLocked = false
+            taskError = nil
+        } catch {
+            taskError = "Could not move the damaged task board aside: \(error.localizedDescription)"
+        }
     }
 
     /// Moves a task between To do, Doing, and Done.
@@ -212,15 +247,20 @@ final class DeckViewModel: ObservableObject {
         _ = storeTasks(CommsTaskBoard.setting(status, of: id, in: tasks, updated: Mailbox.timestamp(for: Date())))
     }
 
+    /// Saves the board. Refused while the file on disk could not be read, so it is never overwritten.
     @discardableResult
     private func storeTasks(_ updated: [CommsTask]) -> Bool {
+        guard !taskBoardLocked else {
+            taskError = taskError ?? "The task board file could not be read, so nothing was saved."
+            return false
+        }
         do {
             try taskStore.save(updated)
             tasks = updated
+            taskError = nil
             return true
         } catch {
-            statusBanner = "Could not save tasks."
-            statusIsError = true
+            taskError = "Could not save tasks: \(error.localizedDescription)"
             return false
         }
     }
@@ -397,6 +437,12 @@ final class DeckViewModel: ObservableObject {
     /// Staged changes and to-dos. Each one has a single holder.
     @Published private(set) var tasks: [CommsTask] = []
 
+    /// Shown on the Tasks screen when the board could not be read or saved.
+    @Published private(set) var taskError: String?
+
+    /// True while the board file could not be read. Saving is refused until it is reloaded or replaced.
+    @Published private(set) var taskBoardLocked = false
+
     /// The title and notes for a task the owner is adding.
     @Published var newTaskTitle = ""
     @Published var newTaskDetail = ""
@@ -460,7 +506,12 @@ final class DeckViewModel: ObservableObject {
         self.claude = AgentTurnModel(mailbox: mailbox, dispatcher: ClaudeDispatcher(mailbox: mailbox, cli: claudeCLI))
         let taskStore = CommsTaskStore(root: mailbox.root)
         self.taskStore = taskStore
-        self.tasks = taskStore.load()
+        do {
+            self.tasks = try taskStore.read()
+        } catch {
+            self.taskBoardLocked = true
+            self.taskError = error.localizedDescription
+        }
         self.replyTimeLimit = ReplyTimeLimit.minutes(root: mailbox.root)
         refresh()
         grok.start()

@@ -37,7 +37,8 @@ public final class ClaudeDispatcher: SeatTurnDispatcher, @unchecked Sendable {
             policy: tools.load(seat: seatID),
             workspacePath: workspace.path,
             repositories: RepositoryContext.load(root: mailbox.root),
-            nextVersionChange: VersionChangeStore(root: mailbox.root).load()
+            nextVersionChange: VersionChangeStore(root: mailbox.root).load(),
+            tasks: CommsTaskBoard.openTasks(for: seatID, in: CommsTaskStore(root: mailbox.root).load())
         )
     }
 

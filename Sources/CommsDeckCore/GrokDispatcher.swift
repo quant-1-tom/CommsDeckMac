@@ -108,7 +108,8 @@ public final class GrokDispatcher: @unchecked Sendable {
             policy: tools.load(seat: Self.seat),
             workspacePath: workspace.path,
             repositories: RepositoryContext.load(root: mailbox.root),
-            nextVersionChange: VersionChangeStore(root: mailbox.root).load()
+            nextVersionChange: VersionChangeStore(root: mailbox.root).load(),
+            tasks: CommsTaskBoard.openTasks(for: Self.seat, in: CommsTaskStore(root: mailbox.root).load())
         )
     }
 

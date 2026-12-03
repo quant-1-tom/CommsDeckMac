@@ -105,9 +105,31 @@ struct SecondarySurfaceCenterView: View {
         VStack(alignment: .leading, spacing: 16) {
             Text("Tasks")
                 .font(.title2.bold())
-            Text("One staged change or to-do, held by one seat.")
+            Text("One staged change or to-do, held by one seat. Giving a task to an agent sends it a note, and the agent sees its open tasks with every message.")
                 .font(.callout)
                 .foregroundStyle(.secondary)
+
+            if let error = model.taskError {
+                VStack(alignment: .leading, spacing: 8) {
+                    Label(error, systemImage: "exclamationmark.triangle.fill")
+                        .font(.callout)
+                        .foregroundStyle(.red)
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if model.taskBoardLocked {
+                        HStack(spacing: 10) {
+                            Button("Try again") { model.reloadTasks() }
+                            Button("Start a new board") { model.startNewTaskBoard() }
+                        }
+                    }
+                }
+                .padding(10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(Color.red.opacity(0.08))
+                )
+            }
 
             VStack(alignment: .leading, spacing: 8) {
                 TextField("Task", text: $model.newTaskTitle)

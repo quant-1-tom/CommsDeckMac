@@ -36,6 +36,9 @@ public struct AgentBriefing: Sendable {
     /// What the next push will do to the version, as the owner set it.
     public var nextVersionChange: VersionChange
 
+    /// Open tasks this seat holds on the Tasks board.
+    public var tasks: [CommsTask]
+
     public init(
         seat: String,
         otherAgents: [String],
@@ -44,8 +47,10 @@ public struct AgentBriefing: Sendable {
         homePath: String = NSHomeDirectory(),
         repositories: [RepositoryContext] = [],
         nextVersionChange: VersionChange = .fix,
-        toolsConfigurable: Bool = true
+        toolsConfigurable: Bool = true,
+        tasks: [CommsTask] = []
     ) {
+        self.tasks = tasks
         self.seat = seat
         self.otherAgents = otherAgents
         self.policy = policy
@@ -107,6 +112,7 @@ public struct AgentBriefing: Sendable {
             lines.append("You can only reply with text. You cannot read files, run commands, or browse.")
         }
         lines += RepositoryContext.statusLines(repositories, showFolders: policy.allowsAnyTool, nextChange: nextVersionChange)
+        lines += CommsTaskBoard.statusLines(tasks)
         return lines.joined(separator: "\n")
     }
 
