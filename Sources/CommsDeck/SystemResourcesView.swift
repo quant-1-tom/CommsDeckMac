@@ -13,22 +13,41 @@ struct SystemResourcesView: View {
 
     @ObservedObject var monitor: SystemMonitorModel
 
+    /// The Warp Core inspector is a narrow column. The System screen keeps the wide cards.
+    var fitsNarrowColumn = false
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text("System")
-                    .font(.title2.bold())
-                Text("Live resources on this Mac, refreshed every second.")
-                    .font(.caption)
+        VStack(alignment: .leading, spacing: fitsNarrowColumn ? 10 : 16) {
+            if fitsNarrowColumn {
+                Text("THIS MAC")
+                    .font(.caption2.weight(.semibold))
                     .foregroundStyle(.secondary)
+            } else {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("System")
+                        .font(.title2.bold())
+                    Text("Live resources on this Mac, refreshed every second.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
             }
 
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 250), spacing: 12)], spacing: 12) {
-                cpuCard
-                memoryCard
-                diskCard
-                networkCard
-                pingCard
+            if fitsNarrowColumn {
+                VStack(spacing: 8) {
+                    cpuCard
+                    memoryCard
+                    diskCard
+                    networkCard
+                    pingCard
+                }
+            } else {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 250), spacing: 12)], spacing: 12) {
+                    cpuCard
+                    memoryCard
+                    diskCard
+                    networkCard
+                    pingCard
+                }
             }
         }
         // Sample only while this screen is on screen.
@@ -45,9 +64,10 @@ struct SystemResourcesView: View {
             symbol: "cpu",
             value: monitor.snapshot == nil ? "–" : SystemFormat.percent(value),
             detail: "\(ProcessInfo.processInfo.activeProcessorCount) cores",
-            tint: Self.loadColor(value)
+            tint: Self.loadColor(value),
+            compact: fitsNarrowColumn
         ) {
-            Sparkline(values: monitor.cpuHistory, ceiling: 100, color: Self.loadColor(value))
+            Sparkline(values: monitor.cpuHistory, ceiling: 100, color: Self.loadColor(value), height: chartHeight)
         }
     }
 
@@ -59,9 +79,10 @@ struct SystemResourcesView: View {
             symbol: "memorychip",
             value: snapshot == nil ? "–" : SystemFormat.percent(percent),
             detail: snapshot.map { "\(SystemFormat.bytes($0.memoryUsedBytes)) of \(SystemFormat.bytes($0.memoryTotalBytes))" } ?? "",
-            tint: Self.loadColor(percent)
+            tint: Self.loadColor(percent),
+            compact: fitsNarrowColumn
         ) {
-            Sparkline(values: monitor.memoryHistory, ceiling: 100, color: Self.loadColor(percent))
+            Sparkline(values: monitor.memoryHistory, ceiling: 100, color: Self.loadColor(percent), height: chartHeight)
         }
     }
 
@@ -73,10 +94,11 @@ struct SystemResourcesView: View {
             symbol: "internaldrive",
             value: snapshot.map { SystemFormat.bytes($0.diskFreeBytes) } ?? "–",
             detail: snapshot.map { "of \(SystemFormat.bytes($0.diskTotalBytes)) • \(SystemFormat.percent(usedPercent)) used" } ?? "",
-            tint: Self.loadColor(usedPercent)
+            tint: Self.loadColor(usedPercent),
+            compact: fitsNarrowColumn
         ) {
             // Disk space barely moves, so a fill bar reads better than a history line.
-            UsageBar(fraction: usedPercent / 100, color: Self.loadColor(usedPercent))
+            UsageBar(fraction: usedPercent / 100, color: Self.loadColor(usedPercent), compact: fitsNarrowColumn)
         }
     }
 
@@ -90,11 +112,12 @@ struct SystemResourcesView: View {
             symbol: "arrow.up.arrow.down",
             value: snapshot.map { "↓ " + SystemFormat.bitrate(bytesPerSecond: $0.downBytesPerSecond) } ?? "–",
             detail: snapshot.map { "↑ " + SystemFormat.bitrate(bytesPerSecond: $0.upBytesPerSecond) } ?? "",
-            tint: DeckTheme.brandPurple
+            tint: DeckTheme.brandPurple,
+            compact: fitsNarrowColumn
         ) {
             ZStack {
-                Sparkline(values: monitor.downHistory, ceiling: ceiling, color: DeckTheme.brandPurple)
-                Sparkline(values: monitor.upHistory, ceiling: ceiling, color: Color.orange, fill: false)
+                Sparkline(values: monitor.downHistory, ceiling: ceiling, color: DeckTheme.brandPurple, height: chartHeight)
+                Sparkline(values: monitor.upHistory, ceiling: ceiling, color: Color.orange, fill: false, height: chartHeight)
             }
         }
     }
@@ -106,13 +129,15 @@ struct SystemResourcesView: View {
             symbol: "dot.radiowaves.left.and.right",
             value: value,
             detail: detail,
-            tint: tint
+            tint: tint,
+            compact: fitsNarrowColumn
         ) {
-            VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: fitsNarrowColumn ? 6 : 8) {
                 Sparkline(
                     values: monitor.pingHistory,
                     ceiling: max(monitor.pingHistory.max() ?? 0, 50),
-                    color: tint
+                    color: tint,
+                    height: chartHeight
                 )
                 HStack(spacing: 6) {
                     Text("Target")
@@ -123,12 +148,17 @@ struct SystemResourcesView: View {
                         .font(.caption.monospaced())
                         .autocorrectionDisabled()
                 }
-                Text("Sends one small packet to this host every 3 seconds while this screen is open.")
+                Text(fitsNarrowColumn
+                     ? "One packet every 3 seconds."
+                     : "Sends one small packet to this host every 3 seconds while this screen is open.")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
     }
+
+    private var chartHeight: CGFloat { fitsNarrowColumn ? 28 : 46 }
 
     /// Headline, subtitle, and colour for the ping card.
     private var pingSummary: (String, String, Color) {
@@ -160,29 +190,52 @@ private struct MetricCard<Chart: View>: View {
     let value: String
     let detail: String
     let tint: Color
+    var compact = false
     @ViewBuilder let chart: () -> Chart
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 6) {
-                Image(systemName: symbol)
-                    .foregroundStyle(tint)
-                Text(title.uppercased())
-                    .font(.caption2.weight(.semibold))
+        VStack(alignment: .leading, spacing: compact ? 6 : 10) {
+            if compact {
+                HStack(spacing: 6) {
+                    Image(systemName: symbol)
+                        .foregroundStyle(tint)
+                    Text(title.uppercased())
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                    Spacer(minLength: 8)
+                    Text(value)
+                        .font(.callout.weight(.semibold).monospacedDigit())
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.7)
+                }
+                if !detail.isEmpty {
+                    Text(detail)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            } else {
+                HStack(spacing: 6) {
+                    Image(systemName: symbol)
+                        .foregroundStyle(tint)
+                    Text(title.uppercased())
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                }
+                Text(value)
+                    .font(.system(size: 26, weight: .semibold, design: .rounded).monospacedDigit())
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.6)
+                Text(detail)
+                    .font(.caption)
                     .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .frame(minHeight: 14, alignment: .leading)
             }
-            Text(value)
-                .font(.system(size: 26, weight: .semibold, design: .rounded).monospacedDigit())
-                .lineLimit(1)
-                .minimumScaleFactor(0.6)
-            Text(detail)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-                .frame(minHeight: 14, alignment: .leading)
             chart()
         }
-        .padding(14)
+        .padding(compact ? 10 : 14)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(
             RoundedRectangle(cornerRadius: 11, style: .continuous)
@@ -202,6 +255,7 @@ private struct Sparkline: View {
     let ceiling: Double
     let color: Color
     var fill: Bool = true
+    var height: CGFloat = 46
 
     var body: some View {
         GeometryReader { proxy in
@@ -225,7 +279,7 @@ private struct Sparkline: View {
                 }
             }
         }
-        .frame(height: 46)
+        .frame(height: height)
     }
 
     private static func points(values: [Double], ceiling: Double, size: CGSize) -> [CGPoint] {
@@ -246,6 +300,7 @@ private struct Sparkline: View {
 private struct UsageBar: View {
     let fraction: Double
     let color: Color
+    var compact = false
 
     var body: some View {
         GeometryReader { proxy in
@@ -256,7 +311,7 @@ private struct UsageBar: View {
                     .frame(width: proxy.size.width * CGFloat(min(max(fraction, 0), 1)))
             }
         }
-        .frame(height: 8)
-        .padding(.vertical, 19)
+        .frame(height: compact ? 6 : 8)
+        .padding(.vertical, compact ? 4 : 19)
     }
 }

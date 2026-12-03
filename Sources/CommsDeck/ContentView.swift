@@ -72,8 +72,8 @@ struct ContentView: View {
                     Group {
                         if model.selectedSection == .warpCore {
                             ScrollView {
-                                SystemResourcesView(monitor: model.system)
-                                    .padding(16)
+                                SystemResourcesView(monitor: model.system, fitsNarrowColumn: true)
+                                    .padding(12)
                             }
                             .background(DeckTheme.canvasBackground)
                         } else {
