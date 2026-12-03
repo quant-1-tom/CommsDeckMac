@@ -178,6 +178,53 @@ final class DeckViewModel: ObservableObject {
         }
     }
 
+    /// Seats that can hold a task: the owner, connected agents, and anyone already holding one.
+    var taskHolders: [String] {
+        var ids = [Seats.owner] + mailbox.configuredSeatIDs()
+        for task in tasks where !ids.contains(task.holder) {
+            ids.append(task.holder)
+        }
+        return ids
+    }
+
+    /// Adds the draft as a to-do held by the owner.
+    func addTask() {
+        guard let updated = CommsTaskBoard.adding(
+            title: newTaskTitle,
+            detail: newTaskDetail,
+            holder: Seats.owner,
+            id: UUID().uuidString.lowercased(),
+            updated: Mailbox.timestamp(for: Date()),
+            to: tasks
+        ) else { return }
+        guard storeTasks(updated) else { return }
+        newTaskTitle = ""
+        newTaskDetail = ""
+    }
+
+    /// Gives a task to one seat. The previous holder is replaced.
+    func assignTask(_ id: String, to holder: String) {
+        _ = storeTasks(CommsTaskBoard.assigning(holder, to: id, in: tasks, updated: Mailbox.timestamp(for: Date())))
+    }
+
+    /// Moves a task between To do, Doing, and Done.
+    func setTaskStatus(_ id: String, _ status: TaskStage) {
+        _ = storeTasks(CommsTaskBoard.setting(status, of: id, in: tasks, updated: Mailbox.timestamp(for: Date())))
+    }
+
+    @discardableResult
+    private func storeTasks(_ updated: [CommsTask]) -> Bool {
+        do {
+            try taskStore.save(updated)
+            tasks = updated
+            return true
+        } catch {
+            statusBanner = "Could not save tasks."
+            statusIsError = true
+            return false
+        }
+    }
+
     /// Saves the longest a reply may take. Applies from the next reply.
     func setReplyTimeLimit(_ minutes: Int?) {
         do {
@@ -347,6 +394,15 @@ final class DeckViewModel: ObservableObject {
     /// The longest one reply may take, in minutes, or `nil` for no limit.
     @Published private(set) var replyTimeLimit: Int?
 
+    /// Staged changes and to-dos. Each one has a single holder.
+    @Published private(set) var tasks: [CommsTask] = []
+
+    /// The title and notes for a task the owner is adding.
+    @Published var newTaskTitle = ""
+    @Published var newTaskDetail = ""
+
+    private let taskStore: CommsTaskStore
+
     /// GitHub sign-in. Not an agent: it has no seat, only an account.
     let githubAccounts: AccountsModel
 
@@ -402,6 +458,9 @@ final class DeckViewModel: ObservableObject {
         self.grok = AgentTurnModel(mailbox: mailbox, dispatcher: GrokDispatcher(mailbox: mailbox, cli: grokCLI))
         self.codex = AgentTurnModel(mailbox: mailbox, dispatcher: CodexDispatcher(mailbox: mailbox, cli: codexCLI))
         self.claude = AgentTurnModel(mailbox: mailbox, dispatcher: ClaudeDispatcher(mailbox: mailbox, cli: claudeCLI))
+        let taskStore = CommsTaskStore(root: mailbox.root)
+        self.taskStore = taskStore
+        self.tasks = taskStore.load()
         self.replyTimeLimit = ReplyTimeLimit.minutes(root: mailbox.root)
         refresh()
         grok.start()

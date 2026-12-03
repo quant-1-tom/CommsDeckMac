@@ -102,26 +102,82 @@ struct SecondarySurfaceCenterView: View {
     // MARK: - Tasks Surface
 
     private var tasksOverview: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("Tasks — One Task, One Holder")
+        VStack(alignment: .leading, spacing: 16) {
+            Text("Tasks")
                 .font(.title2.bold())
-            Text("Next milestone: multi-agent owner requests automatically assign one accountable seat and log explicit handoff reasons when a seat reaches its usage limit or goes offline.")
+            Text("One staged change or to-do, held by one seat.")
                 .font(.callout)
                 .foregroundStyle(.secondary)
 
-            Button("Open Comms Timeline") {
-                model.selectedSection = .comms
+            VStack(alignment: .leading, spacing: 8) {
+                TextField("Task", text: $model.newTaskTitle)
+                    .textFieldStyle(.roundedBorder)
+                TextField("Notes", text: $model.newTaskDetail)
+                    .textFieldStyle(.roundedBorder)
+                Button("Add task") { model.addTask() }
+                    .buttonStyle(.borderedProminent)
+                    .tint(DeckTheme.brandPurple)
+                    .disabled(model.newTaskTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
-            .buttonStyle(.borderedProminent)
-            .tint(DeckTheme.brandPurple)
+
+            if model.tasks.isEmpty {
+                Text("No tasks yet.")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+            } else {
+                ForEach(TaskStage.allCases) { stage in
+                    let items = model.tasks.filter { $0.status == stage }
+                    if !items.isEmpty {
+                        Text(stage.title)
+                            .font(.headline)
+                        ForEach(items) { task in
+                            taskRow(task)
+                        }
+                    }
+                }
+            }
         }
-        .padding(18)
+    }
+
+    private func taskRow(_ task: CommsTask) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(task.title)
+                .font(.subheadline.weight(.semibold))
+            if !task.detail.isEmpty {
+                Text(task.detail)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            HStack(spacing: 12) {
+                Picker("Holder", selection: Binding(
+                    get: { task.holder },
+                    set: { model.assignTask(task.id, to: $0) }
+                )) {
+                    ForEach(model.taskHolders, id: \.self) { seat in
+                        Text(Seats.descriptor(for: seat).displayName).tag(seat)
+                    }
+                }
+                .pickerStyle(.menu)
+                Picker("Status", selection: Binding(
+                    get: { task.status },
+                    set: { model.setTaskStatus(task.id, $0) }
+                )) {
+                    ForEach(TaskStage.allCases) { stage in
+                        Text(stage.title).tag(stage)
+                    }
+                }
+                .pickerStyle(.menu)
+            }
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .background(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
                 .fill(DeckTheme.cardBackground)
         )
         .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
                 .stroke(DeckTheme.subtleBorder, lineWidth: 1)
         )
     }
