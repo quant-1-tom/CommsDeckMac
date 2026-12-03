@@ -334,6 +334,10 @@ final class DeckViewModel: ObservableObject {
 
     /// Sign-in state for Codex.
     let codexAccounts: AccountsModel
+
+    /// Sign-in state for Claude Code.
+    let claudeAccounts: AccountsModel
+
     /// Checks GitHub for a newer Comms Deck and installs it.
     let updates = AppUpdateModel()
 
@@ -354,6 +358,9 @@ final class DeckViewModel: ObservableObject {
 
     /// Answers notes sent to Codex, and holds its tool switches.
     let codex: AgentTurnModel
+
+    /// Answers notes addressed to Claude.
+    let claude: AgentTurnModel
 
     private let mailbox: Mailbox
     private let traces: TurnTraceStore
@@ -385,28 +392,36 @@ final class DeckViewModel: ObservableObject {
         self.agentOrder = orderStore.load()
         let grokCLI = GrokCLI.appOwned()
         let codexCLI = CodexCLI.appOwned()
+        let claudeCLI = ClaudeCLI.appOwned(root: mailbox.root)
         self.accounts = AccountsModel(cli: grokCLI)
         self.codexAccounts = AccountsModel(cli: codexCLI)
+        self.claudeAccounts = AccountsModel(cli: claudeCLI)
         self.githubAccounts = AccountsModel(cli: GitHubCLI.appOwned())
         self.github = GitHubModel(root: mailbox.root)
         self.github.start()
         self.grok = AgentTurnModel(mailbox: mailbox, dispatcher: GrokDispatcher(mailbox: mailbox, cli: grokCLI))
         self.codex = AgentTurnModel(mailbox: mailbox, dispatcher: CodexDispatcher(mailbox: mailbox, cli: codexCLI))
+        self.claude = AgentTurnModel(mailbox: mailbox, dispatcher: ClaudeDispatcher(mailbox: mailbox, cli: claudeCLI))
         self.replyTimeLimit = ReplyTimeLimit.minutes(root: mailbox.root)
         refresh()
         grok.start()
         codex.start()
+        claude.start()
         grok.onTurnFinished = { [weak self] in self?.refresh() }
         codex.onTurnFinished = { [weak self] in self?.refresh() }
+        claude.onTurnFinished = { [weak self] in self?.refresh() }
 
         // Signing in to an agent sets up its seat; signing out removes it.
         accounts.onSignedIn = { [weak self] in self?.connectSeat("grok", displayName: "Grok") }
         accounts.onSignedOut = { [weak self] in self?.disconnectSeat("grok", displayName: "Grok") }
         codexAccounts.onSignedIn = { [weak self] in self?.connectSeat("codex", displayName: "Codex") }
         codexAccounts.onSignedOut = { [weak self] in self?.disconnectSeat("codex", displayName: "Codex") }
+        claudeAccounts.onSignedIn = { [weak self] in self?.connectSeat("claude", displayName: "Claude") }
+        claudeAccounts.onSignedOut = { [weak self] in self?.disconnectSeat("claude", displayName: "Claude") }
         // Catch accounts that were already signed in before this launch.
         accounts.refresh()
         codexAccounts.refresh()
+        claudeAccounts.refresh()
         githubAccounts.refresh()
 
         timer = Timer.scheduledTimer(withTimeInterval: DeckViewModel.refreshInterval, repeats: true) { [weak self] _ in
@@ -528,6 +543,10 @@ final class DeckViewModel: ObservableObject {
         var codexSignedIn = false
         if case .signedIn = codexAccounts.status { codexSignedIn = true }
         codex.tick(isSignedIn: codexSignedIn)
+
+        var claudeSignedIn = false
+        if case .signedIn = claudeAccounts.status { claudeSignedIn = true }
+        claude.tick(isSignedIn: claudeSignedIn)
 
         let notes = mailbox.timeline()
         let reports = mailbox.deliveryReports(for: notes)
@@ -926,6 +945,7 @@ final class DeckViewModel: ObservableObject {
         switch seat {
         case "grok": return grok
         case "codex": return codex
+        case "claude": return claude
         default: return nil
         }
     }

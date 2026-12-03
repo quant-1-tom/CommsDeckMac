@@ -25,6 +25,8 @@ struct AccountsView: View {
     @ObservedObject var grok: AgentTurnModel
     @ObservedObject var codexAccounts: AccountsModel
     @ObservedObject var codex: AgentTurnModel
+    @ObservedObject var claudeAccounts: AccountsModel
+    @ObservedObject var claude: AgentTurnModel
     @ObservedObject var githubAccounts: AccountsModel
     /// Where Grok works. Shown on its card.
     let grokFolder: AgentFolder
@@ -59,6 +61,16 @@ struct AccountsView: View {
                     toolsFootnote: "Codex reads and edits through its shell, so \u{201C}Read files\u{201D} and \u{201C}Create and edit files\u{201D} let it run commands inside its sandbox. \u{201C}Run shell commands\u{201D} also allows network access."
                 )
 
+                AgentAccountCard(
+                    name: "Claude",
+                    seat: "claude",
+                    accounts: claudeAccounts,
+                    agent: claude,
+                    signInNote: "Claude Code answers Comms notes with text.",
+                    toolsFootnote: nil,
+                    showsToolSettings: false
+                )
+
                 GitHubAccountCard(
                     accounts: githubAccounts,
                     allowAll: grok.grantsGitHub && codex.grantsGitHub,
@@ -73,6 +85,7 @@ struct AccountsView: View {
         .onAppear {
             accounts.refresh()
             codexAccounts.refresh()
+            claudeAccounts.refresh()
             githubAccounts.refresh()
         }
     }
@@ -93,6 +106,7 @@ private struct AgentAccountCard: View {
 
     /// Extra text under the switches, when the agent needs one.
     let toolsFootnote: String?
+    let showsToolSettings: Bool
 
     /// The folder the agent works in, when it has one to choose.
     var workingFolder: AgentFolder?
@@ -107,7 +121,8 @@ private struct AgentAccountCard: View {
         agent: AgentTurnModel,
         signInNote: String,
         toolsFootnote: String?,
-        workingFolder: AgentFolder? = nil
+        workingFolder: AgentFolder? = nil,
+        showsToolSettings: Bool = true
     ) {
         self.name = name
         self.seat = seat
@@ -115,6 +130,7 @@ private struct AgentAccountCard: View {
         self.agent = agent
         self.signInNote = signInNote
         self.toolsFootnote = toolsFootnote
+        self.showsToolSettings = showsToolSettings
         self.workingFolder = workingFolder
         _isExpanded = AppStorage(wrappedValue: true, "accountsCardExpanded.\(seat)")
     }
@@ -180,7 +196,12 @@ private struct AgentAccountCard: View {
     private var content: some View {
         switch accounts.login {
         case .starting:
-            progressRow("Asking \(name) for a sign-in link…")
+            progressRow("Starting \(name) sign-in…")
+            if seat == "claude" {
+                Text("If Claude Code opened your browser, finish signing in there.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
             cancelButton
 
         case .awaitingBrowser(let url, let code):
@@ -270,8 +291,10 @@ private struct AgentAccountCard: View {
                     folderSection(folder)
                     Divider()
                 }
-                toolsSection
-                reasoningSection
+                if showsToolSettings {
+                    toolsSection
+                    reasoningSection
+                }
                 briefingSection
                 Divider()
                 if accounts.isSigningOut {

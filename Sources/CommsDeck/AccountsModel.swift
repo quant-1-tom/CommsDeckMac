@@ -133,7 +133,7 @@ final class AccountsModel: ObservableObject {
             login = .idle
             onSignedOut?()
         case .signedIn:
-            signOutError = "The Grok CLI is still signed in. Try again."
+            signOutError = "The CLI is still signed in. Try again."
         case .unknown(let reason):
             signOutError = reason
         }

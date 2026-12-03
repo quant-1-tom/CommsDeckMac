@@ -22,6 +22,7 @@ public struct AgentBriefing: Sendable {
 
     /// The agent's switches.
     public var policy: AgentToolPolicy
+    public var toolsConfigurable: Bool
 
     /// The folder the agent works in.
     public var workspacePath: String
@@ -42,11 +43,13 @@ public struct AgentBriefing: Sendable {
         workspacePath: String,
         homePath: String = NSHomeDirectory(),
         repositories: [RepositoryContext] = [],
-        nextVersionChange: VersionChange = .fix
+        nextVersionChange: VersionChange = .fix,
+        toolsConfigurable: Bool = true
     ) {
         self.seat = seat
         self.otherAgents = otherAgents
         self.policy = policy
+        self.toolsConfigurable = toolsConfigurable
         self.workspacePath = workspacePath
         self.homePath = homePath
         self.repositories = repositories
@@ -70,7 +73,11 @@ public struct AgentBriefing: Sendable {
         lines.append("- Keep replies short and conversational unless asked for detail. Plain text with light Markdown is fine.")
         lines.append("- You can write to another agent. End your reply with [[to: codex]] on its own line and the note under it. The block is removed before your reply is posted. Use a seat id such as codex or grok. That note wakes them, and they can answer you once. A further note between agents waits quietly, so two agents do not keep waking each other.")
         lines.append("- Notes the owner marks private are never sent to you.")
-        lines.append("- Do not try a tool the status block lists as OFF. Say plainly that it is off, and that the owner can switch it on in the app's Accounts screen.")
+        if toolsConfigurable {
+            lines.append("- Do not try a tool the status block lists as OFF. Say plainly that it is off, and that the owner can switch it on in the app's Accounts screen.")
+        } else {
+            lines.append("- You can only reply with text. If asked to use a tool, say it is unavailable for this seat.")
+        }
         lines.append("- Do not use a tool to ask the owner a question. Nobody can answer it during your turn. Put any question in your reply instead.")
         lines.append("- Never ask for or repeat passwords, tokens, or sign-in links.")
         return lines.joined(separator: "\n")

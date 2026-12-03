@@ -59,17 +59,20 @@ public extension AgentCLI {
         _ arguments: [String],
         timeout: TimeInterval = 30,
         environment extraEnvironment: [String: String] = [:],
+        input: String? = nil,
         onStdoutLines: (([String]) -> Void)? = nil
     ) -> CommandOutput {
         let temp = FileManager.default.temporaryDirectory
         let stamp = UUID().uuidString
         let outURL = temp.appendingPathComponent("commsdeck-cli-\(stamp).out")
         let errURL = temp.appendingPathComponent("commsdeck-cli-\(stamp).err")
+        let inputURL = input.map { _ in temp.appendingPathComponent("commsdeck-cli-\(stamp).in") }
         FileManager.default.createFile(atPath: outURL.path, contents: nil)
         FileManager.default.createFile(atPath: errURL.path, contents: nil)
         defer {
             try? FileManager.default.removeItem(at: outURL)
             try? FileManager.default.removeItem(at: errURL)
+            if let inputURL { try? FileManager.default.removeItem(at: inputURL) }
         }
 
         guard let outHandle = try? FileHandle(forWritingTo: outURL),
@@ -82,6 +85,18 @@ public extension AgentCLI {
         }
 
         let process = makeProcess(arguments: arguments, extraEnvironment: extraEnvironment)
+        if let input, let inputURL {
+            guard FileManager.default.createFile(
+                atPath: inputURL.path, contents: Data(input.utf8), attributes: [.posixPermissions: 0o600]
+            ) else {
+                return CommandOutput(status: -1, stdout: "", stderr: "Could not create the command input.")
+            }
+            do {
+                process.standardInput = try FileHandle(forReadingFrom: inputURL)
+            } catch {
+                return CommandOutput(status: -1, stdout: "", stderr: "Could not open the command input.")
+            }
+        }
         process.standardOutput = outHandle
         process.standardError = errHandle
         let finished = DispatchSemaphore(value: 0)
