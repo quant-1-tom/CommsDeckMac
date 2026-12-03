@@ -163,24 +163,34 @@ let versionChecks: [Check] = [
         let plainArgs = try String(contentsOf: argsLog, encoding: .utf8)
         try expect(plainArgs.contains("release\ncreate\nv0.4.1\n--target\nmain\n--title\nv0.4.1\n--generate-notes"), "plain release args")
 
-        // With scripts/build-release.sh: runs it and attaches the DMG and checksum.
+        // With scripts/build-release.sh: a fix and a feature each bump VERSION, build the disk
+        // image for the new number, and publish their own release with the files attached.
         let scriptsDir = repo.root.appendingPathComponent("scripts", isDirectory: true)
         try FileManager.default.createDirectory(at: scriptsDir, withIntermediateDirectories: true)
         let buildScript = scriptsDir.appendingPathComponent("build-release.sh")
         let fakeBuild = """
         #!/bin/bash
+        V="$(tr -d '[:space:]' < VERSION)"
         mkdir -p dist
-        echo dmg > dist/CommsDeck-0.4.1.dmg
-        echo sha > dist/CommsDeck-0.4.1.dmg.sha256
+        echo dmg > "dist/CommsDeck-$V.dmg"
+        echo sha > "dist/CommsDeck-$V.dmg.sha256"
         """
         try fakeBuild.write(to: buildScript, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: buildScript.path)
+        try "0.4.0\n".write(to: repo.root.appendingPathComponent("VERSION"), atomically: true, encoding: .utf8)
+        try repo.stage(["VERSION"])
+        try repo.commit(summary: "Version 0.4.0", description: "")
 
-        let builtURL = try repo.publishRelease(version: "0.4.1", branch: "main")
-        try expectEqual(builtURL?.absoluteString, "https://github.com/example/demo/releases/tag/v0.4.1", "built release URL returned")
-        let builtArgs = try String(contentsOf: argsLog, encoding: .utf8)
-        try expect(builtArgs.contains("CommsDeck-0.4.1.dmg"), "DMG attached")
-        try expect(builtArgs.contains("CommsDeck-0.4.1.dmg.sha256"), "checksum attached")
+        for (kind, expected) in [(VersionChange.fix, "0.4.1"), (VersionChange.feature, "0.5.0")] {
+            let bumped = try repo.bumpVersion(kind)
+            try expectEqual(bumped, expected, "\(kind) raises VERSION")
+            let url = try repo.publishRelease(version: expected, branch: "main")
+            try expectEqual(url?.absoluteString, "https://github.com/example/demo/releases/tag/v\(expected)", "\(kind) release URL returned")
+            let args = try String(contentsOf: argsLog, encoding: .utf8)
+            try expect(args.contains("v\(expected)\n"), "\(kind) publishes tag v\(expected)")
+            try expect(args.contains("dist/CommsDeck-\(expected).dmg"), "\(kind) attaches its disk image")
+            try expect(args.contains("dist/CommsDeck-\(expected).dmg.sha256"), "\(kind) attaches its checksum")
+        }
     },
 ]
 
