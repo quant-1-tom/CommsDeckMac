@@ -249,6 +249,13 @@ struct GitHubScreen: View {
 
     private var syncButton: some View {
         let action = model.syncAction
+        let isPush: Bool
+        if case .push = action {
+            isPush = true
+        } else {
+            isPush = false
+        }
+
         return Button {
             model.sync()
         } label: {
@@ -259,15 +266,17 @@ struct GitHubScreen: View {
                         .font(.subheadline.weight(.semibold))
                     Text(syncDetail(action))
                         .font(.caption2)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(isPush ? Color.white.opacity(0.9) : Color.secondary)
                 }
+                .lineLimit(1)
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 5)
+            .foregroundStyle(isPush ? Color.white : Color.primary)
+            .accessibilityElement(children: .combine)
         }
-        .buttonStyle(.bordered)
+        .buttonStyle(GitHubSyncButtonStyle(isPush: isPush))
         .disabled(action == .none || model.isWorking)
-        .help(action == .none ? "This repository has no remote yet." : syncTitle(action))
+        .layoutPriority(1)
+        .help(action == .none ? "This repository has no remote yet." : syncDetail(action))
     }
 
     /// The version and what the next push does to it, set by the owner here or by an agent.
@@ -453,5 +462,23 @@ struct GitHubScreen: View {
         case .branches: BranchDetail(model: model)
         case .pullRequests: PullRequestDetail(model: model)
         }
+    }
+}
+
+/// Sizes the bezel to both lines of the GitHub sync label.
+private struct GitHubSyncButtonStyle: ButtonStyle {
+    @Environment(\.isEnabled) private var isEnabled
+    let isPush: Bool
+
+    func makeBody(configuration: Configuration) -> some View {
+        let bezel = RoundedRectangle(cornerRadius: 7, style: .continuous)
+        configuration.label
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5)
+            .background(bezel.fill(isPush ? Color(red: 0.68, green: 0.17, blue: 0.21) : DeckTheme.cardBackground))
+            .overlay(bezel.strokeBorder(DeckTheme.subtleBorder))
+            .contentShape(bezel)
+            .opacity(isEnabled ? (configuration.isPressed ? 0.78 : 1) : 0.5)
     }
 }
