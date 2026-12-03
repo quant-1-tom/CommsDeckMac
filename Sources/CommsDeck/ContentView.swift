@@ -32,7 +32,8 @@ struct ContentView: View {
             // Automatically collapse side panes if the user shrinks the window very narrow,
             // while honoring manual toggles at normal desktop widths.
             let showSidebar = model.isSidebarVisible && proxy.size.width >= 560
-            let showInspector = model.isInspectorVisible && proxy.size.width >= 760
+            // The GitHub screen needs the width for its own two panes, so it has no inspector.
+            let showInspector = model.isInspectorVisible && proxy.size.width >= 760 && model.selectedSection != .github
 
             HStack(spacing: 0) {
                 if showSidebar {
@@ -49,6 +50,13 @@ struct ContentView: View {
                 Group {
                     if model.selectedSection == .comms {
                         CommsFeedView(model: model)
+                    } else if model.selectedSection == .github {
+                        GitHubScreen(
+                            model: model.github,
+                            accounts: model.githubAccounts,
+                            toggleSidebar: { model.isSidebarVisible.toggle() },
+                            openAccounts: { model.selectedSection = .accounts }
+                        )
                     } else {
                         SecondarySurfaceCenterView(section: model.selectedSection, model: model)
                     }

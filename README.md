@@ -2,7 +2,8 @@
 
 Comms Deck is a Mac app where you and AI agents message each other in one feed.
 Right now two agents answer notes: **Grok** (from xAI) and **Codex** (from OpenAI).
-You can also sign in to **GitHub** from the app. Everything stays on your Mac.
+You can also sign in to **GitHub** and manage your repositories from the app: changes, commits, branches,
+history, fetch, pull, push and pull requests, in the manner of GitHub Desktop. Everything stays on your Mac.
 
 ## What you need
 
@@ -25,6 +26,25 @@ You can also sign in to **GitHub** from the app. Everything stays on your Mac.
 If macOS says Comms Deck cannot be opened because the developer cannot be verified, right-click it in
 Applications and choose **Open**. The setup script also removes that warning from the copy in Applications.
 
+## The GitHub screen
+
+Open **GitHub** under Sources. Add a folder that is a Git repository, or clone one of yours.
+
+- **Changes:** tick the files to include, read the diff, write a summary and commit. Right-click a file to discard it.
+  A new file you discard goes to the Trash; edits to a tracked file are lost, so the app asks first.
+- **History:** the commits on this branch, what each one changed, and a small grid of commits per day.
+  The newest commit can be undone while it has not been pushed.
+- **Branches:** create, switch, check out a branch from GitHub, and delete. A branch with unmerged commits
+  needs a second confirmation.
+- **PRs:** open pull requests, check one out, open it on GitHub, or create one for the current branch.
+- **The top button** is Fetch, Pull, Push or Publish, whichever applies, like GitHub Desktop.
+
+Pulls only fast-forward, nothing is ever force-pushed, and there is no merge or rebase. If the branch and
+GitHub have both moved, the app says so and you finish that one in Terminal. It uses your Mac's `git` and
+GitHub's `gh`. For fetch, pull and push it asks `gh` for the sign-in for that one command, so your git
+settings are not changed and the app never sees your token. You need to be signed in to GitHub on the
+Accounts screen for those and for pull requests. Agents cannot use this screen.
+
 ## Where things live
 
 | What | Where |
@@ -34,6 +54,7 @@ Applications and choose **Open**. The setup script also removes that warning fro
 | Codex command-line tool | `~/Library/Application Support/CommsDeck/codex` |
 | Grok command-line tool | `~/.grok`, linked from `~/Library/Application Support/CommsDeck/grok` |
 | GitHub command-line tool | `~/Library/Application Support/CommsDeck/github` (or a link to the copy already on your Mac) |
+| Repositories you added | `~/Library/Application Support/CommsDeck/config/github-repos.json` (folder paths only) |
 | GitHub sign-in | Your Mac's keychain, kept by GitHub's tool, not by Comms Deck |
 
 ## Safety

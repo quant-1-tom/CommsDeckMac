@@ -43,6 +43,14 @@ scripts/
   the same for Codex.
 - `CommsDeckCore/GitHubCLI.swift`, `CommsDeck/GitHubCard.swift`: GitHub sign-in through `gh`. It reuses
   `GrokLoginSession`, which parses the one-time code and link for all three CLIs.
+- `CommsDeckCore/GitRunner.swift`, `GitParsing.swift`, `GitRepository.swift`, `RepositoryStore.swift`: the
+  GitHub screen's engine. It runs `/usr/bin/git` and `gh`, parses their output, and keeps the list of
+  repositories. Pulls are `--ff-only`, pushes are never forced, there is no merge or rebase. For
+  network commands only, git is given `gh auth git-credential` as the helper for github.com through
+  `-c`, so the user's git config is untouched and the app never sees a token.
+- `CommsDeck/GitHubModel.swift`, `GitHubScreen.swift`, `GitHubChangesViews.swift`, `GitHubBranchViews.swift`:
+  the screen (Changes, History, Branches, PRs). State lives in the model, including the text typed into
+  sheets, because `@State` is a macro that the Command Line Tools cannot expand.
 - `CommsDeckCore/AgentTools.swift`: the tool switches (`AgentCapability`) and the CLI arguments they produce.
 - `CommsDeckCore/AgentSandbox.swift`: the list of paths that Codex's sandbox denies, and the
   per-CLI secret files. Grok no longer uses a sandbox profile (see Decisions).
@@ -61,7 +69,7 @@ All under `~/Library/Application Support/CommsDeck` (override with `COMMS_DECK_H
 
 ```sh
 swift build --disable-sandbox                       # add --disable-sandbox when run inside another sandbox
-.build/debug/CommsDeckSelfTest                      # expect "N passed, 0 failed" (122 at last count)
+.build/debug/CommsDeckSelfTest                      # expect "N passed, 0 failed" (135 at last count)
 SWIFTPM_FLAGS="--disable-sandbox" scripts/make-app.sh
 SWIFTPM_FLAGS="--disable-sandbox" scripts/build-release.sh
 ```
@@ -104,7 +112,9 @@ Overrides used by the self-checks: `COMMS_DECK_HOME`, `COMMS_DECK_GROK_HOME`, `C
    by the app's dispatcher.
 6. **Stale Grok sandbox file.** `grok/sandbox.toml` from before the change is still on the owner's
    Mac. `AgentSandbox.install` is no longer called for Grok, but its code and checks remain.
-7. **Not checked visually.** No one has looked at the window since the Accounts changes.
+7. **Not checked visually.** No one has looked at the window since the Accounts changes, and the whole
+   GitHub screen has only been compiled, never seen. Screen Recording permission was not available to
+   take a screenshot. Check layout, the diff colours, and the Changes / History / Branches / PRs tabs first.
 8. **Not signed or notarized.** The download needs the first-open steps in the README.
 9. **Apple silicon only.** Intel Macs are not built or tested.
 10. **GitHub sign-in and sign-out not run end to end.** The status check ran against the real `gh`, and
@@ -112,5 +122,10 @@ Overrides used by the self-checks: `COMMS_DECK_HOME`, `COMMS_DECK_GROK_HOME`, `C
     clipboard`, then `Open this URL to continue in your web browser: https://github.com/login/device`,
     and also copies the code to the clipboard). Completing a sign-in and the `gh auth logout` call have
     only run against a fake `gh`.
-11. **GitHub sign-in is shared with agents.** An agent with shell access can use it. A narrower token or a
+11. **GitHub screen not tried on a real remote.** The engine is checked with real `git` against a local
+    bare repository, and `gh` against a fake. A real fetch, pull, push, clone and pull request over
+    github.com have not been run. The self-checks that use real git must run outside the agent sandbox
+    (it blocks writes inside `.git`).
+12. **No merge, rebase, stash, force push, or creating a repository on GitHub.** Left out on purpose or not yet built.
+13. **GitHub sign-in is shared with agents.** An agent with shell access can use it. A narrower token or a
     separate machine account would be safer; not built.

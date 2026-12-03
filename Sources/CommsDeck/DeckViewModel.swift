@@ -22,6 +22,7 @@ enum DeckSection: String, CaseIterable, Identifiable {
     case tasks = "Tasks"
     case flightLog = "Flight Log"
     case system = "System"
+    case github = "GitHub"
     case accounts = "Accounts"
 
     var id: String { rawValue }
@@ -39,6 +40,8 @@ enum DeckSection: String, CaseIterable, Identifiable {
             return "book.closed.fill"
         case .system:
             return "gauge"
+        case .github:
+            return "arrow.triangle.branch"
         case .accounts:
             return "key.fill"
         }
@@ -189,6 +192,9 @@ final class DeckViewModel: ObservableObject {
     /// GitHub sign-in. Not an agent: it has no seat, only an account.
     let githubAccounts: AccountsModel
 
+    /// The GitHub screen: repositories, changes, history, branches and pull requests.
+    let github: GitHubModel
+
     /// Answers notes sent to Grok, and holds its tool switches.
     let grok: AgentTurnModel
 
@@ -209,6 +215,7 @@ final class DeckViewModel: ObservableObject {
         self.accounts = AccountsModel(cli: grokCLI)
         self.codexAccounts = AccountsModel(cli: codexCLI)
         self.githubAccounts = AccountsModel(cli: GitHubCLI.appOwned())
+        self.github = GitHubModel(root: mailbox.root)
         self.grok = AgentTurnModel(mailbox: mailbox, dispatcher: GrokDispatcher(mailbox: mailbox, cli: grokCLI))
         self.codex = AgentTurnModel(mailbox: mailbox, dispatcher: CodexDispatcher(mailbox: mailbox, cli: codexCLI))
         refresh()

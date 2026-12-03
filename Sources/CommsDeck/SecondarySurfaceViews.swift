@@ -74,7 +74,7 @@ struct SecondarySurfaceCenterView: View {
                             githubAccounts: model.githubAccounts,
                             grokFolder: model.grokFolderState()
                         )
-                    case .comms:
+                    case .comms, .github:
                         EmptyView()
                     }
                 }
