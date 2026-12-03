@@ -55,7 +55,7 @@ private struct FakeTurnGrok {
           exit 1
         fi
         if [ "$MODE" = "tonote" ]; then
-          echo '{"type":"text","data":"Asking Codex.\\n\\n[[to: codex]]\\nPlease check the row drag."}'
+          echo '{"type":"text","data":"Asking Codex. [[to: codex]] Please check the row drag."}'
           echo "{\\"type\\":\\"end\\",\\"stopReason\\":\\"end_turn\\",\\"sessionId\\":\\"$SID\\"}"
           exit 0
         fi
