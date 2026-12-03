@@ -22,7 +22,7 @@ Package.swift
 Sources/
   CommsDeckCore/        Mailbox, notes, delivery receipts, the agent CLIs and their turn runners,
                         tool switches (AgentTools), sandbox profiles, dispatchers, MCP server
-  CommsDeck/            The SwiftUI app: window, Comms feed, sidebar, Accounts screen, view model
+  CommsDeck/            The SwiftUI app: window, Comms feed, sidebar, Accounts and Settings, view model
   CommsDeckSelfTest/    Self-checks. A plain executable, because Command Line Tools have no XCTest
 scripts/
   make-app.sh           Release build, packaged as build/CommsDeck.app (ad-hoc signed)
@@ -49,7 +49,8 @@ scripts/
   network commands only, git is given `gh auth git-credential` as the helper for github.com through
   `-c`, so the user's git config is untouched and the app never sees a token.
 - `CommsDeck/GitHubModel.swift`, `GitHubScreen.swift`, `GitHubChangesViews.swift`, `GitHubBranchViews.swift`:
-  the screen (Changes, History, Branches, PRs). State lives in the model, including the text typed into
+  the screen (Changes, History, Branches, PRs). The GitHub source shows how many files are changed in the
+  open repository. State lives in the model, including the text typed into
   sheets, because `@State` is a macro that the Command Line Tools cannot expand.
 - `CommsDeckCore/AgentTools.swift`: the tool switches (`AgentCapability`) and the CLI arguments they produce.
 - `CommsDeckCore/AgentSandbox.swift`: the list of paths that Codex's sandbox denies, and the
@@ -57,6 +58,7 @@ scripts/
 - `CommsDeckCore/AgentWorkspace.swift`: the folder Grok works in (default or the owner's choice).
 - `CommsDeck/DeckViewModel.swift`: owns the mailbox, both turn models, and the accounts.
 - `CommsDeck/AccountsScreen.swift`: one collapsible card per agent (sign-in, tools, folder, reasoning).
+- `CommsDeck/SettingsScreen.swift`: Updates and restart, and Start over.
 
 ## Data on the Mac
 
@@ -69,9 +71,9 @@ All under `~/Library/Application Support/CommsDeck` (override with `COMMS_DECK_H
 
 - `VERSION` holds the marketing version, bumped by hand for a release. `scripts/make-app.sh` sets the build
   number to the commit count, so each commit is a new build. The sidebar shows both.
-- **Start over** (Accounts) removes only the items listed in `AppReset.removedItems`. Sign-in folders and tool
+- **Start over** (Settings) removes only the items listed in `AppReset.removedItems`. Sign-in folders and tool
   folders are never on that list. A check enforces it. After a reset the app restarts itself.
-- **Updates and restart** (Accounts, above Start over). `AppUpdate` (in `CommsDeckCore`) reads
+- **Updates and restart** (Settings, above Start over). `AppUpdate` (in `CommsDeckCore`) reads
   `releases/latest` from `quant-1-tom/CommsDeckMac`, refuses download links that are not on GitHub over https,
   downloads `CommsDeck-<version>.dmg` and its `.sha256`, checks the digest, mounts the image read-only, checks
   the bundle id and version inside it, copies it beside the running app with `ditto`, and swaps it in with

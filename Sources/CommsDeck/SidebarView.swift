@@ -69,8 +69,7 @@ struct SidebarView: View {
             ForEach(DeckSection.allCases) { section in
                 let isSelected = (model.selectedSection == section && model.focusedSeatID == nil)
                 Button {
-                    model.focusedSeatID = nil
-                    model.selectedSection = section
+                    model.selectSection(section)
                 } label: {
                     HStack(spacing: 9) {
                         Image(systemName: section.symbolName)
@@ -85,13 +84,10 @@ struct SidebarView: View {
                         Spacer(minLength: 4)
 
                         if section == .comms && model.totalWaitingNotes > 0 {
-                            Text("\(model.totalWaitingNotes)")
-                                .font(.caption2.monospacedDigit().weight(.semibold))
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 2)
-                                .background(DeckTheme.brandPurple.opacity(0.25))
-                                .foregroundStyle(.white)
-                                .clipShape(Capsule())
+                            SidebarCountBadge(count: model.totalWaitingNotes)
+                        }
+                        if section == .github {
+                            GitHubChangeCount(github: model.github)
                         }
                     }
                     .padding(.horizontal, 8)
@@ -224,5 +220,33 @@ struct SidebarView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+    }
+}
+
+/// The number on a source row, matching the Comms waiting count.
+private struct SidebarCountBadge: View {
+    let count: Int
+
+    var body: some View {
+        Text("\(count)")
+            .font(.caption2.monospacedDigit().weight(.semibold))
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .background(DeckTheme.brandPurple.opacity(0.25))
+            .foregroundStyle(.white)
+            .clipShape(Capsule())
+    }
+}
+
+/// Changed files in the open repository. Observes the GitHub model on its own,
+/// because the sidebar's view model does not publish that model's updates.
+private struct GitHubChangeCount: View {
+    @ObservedObject var github: GitHubModel
+
+    var body: some View {
+        if let count = github.status?.changes.count, count > 0 {
+            SidebarCountBadge(count: count)
+                .help(count == 1 ? "1 changed file in the open repository" : "\(count) changed files in the open repository")
+        }
     }
 }

@@ -28,7 +28,7 @@ Applications and choose **Open**. The setup script also removes that warning fro
 
 ## The GitHub screen
 
-Open **GitHub** under Sources. Add a folder that is a Git repository, or clone one of yours.
+Open **GitHub** under Sources. The source shows how many files are changed in the open repository. Add a folder that is a Git repository, or clone one of yours.
 
 - **Changes:** tick the files to include, read the diff, write a summary and commit. Right-click a file to discard it.
   A new file you discard goes to the Trash; edits to a tracked file are lost, so the app asks first.
@@ -47,7 +47,7 @@ Accounts screen for those and for pull requests. Agents cannot use this screen.
 
 ## Updates and restart
 
-**Accounts** has an **Updates and restart** card, above **Start over**. It shows the version, and has three buttons:
+**Settings** has an **Updates and restart** card, above **Start over**. It shows the version, and has three buttons:
 
 - **Check for Updates** looks at the newest release of this repository on GitHub.
 - **Install Version X and Restart** appears when a newer release exists. It downloads the release disk image,
@@ -58,7 +58,7 @@ Updates replace the app you opened, so the app must be run from Applications (or
 
 ## Start over
 
-**Accounts** has a **Start over** card. It clears every message, saved replies and reasoning, the agents'
+**Settings** has a **Start over** card. It clears every message, saved replies and reasoning, the agents'
 switches and workspaces, then restarts the app. The GitHub tab's repository list is kept. Your sign-ins and installed
 tools are kept, and project folders are not touched. The version and build are shown at the bottom of the
 sidebar. The version is in `VERSION`; the build is the number of commits.

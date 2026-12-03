@@ -2,7 +2,7 @@
 //  UpdateAndRestartCard.swift
 //  CommsDeck
 //
-//  The "Updates and restart" card on the Accounts screen. It shows the version, checks GitHub
+//  The "Updates and restart" card on the Settings screen. It shows the version, checks GitHub
 //  for a newer release, installs it, and restarts Comms Deck. Start over is the card below it.
 //
 

@@ -24,6 +24,7 @@ enum DeckSection: String, CaseIterable, Identifiable {
     case system = "System"
     case github = "GitHub"
     case accounts = "Accounts"
+    case settings = "Settings"
 
     var id: String { rawValue }
 
@@ -44,6 +45,8 @@ enum DeckSection: String, CaseIterable, Identifiable {
             return "arrow.triangle.branch"
         case .accounts:
             return "key.fill"
+        case .settings:
+            return "gearshape.fill"
         }
     }
 }
@@ -165,6 +168,18 @@ final class DeckViewModel: ObservableObject {
     /// Currently active top-level section in the left sidebar. Defaults to `.comms` for Milestone 1.
     @Published var selectedSection: DeckSection = .comms
 
+    /// Bumped when Comms is chosen, so the feed scrolls to the latest note.
+    @Published var commsScrollRequest = 0
+
+    /// Opens a source. Choosing Comms also asks the feed to show the latest note.
+    func selectSection(_ section: DeckSection) {
+        focusedSeatID = nil
+        selectedSection = section
+        if section == .comms {
+            commsScrollRequest += 1
+        }
+    }
+
     /// Optional seat filter when the owner clicks an agent in the left sidebar (`nil` shows all seats).
     @Published var focusedSeatID: String? = nil
 
@@ -259,6 +274,7 @@ final class DeckViewModel: ObservableObject {
         self.codexAccounts = AccountsModel(cli: codexCLI)
         self.githubAccounts = AccountsModel(cli: GitHubCLI.appOwned())
         self.github = GitHubModel(root: mailbox.root)
+        self.github.start()
         self.grok = AgentTurnModel(mailbox: mailbox, dispatcher: GrokDispatcher(mailbox: mailbox, cli: grokCLI))
         self.codex = AgentTurnModel(mailbox: mailbox, dispatcher: CodexDispatcher(mailbox: mailbox, cli: codexCLI))
         refresh()

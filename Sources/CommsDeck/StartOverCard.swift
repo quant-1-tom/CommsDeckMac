@@ -2,7 +2,7 @@
 //  StartOverCard.swift
 //  CommsDeck
 //
-//  The "Start over" card on the Accounts screen. It only asks the view model to start the
+//  The "Start over" card on the Settings screen. It only asks the view model to start the
 //  reset; the confirmation and the restart are handled there.
 //
 

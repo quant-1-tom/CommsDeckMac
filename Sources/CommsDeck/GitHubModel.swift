@@ -223,7 +223,7 @@ final class GitHubModel: ObservableObject {
 
     // MARK: - Lifecycle
 
-    /// Starts watching the open repository while the screen is showing.
+    /// Watches the open repository so the screen and the sidebar change count stay current.
     func start() {
         guard pollTask == nil else { return }
         refreshAll()

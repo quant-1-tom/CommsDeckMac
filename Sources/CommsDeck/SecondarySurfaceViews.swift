@@ -72,7 +72,10 @@ struct SecondarySurfaceCenterView: View {
                             codexAccounts: model.codexAccounts,
                             codex: model.codex,
                             githubAccounts: model.githubAccounts,
-                            grokFolder: model.grokFolderState(),
+                            grokFolder: model.grokFolderState()
+                        )
+                    case .settings:
+                        SettingsView(
                             updates: model.updates,
                             onRestart: { model.restartComms() },
                             onReset: { model.confirmAndResetComms() }

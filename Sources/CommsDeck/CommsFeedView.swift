@@ -17,6 +17,9 @@ struct CommsFeedView: View {
 
     @ObservedObject var model: DeckViewModel
 
+    /// A marker after the last note, so the feed can open at the bottom.
+    static let feedEndID = "comms-feed-end"
+
     var body: some View {
         VStack(spacing: 0) {
             feedHeader
@@ -110,6 +113,7 @@ struct CommsFeedView: View {
                     LazyVStack(alignment: .leading, spacing: 10) {
                         ForEach(model.filteredEntries) { entry in
                             noteCard(entry)
+                                .id(entry.id)
                         }
                         ForEach([model.grok, model.codex], id: \.seat) { turn in
                             GrokTurnRow(
@@ -119,10 +123,30 @@ struct CommsFeedView: View {
                                     && (model.focusedSeatID == nil || model.focusedSeatID == turn.seat)
                             )
                         }
+                        Color.clear
+                            .frame(height: 1)
+                            .id(Self.feedEndID)
                     }
                     .padding(16)
                 }
+                .modifier(FeedStartsAtBottom())
+                .onAppear { scrollFeedToBottom(proxy) }
+                .onChange(of: model.commsScrollRequest) { _ in
+                    scrollFeedToBottom(proxy)
+                }
             }
+        }
+    }
+
+    /// Shows the latest note. Called when Comms appears and whenever it is chosen again.
+    private func scrollFeedToBottom(_ proxy: ScrollViewProxy) {
+        let endID = Self.feedEndID
+        let lastID = model.filteredEntries.last?.id
+        proxy.scrollTo(endID, anchor: .bottom)
+        Task { @MainActor in
+            await Task.yield()
+            if let lastID { proxy.scrollTo(lastID, anchor: .bottom) }
+            proxy.scrollTo(endID, anchor: .bottom)
         }
     }
 
@@ -507,5 +531,16 @@ struct CommsFeedView: View {
         }
         .padding(14)
         .background(DeckTheme.canvasBackground)
+    }
+}
+
+/// Opens the feed at the latest note on macOS 14 and later. Older systems scroll in `onAppear`.
+private struct FeedStartsAtBottom: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(macOS 14, *) {
+            content.defaultScrollAnchor(.bottom)
+        } else {
+            content
+        }
     }
 }

@@ -41,9 +41,9 @@ struct GitHubScreen: View {
         .background(DeckTheme.canvasBackground)
         .onAppear {
             model.start()
+            model.refreshAll()
             accounts.refresh()
         }
-        .onDisappear { model.stop() }
         .sheet(item: $model.sheet) { sheet in
             switch sheet {
             case .newBranch: NewBranchSheet(model: model)

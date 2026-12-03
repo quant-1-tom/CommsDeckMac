@@ -3,7 +3,7 @@
 //  CommsDeck
 //
 //  Checks GitHub for a newer Comms Deck and installs it in place of this app. The card on
-//  the Accounts screen shows the state. Installing asks first, then restarts the app.
+//  the Settings screen shows the state. Installing asks first, then restarts the app.
 //
 
 import AppKit
