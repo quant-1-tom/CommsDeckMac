@@ -127,5 +127,10 @@ Overrides used by the self-checks: `COMMS_DECK_HOME`, `COMMS_DECK_GROK_HOME`, `C
     github.com have not been run. The self-checks that use real git must run outside the agent sandbox
     (it blocks writes inside `.git`).
 12. **No merge, rebase, stash, force push, or creating a repository on GitHub.** Left out on purpose or not yet built.
-13. **GitHub sign-in is shared with agents.** An agent with shell access can use it. A narrower token or a
+13. **Agents' GitHub full access is not run live.** The switch (`AgentCapability.githubAccess`) adds shell
+    commands, puts gh's folder first on PATH, and for Codex uses a `commsdeck-github` profile that can
+    read the keychain. The self-checks cover the arguments, the profile file and PATH. Nobody has checked
+    that gh can read its keychain token inside Codex's sandbox, or that Grok runs `gh` through Bash.
+    Check both by turning the switch on and asking each agent for `gh auth status`.
+14. **GitHub sign-in is shared with agents.** An agent with shell access can use it. A narrower token or a
     separate machine account would be safer; not built.
