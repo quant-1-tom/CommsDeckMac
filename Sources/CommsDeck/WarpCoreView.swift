@@ -39,18 +39,11 @@ struct WarpCoreView: View {
             if !model.hasConfiguredSeats {
                 emptyState
             } else {
-                HStack(alignment: .top, spacing: 16) {
-                    hud
-                    reactor
-                        .frame(maxWidth: .infinity, minHeight: 420)
-                }
+                reactor
+                    .frame(maxWidth: .infinity, minHeight: 420)
             }
         }
-        .onAppear { model.system.start() }
-        .onDisappear {
-            model.hoverWarpSeat(nil)
-            model.system.stop()
-        }
+        .onDisappear { model.hoverWarpSeat(nil) }
     }
 
     private var emptyState: some View {
@@ -76,42 +69,6 @@ struct WarpCoreView: View {
             RoundedRectangle(cornerRadius: 12, style: .continuous)
                 .stroke(DeckTheme.subtleBorder, lineWidth: 1)
         )
-    }
-
-    private var hud: some View {
-        let snapshot = model.system.snapshot
-        return VStack(alignment: .leading, spacing: 12) {
-            hudRow("CPU", snapshot.map { SystemFormat.percent($0.cpuPercent) } ?? "–")
-            hudRow("Memory", snapshot.map { SystemFormat.percent($0.memoryPercent) } ?? "–")
-            hudRow("Down", snapshot.map { SystemFormat.bitrate(bytesPerSecond: $0.downBytesPerSecond) } ?? "–")
-            hudRow("Up", snapshot.map { SystemFormat.bitrate(bytesPerSecond: $0.upBytesPerSecond) } ?? "–")
-            if scene.broadcasts.isEmpty == false {
-                Text("WARP")
-                    .font(.caption2.monospacedDigit().weight(.bold))
-                    .foregroundStyle(DeckTheme.brandPurple)
-            }
-        }
-        .padding(12)
-        .frame(width: 108, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(DeckTheme.cardBackground)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .stroke(DeckTheme.subtleBorder, lineWidth: 1)
-        )
-    }
-
-    private func hudRow(_ title: String, _ value: String) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(title)
-                .font(.caption2)
-                .foregroundStyle(.secondary)
-            Text(value)
-                .font(.caption.monospacedDigit().weight(.semibold))
-                .lineLimit(1)
-        }
     }
 
     private var scene: WarpCoreScene {
