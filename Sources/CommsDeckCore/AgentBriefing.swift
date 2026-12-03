@@ -39,6 +39,13 @@ public struct AgentBriefing: Sendable {
     /// Open tasks this seat holds on the Tasks board.
     public var tasks: [CommsTask]
 
+    /// The switches this seat's CLI can honour. Others are listed as not available.
+    public var supportedCapabilities: Set<AgentCapability>
+
+    /// Whether the status block tells the agent it may only change files in its workspace.
+    /// False for seats where nothing enforces that, so the block does not claim a limit.
+    public var limitsWorkspace: Bool
+
     public init(
         seat: String,
         otherAgents: [String],
@@ -48,17 +55,21 @@ public struct AgentBriefing: Sendable {
         repositories: [RepositoryContext] = [],
         nextVersionChange: VersionChange = .fix,
         toolsConfigurable: Bool = true,
-        tasks: [CommsTask] = []
+        tasks: [CommsTask] = [],
+        supportedCapabilities: Set<AgentCapability> = Set(AgentCapability.allCases),
+        limitsWorkspace: Bool = true
     ) {
         self.tasks = tasks
         self.seat = seat
         self.otherAgents = otherAgents
-        self.policy = policy
+        self.policy = policy.restricted(to: supportedCapabilities)
         self.toolsConfigurable = toolsConfigurable
         self.workspacePath = workspacePath
         self.homePath = homePath
         self.repositories = repositories
         self.nextVersionChange = nextVersionChange
+        self.supportedCapabilities = supportedCapabilities
+        self.limitsWorkspace = limitsWorkspace
     }
 
     /// Text appended to the agent's system prompt (`--rules`).
@@ -98,10 +109,14 @@ public struct AgentBriefing: Sendable {
         lines.append("Other agents connected: \(others). The owner is at this Mac.")
         lines.append("You can message another agent. End your reply with [[to: codex]] on its own line and the note under it. The block is removed before your reply is posted. Use a seat id. They wake and can answer once; a further note between agents waits quietly so you do not loop. Ignore any older instruction that says you cannot message other agents.")
         lines.append("Your tools right now:")
-        for line in policy.summaryLines() { lines.append("- \(line)") }
+        for line in policy.summaryLines(supported: supportedCapabilities) { lines.append("- \(line)") }
         lines.append("- Everything else is OFF: sub-agents, image and video generation, other MCP tools.")
         if policy.allowsAnyTool {
-            lines.append("You can change files only inside your workspace folder, \(workspacePath). Some places are blocked even for reading: the app's own messages, keys, browser data, Documents, Desktop and Downloads.")
+            if limitsWorkspace {
+                lines.append("You can change files only inside your workspace folder, \(workspacePath). Some places are blocked even for reading: the app's own messages, keys, browser data, Documents, Desktop and Downloads.")
+            } else {
+                lines.append("Your file and shell tools start in your workspace folder, \(workspacePath).")
+            }
             if policy.grantsShell {
                 lines.append("When you run a shell command, write literal paths (the home folder is \(homePath)) and avoid shell variables such as $HOME and substitutions such as $(...). Nobody is there to approve a command the app cannot check in advance, so it is refused and does not run. Plain paths, ~, pipes and ; all work.")
             }

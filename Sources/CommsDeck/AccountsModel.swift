@@ -103,9 +103,16 @@ final class AccountsModel: ObservableObject {
 
     // MARK: - Sign In
 
+    /// Set when sign-in was handed to Terminal, so the card can say what to do there.
+    @Published private(set) var terminalSignInOpened = false
+
     /// Starts a sign-in attempt.
     func signIn() {
         guard !login.isInProgress else { return }
+        if cli.signsInThroughTerminal {
+            openTerminalSignIn()
+            return
+        }
         attemptID += 1
         let thisAttempt = attemptID
         login = .starting
@@ -116,6 +123,32 @@ final class AccountsModel: ObservableObject {
         }
         session = newSession
         newSession.start()
+    }
+
+    /// Opens the CLI's own sign-in screen in Terminal. The CLI stores the key itself;
+    /// the app only re-checks the status afterwards (the Accounts screen does on appear,
+    /// and "Check again" does on demand).
+    private func openTerminalSignIn() {
+        signOutError = nil
+        let folder = FileManager.default.temporaryDirectory
+            .appendingPathComponent("commsdeck-signin-\(UUID().uuidString)", isDirectory: true)
+        let script = folder.appendingPathComponent("Sign in.command")
+        func quoted(_ value: String) -> String { "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'" }
+        let command = ([cli.executableURL.path] + cli.loginArguments).map(quoted).joined(separator: " ")
+        let text = "#!/bin/sh\ncd ~ || exit 1\n\(command)\necho\necho 'When you are done, go back to Comms Deck and click Check again.'\n"
+        do {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false,
+                                                    attributes: [.posixPermissions: 0o700])
+            guard FileManager.default.createFile(atPath: script.path, contents: Data(text.utf8),
+                                                 attributes: [.posixPermissions: 0o700]) else {
+                throw CocoaError(.fileWriteUnknown)
+            }
+        } catch {
+            login = .failed("Could not prepare the Terminal sign-in.")
+            return
+        }
+        NSWorkspace.shared.open(script)
+        terminalSignInOpened = true
     }
 
     /// Cancels a sign-in that is waiting for the browser.

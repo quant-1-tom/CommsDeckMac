@@ -203,8 +203,18 @@ public struct AgentToolPolicy: Codable, Equatable, Sendable {
     }
 
     /// Plain-language list for the agent's briefing and for the app's preview.
-    public func summaryLines() -> [String] {
-        AgentCapability.allCases.map { "\($0.title): \(isEnabled($0) || effective.contains($0) ? "ON" : "OFF")" }
+    /// A capability outside `supported` is listed as not available, whatever its switch says.
+    public func summaryLines(supported: Set<AgentCapability> = Set(AgentCapability.allCases)) -> [String] {
+        AgentCapability.allCases.map { capability in
+            guard supported.contains(capability) else { return "\(capability.title): not available for this seat" }
+            return "\(capability.title): \(isEnabled(capability) || effective.contains(capability) ? "ON" : "OFF")"
+        }
+    }
+
+    /// Only the switches a seat's CLI can actually honour. A saved switch for anything
+    /// else is ignored, so the status block never claims a tool the CLI cannot give.
+    public func restricted(to supported: Set<AgentCapability>) -> AgentToolPolicy {
+        AgentToolPolicy(enabled: enabled.intersection(supported))
     }
 }
 

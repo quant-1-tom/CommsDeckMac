@@ -73,6 +73,10 @@ struct SecondarySurfaceCenterView: View {
                             codex: model.codex,
                             claudeAccounts: model.claudeAccounts,
                             claude: model.claude,
+                            vibeAccounts: model.vibeAccounts,
+                            vibe: model.vibe,
+                            devinAccounts: model.devinAccounts,
+                            devin: model.devin,
                             githubAccounts: model.githubAccounts,
                             grokFolder: model.grokFolderState()
                         )

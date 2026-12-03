@@ -425,6 +425,12 @@ final class DeckViewModel: ObservableObject {
     /// Sign-in state for Claude Code.
     let claudeAccounts: AccountsModel
 
+    /// Sign-in state for Mistral Vibe.
+    let vibeAccounts: AccountsModel
+
+    /// Sign-in state for Devin for Terminal.
+    let devinAccounts: AccountsModel
+
     /// Checks GitHub for a newer Comms Deck and installs it.
     let updates = AppUpdateModel()
 
@@ -464,6 +470,12 @@ final class DeckViewModel: ObservableObject {
     /// Answers notes addressed to Claude.
     let claude: AgentTurnModel
 
+    /// Answers notes addressed to Vibe.
+    let vibe: AgentTurnModel
+
+    /// Answers notes addressed to Devin.
+    let devin: AgentTurnModel
+
     private let mailbox: Mailbox
     private let traces: TurnTraceStore
     private let agentOrderStore: AgentOrderStore
@@ -498,12 +510,18 @@ final class DeckViewModel: ObservableObject {
         self.accounts = AccountsModel(cli: grokCLI)
         self.codexAccounts = AccountsModel(cli: codexCLI)
         self.claudeAccounts = AccountsModel(cli: claudeCLI)
+        let vibeCLI = VibeCLI.appOwned()
+        let devinCLI = DevinCLI.appOwned(root: mailbox.root)
+        self.vibeAccounts = AccountsModel(cli: vibeCLI)
+        self.devinAccounts = AccountsModel(cli: devinCLI)
         self.githubAccounts = AccountsModel(cli: GitHubCLI.appOwned())
         self.github = GitHubModel(root: mailbox.root)
         self.github.start()
         self.grok = AgentTurnModel(mailbox: mailbox, dispatcher: GrokDispatcher(mailbox: mailbox, cli: grokCLI))
         self.codex = AgentTurnModel(mailbox: mailbox, dispatcher: CodexDispatcher(mailbox: mailbox, cli: codexCLI))
         self.claude = AgentTurnModel(mailbox: mailbox, dispatcher: ClaudeDispatcher(mailbox: mailbox, cli: claudeCLI))
+        self.vibe = AgentTurnModel(mailbox: mailbox, dispatcher: CLISeatDispatcher(mailbox: mailbox, engine: VibeTurnEngine(cli: vibeCLI)))
+        self.devin = AgentTurnModel(mailbox: mailbox, dispatcher: CLISeatDispatcher(mailbox: mailbox, engine: DevinTurnEngine(cli: devinCLI)))
         let taskStore = CommsTaskStore(root: mailbox.root)
         self.taskStore = taskStore
         do {
@@ -517,9 +535,13 @@ final class DeckViewModel: ObservableObject {
         grok.start()
         codex.start()
         claude.start()
+        vibe.start()
+        devin.start()
         grok.onTurnFinished = { [weak self] in self?.refresh() }
         codex.onTurnFinished = { [weak self] in self?.refresh() }
         claude.onTurnFinished = { [weak self] in self?.refresh() }
+        vibe.onTurnFinished = { [weak self] in self?.refresh() }
+        devin.onTurnFinished = { [weak self] in self?.refresh() }
 
         // Signing in to an agent sets up its seat; signing out removes it.
         accounts.onSignedIn = { [weak self] in self?.connectSeat("grok", displayName: "Grok") }
@@ -528,10 +550,16 @@ final class DeckViewModel: ObservableObject {
         codexAccounts.onSignedOut = { [weak self] in self?.disconnectSeat("codex", displayName: "Codex") }
         claudeAccounts.onSignedIn = { [weak self] in self?.connectSeat("claude", displayName: "Claude") }
         claudeAccounts.onSignedOut = { [weak self] in self?.disconnectSeat("claude", displayName: "Claude") }
+        vibeAccounts.onSignedIn = { [weak self] in self?.connectSeat("vibe", displayName: "Vibe") }
+        vibeAccounts.onSignedOut = { [weak self] in self?.disconnectSeat("vibe", displayName: "Vibe") }
+        devinAccounts.onSignedIn = { [weak self] in self?.connectSeat("devin", displayName: "Devin") }
+        devinAccounts.onSignedOut = { [weak self] in self?.disconnectSeat("devin", displayName: "Devin") }
         // Catch accounts that were already signed in before this launch.
         accounts.refresh()
         codexAccounts.refresh()
         claudeAccounts.refresh()
+        vibeAccounts.refresh()
+        devinAccounts.refresh()
         githubAccounts.refresh()
 
         timer = Timer.scheduledTimer(withTimeInterval: DeckViewModel.refreshInterval, repeats: true) { [weak self] _ in
@@ -657,6 +685,14 @@ final class DeckViewModel: ObservableObject {
         var claudeSignedIn = false
         if case .signedIn = claudeAccounts.status { claudeSignedIn = true }
         claude.tick(isSignedIn: claudeSignedIn)
+
+        var vibeSignedIn = false
+        if case .signedIn = vibeAccounts.status { vibeSignedIn = true }
+        vibe.tick(isSignedIn: vibeSignedIn)
+
+        var devinSignedIn = false
+        if case .signedIn = devinAccounts.status { devinSignedIn = true }
+        devin.tick(isSignedIn: devinSignedIn)
 
         let notes = mailbox.timeline()
         let reports = mailbox.deliveryReports(for: notes)
@@ -1056,6 +1092,8 @@ final class DeckViewModel: ObservableObject {
         case "grok": return grok
         case "codex": return codex
         case "claude": return claude
+        case "vibe": return vibe
+        case "devin": return devin
         default: return nil
         }
     }

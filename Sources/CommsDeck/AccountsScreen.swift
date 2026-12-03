@@ -27,6 +27,10 @@ struct AccountsView: View {
     @ObservedObject var codex: AgentTurnModel
     @ObservedObject var claudeAccounts: AccountsModel
     @ObservedObject var claude: AgentTurnModel
+    @ObservedObject var vibeAccounts: AccountsModel
+    @ObservedObject var vibe: AgentTurnModel
+    @ObservedObject var devinAccounts: AccountsModel
+    @ObservedObject var devin: AgentTurnModel
     @ObservedObject var githubAccounts: AccountsModel
     /// Where Grok works. Shown on its card.
     let grokFolder: AgentFolder
@@ -71,13 +75,41 @@ struct AccountsView: View {
                     detail: Self.claudeCapabilityDetail
                 )
 
+                AgentAccountCard(
+                    name: "Vibe",
+                    seat: "vibe",
+                    accounts: vibeAccounts,
+                    agent: vibe,
+                    signInNote: "Notes you send to Vibe are answered by Mistral Vibe on this Mac. Each answer is posted back as a note from Vibe.",
+                    toolsFootnote: "Vibe uses the sign-in from \u{201C}vibe --setup\u{201D}, the same one Terminal uses. Only the tools switched on are enabled for a turn, and they are approved without asking, because a headless turn cannot ask. Vibe is not in the app\u{2019}s file sandbox. Vibe has no long-term memory.",
+                    signedOutNote: "Sign in opens Mistral Vibe\u{2019}s setup in Terminal. Choose your Mistral account or paste an API key there, then come back and click Check again. Vibe keeps the key in your keychain; Comms Deck never sees it.",
+                    installHint: "Install it from Terminal with Mistral\u{2019}s installer (mistral.ai/vibe) or \u{201C}uv tool install mistral-vibe\u{201D}, then click Check again.",
+                    supported: VibeCLI.supportedCapabilities,
+                    detail: Self.cliSeatCapabilityDetail
+                )
+
+                AgentAccountCard(
+                    name: "Devin",
+                    seat: "devin",
+                    accounts: devinAccounts,
+                    agent: devin,
+                    signInNote: "Notes you send to Devin are answered by Devin for Terminal on this Mac. Each answer is posted back as a note from Devin.",
+                    toolsFootnote: "Each turn gets permission rules from the app: switches that are on are allowed without asking, everything else is denied. MCP tools are always denied. Devin is not in the app\u{2019}s file sandbox. Devin has no long-term memory switch.",
+                    installHint: "Install it from Terminal with Cognition\u{2019}s installer (cli.devin.ai) or \u{201C}brew install --cask devin-cli\u{201D}, then click Check again.",
+                    supported: DevinCLI.supportedCapabilities,
+                    detail: Self.cliSeatCapabilityDetail
+                )
+
                 GitHubAccountCard(
                     accounts: githubAccounts,
-                    allowAll: grok.grantsGitHub && codex.grantsGitHub && claude.grantsGitHub,
+                    allowAll: grok.grantsGitHub && codex.grantsGitHub && claude.grantsGitHub
+                        && vibe.grantsGitHub && devin.grantsGitHub,
                     setAllowAll: { isOn in
                         grok.set(.githubAccess, to: isOn)
                         codex.set(.githubAccess, to: isOn)
                         claude.set(.githubAccess, to: isOn)
+                        vibe.set(.githubAccess, to: isOn)
+                        devin.set(.githubAccess, to: isOn)
                     }
                 )
             }
@@ -87,6 +119,8 @@ struct AccountsView: View {
             accounts.refresh()
             codexAccounts.refresh()
             claudeAccounts.refresh()
+            vibeAccounts.refresh()
+            devinAccounts.refresh()
             githubAccounts.refresh()
         }
     }
@@ -106,6 +140,24 @@ struct AccountsView: View {
             return "Look things up online. What it searches for leaves this Mac."
         case .remember:
             return "Claude is told it may keep notes between chats. Those notes live in Claude\u{2019}s own config folder."
+        }
+    }
+
+    /// What each switch does for Vibe and Devin. Neither runs in the app sandbox.
+    private static func cliSeatCapabilityDetail(_ capability: AgentCapability) -> String {
+        switch capability {
+        case .readFiles:
+            return "Open and search files on this Mac. It starts in its workspace folder, but nothing stops it reading a path your account can."
+        case .editFiles:
+            return "Create and change files without asking. It starts in its workspace folder; nothing forces it to stay there."
+        case .runCommands:
+            return "Run commands without asking. They can reach the internet and the rest of this Mac."
+        case .githubAccess:
+            return "Let it use git and gh as you, with your GitHub sign-in. It also turns on shell commands. Nothing asks first."
+        case .useWeb:
+            return "Look things up and fetch pages online. What it searches for leaves this Mac."
+        case .remember:
+            return "Not available for this agent."
         }
     }
 }
@@ -128,6 +180,12 @@ private struct AgentAccountCard: View {
     let showsToolSettings: Bool
     /// Sentence under each switch. Defaults to the shared description.
     let detail: (AgentCapability) -> String
+    /// Switches the agent's CLI can honour. The others are shown off and disabled.
+    let supported: Set<AgentCapability>
+    /// Shown while signed out, in place of the default line.
+    let signedOutNote: String?
+    /// Shown when the CLI is missing and the app cannot install it.
+    let installHint: String?
 
     /// The folder the agent works in, when it has one to choose.
     var workingFolder: AgentFolder?
@@ -144,8 +202,14 @@ private struct AgentAccountCard: View {
         toolsFootnote: String?,
         workingFolder: AgentFolder? = nil,
         showsToolSettings: Bool = true,
+        signedOutNote: String? = nil,
+        installHint: String? = nil,
+        supported: Set<AgentCapability> = Set(AgentCapability.allCases),
         detail: @escaping (AgentCapability) -> String = { $0.detail }
     ) {
+        self.supported = supported
+        self.signedOutNote = signedOutNote
+        self.installHint = installHint
         self.name = name
         self.seat = seat
         self.accounts = accounts
@@ -220,8 +284,8 @@ private struct AgentAccountCard: View {
         switch accounts.login {
         case .starting:
             progressRow("Starting \(name) sign-in…")
-            if seat == "claude" {
-                Text("If Claude Code opened your browser, finish signing in there.")
+            if seat == "claude" || seat == "devin" {
+                Text("If \(name) opened your browser, finish signing in there.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -303,17 +367,35 @@ private struct AgentAccountCard: View {
                     Text(accounts.cli.executableURL.path)
                         .font(.caption.monospaced())
                         .textSelection(.enabled)
+                    if let installHint {
+                        Text(installHint)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Button("Check again") { accounts.refresh() }
+                    }
                 }
             }
 
         case .signedOut:
             VStack(alignment: .leading, spacing: 10) {
-                Text("Sign in to connect \(name) to this deck.")
+                Text(signedOutNote ?? "Sign in to connect \(name) to this deck.")
                     .font(.callout)
                     .foregroundStyle(.secondary)
-                Button("Sign in to \(name)") { accounts.signIn() }
-                    .buttonStyle(.borderedProminent)
-                    .tint(DeckTheme.brandPurple)
+                    .fixedSize(horizontal: false, vertical: true)
+                HStack(spacing: 10) {
+                    Button("Sign in to \(name)") { accounts.signIn() }
+                        .buttonStyle(.borderedProminent)
+                        .tint(DeckTheme.brandPurple)
+                    if accounts.cli.signsInThroughTerminal {
+                        Button("Check again") { accounts.refresh() }
+                    }
+                }
+                if accounts.terminalSignInOpened {
+                    Text("Terminal is open. Finish there, then click Check again.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
             }
 
         case .signedIn(let summary):
@@ -335,7 +417,12 @@ private struct AgentAccountCard: View {
                 }
                 briefingSection
                 Divider()
-                if accounts.isSigningOut {
+                if !accounts.cli.canSignOut {
+                    Text("\(name) has no sign-out command. To disconnect, remove its key with its own setup in Terminal or in Keychain Access.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                } else if accounts.isSigningOut {
                     progressRow("Signing out…")
                 } else {
                     Button("Sign out") { accounts.signOut() }
@@ -414,9 +501,10 @@ private struct AgentAccountCard: View {
             ForEach(AgentCapability.allCases) { capability in
                 // Shell commands are already on while GitHub full access is on, so the switch shows that.
                 let includedByGitHub = capability == .runCommands && agent.grantsGitHub
+                let isSupported = supported.contains(capability)
                 VStack(alignment: .leading, spacing: 2) {
                     Toggle(isOn: Binding(
-                        get: { includedByGitHub || agent.isEnabled(capability) },
+                        get: { isSupported && (includedByGitHub || agent.isEnabled(capability)) },
                         set: { agent.set(capability, to: $0) }
                     )) {
                         HStack(spacing: 6) {
@@ -431,7 +519,7 @@ private struct AgentAccountCard: View {
                         }
                     }
                     .toggleStyle(.switch)
-                    .disabled(includedByGitHub)
+                    .disabled(includedByGitHub || !isSupported)
                     Text(includedByGitHub ? "On because GitHub full access is on." : detail(capability))
                         .font(.caption)
                         .foregroundStyle(.secondary)

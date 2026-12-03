@@ -10,6 +10,9 @@ A native macOS app (SwiftUI, Swift 5 language mode, macOS 13+). The owner and AI
 
 - **Grok** through the Grok command-line tool (`grok -p ... --output-format streaming-json`).
 - **Codex** through the Codex command-line tool (`codex exec --json`).
+- **Claude** through Claude Code (`claude --print --output-format json`).
+- **Vibe** through Mistral Vibe (`vibe -p`, prompt on stdin, `--output-dir` for the session id).
+- **Devin** through Devin for Terminal (`devin -p --prompt-file`, the local agent, not a cloud session).
 
 GitHub is an account, not an agent: the Accounts screen can sign in and out of it through `gh`.
 
@@ -41,6 +44,13 @@ scripts/
   arguments and parsing, and the loop that answers notes.
 - `CommsDeckCore/CodexCLI.swift`, `CodexTurn.swift`, `CodexSandbox.swift`, `CodexDispatcher.swift`:
   the same for Codex.
+- `CommsDeckCore/CLISeatDispatcher.swift`: the inbox loop shared by Vibe and Devin. Each seat supplies a
+  `SeatTurnEngine` (arguments and output); sessions are saved by `SeatSessionStore`.
+- `CommsDeckCore/VibeCLI.swift`, `DevinCLI.swift`: the two engines. Sign-in belongs to each CLI. Vibe's
+  `vibe --setup` is interactive, so the Accounts card opens it in Terminal and Vibe has no sign-out. Devin
+  uses `devin auth login|status|logout`. Neither seat offers the memory switch; the status block lists it
+  as not available (`AgentBriefing.supportedCapabilities`). Their status block does not claim a workspace
+  limit (`limitsWorkspace: false`), because nothing enforces one for these CLIs.
 - `CommsDeckCore/GitHubCLI.swift`, `CommsDeck/GitHubCard.swift`: GitHub sign-in through `gh`. It reuses
   `GrokLoginSession`, which parses the one-time code and link for all three CLIs.
 - `CommsDeckCore/GitRunner.swift`, `GitParsing.swift`, `GitRepository.swift`, `RepositoryStore.swift`: the
@@ -166,5 +176,12 @@ Overrides used by the self-checks: `COMMS_DECK_HOME`, `COMMS_DECK_GROK_HOME`, `C
     read the keychain. The self-checks cover the arguments, the profile file and PATH. Nobody has checked
     that gh can read its keychain token inside Codex's sandbox, or that Grok runs `gh` through Bash.
     Check both by turning the switch on and asking each agent for `gh auth status`.
+15. **Vibe and Devin not run live.** Neither CLI was installed when the seats were written. The arguments
+    and parsing follow the official docs and the Vibe source (github.com/mistralai/mistral-vibe), and are
+    checked against fake CLIs. Check with real accounts: Vibe's keychain detection (`security
+    find-generic-password -s ai.mistral.vibe -a MISTRAL_API_KEY`, which may not cover a Mistral-account
+    OIDC sign-in), `--resume` with `-p`; Devin's `auth status` wording and exit code, whether `auth login`
+    prints a link the sign-in parser can show, whether `--config` permission rules (including `Fetch(*)`
+    and `mcp__*`) are honoured in print mode, and how print mode handles a tool that would need approval.
 14. **GitHub sign-in is shared with agents.** An agent with shell access can use it. A narrower token or a
     separate machine account would be safer; not built.

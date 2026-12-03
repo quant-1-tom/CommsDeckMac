@@ -24,6 +24,12 @@ public protocol AgentCLI: Sendable {
     /// The arguments that start a browser sign-in.
     var loginArguments: [String] { get }
 
+    /// Whether sign-in has to run in Terminal. See the default in the extension.
+    var signsInThroughTerminal: Bool { get }
+
+    /// Whether the CLI can sign out. See the default in the extension.
+    var canSignOut: Bool { get }
+
     /// Builds a configured, not yet started, `Process` for `arguments`.
     func makeProcess(arguments: [String], extraEnvironment: [String: String]) -> Process
 
@@ -39,6 +45,13 @@ public extension AgentCLI {
 
     /// Grok and Codex both sign in with `login --device-auth`.
     var loginArguments: [String] { ["login", "--device-auth"] }
+
+    /// True when sign-in is an interactive screen that has to run in Terminal, so the
+    /// app opens Terminal with `loginArguments` instead of following the output itself.
+    var signsInThroughTerminal: Bool { false }
+
+    /// False when the CLI has no sign-out command, so the app does not offer one.
+    var canSignOut: Bool { true }
 
     /// A process for `arguments` with no extra environment.
     func makeProcess(arguments: [String]) -> Process {
