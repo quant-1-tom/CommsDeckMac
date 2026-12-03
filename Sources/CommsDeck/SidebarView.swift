@@ -73,7 +73,7 @@ struct SidebarView: View {
                 .foregroundStyle(.secondary)
                 .padding(.horizontal, 6)
 
-            ForEach(DeckSection.allCases) { section in
+            ForEach(DeckSection.allCases.filter { $0 != .system }) { section in
                 let isSelected = (model.selectedSection == section && model.focusedSeatID == nil)
                 Button {
                     model.selectSection(section)

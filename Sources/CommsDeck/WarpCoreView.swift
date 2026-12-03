@@ -20,7 +20,7 @@ struct WarpCoreView: View {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("Warp Core")
                         .font(.title2.bold())
-                    Text("Planets are agents. Moons are waiting notes. Comets are messages.")
+                    Text("Agents orbit the core. Closer ones lap the further ones.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -83,13 +83,11 @@ struct WarpCoreView: View {
         TimelineView(.animation) { timeline in
             GeometryReader { geo in
                 let time = timeline.date.timeIntervalSinceReferenceDate
-                let layout = ReactorLayout(scene: scene, size: geo.size)
+                let layout = ReactorLayout(scene: scene, size: geo.size, time: time)
                 Canvas { context, _ in
-                    drawStars(in: context, layout: layout, time: time)
-                    drawBroadcast(in: context, layout: layout, time: time)
-                    drawComets(in: context, layout: layout, time: time)
+                    drawStars(in: context, layout: layout)
                     drawCore(in: context, layout: layout, time: time)
-                    drawPlanets(in: context, layout: layout, time: time)
+                    drawPlanets(in: context, layout: layout)
                 }
                 .onTapGesture { location in
                     if let id = layout.planetID(near: location) {
@@ -146,11 +144,9 @@ struct WarpCoreView: View {
         )
     }
 
-    private func drawStars(in context: GraphicsContext, layout: ReactorLayout, time: TimeInterval) {
-        let warp = scene.broadcasts.isEmpty ? 0.0 : 1.0
+    private func drawStars(in context: GraphicsContext, layout: ReactorLayout) {
         for (index, star) in ReactorLayout.stars.enumerated() {
-            let stretch = 1 + warp * (0.35 + 0.15 * sin(time * 3 + Double(index)))
-            let point = layout.place(x: star.x * stretch, y: star.y * stretch)
+            let point = layout.place(x: star.x, y: star.y)
             let size = 1.2 + CGFloat(index % 3) * 0.6
             let rect = CGRect(x: point.x - size / 2, y: point.y - size / 2, width: size, height: size)
             context.fill(Path(ellipseIn: rect), with: .color(.white.opacity(0.35)))
@@ -175,101 +171,17 @@ struct WarpCoreView: View {
         )
     }
 
-    private func drawPlanets(in context: GraphicsContext, layout: ReactorLayout, time: TimeInterval) {
+    private func drawPlanets(in context: GraphicsContext, layout: ReactorLayout) {
         for planet in scene.planets {
-            let center = layout.place(planet.position)
+            guard let center = layout.planets.first(where: { $0.id == planet.id })?.center else { continue }
             let color = DeckTheme.seatColor(planet.id).opacity(0.35 + 0.65 * planet.brightness)
             let radius: CGFloat = 15
-            if planet.moonCount > 0 {
-                var arc = Path()
-                let span = min(Double(planet.moonCount), 6) / 6 * 2 * Double.pi
-                arc.addArc(
-                    center: center,
-                    radius: radius + 11,
-                    startAngle: .radians(-.pi / 2),
-                    endAngle: .radians(-.pi / 2 + span),
-                    clockwise: false
-                )
-                context.stroke(arc, with: .color(color), style: StrokeStyle(lineWidth: 2, lineCap: .round))
-            }
-            if planet.showsWorkingRing {
-                let ring = CGRect(x: center.x - radius - 7, y: center.y - radius - 7, width: (radius + 7) * 2, height: (radius + 7) * 2)
-                context.stroke(
-                    Path(ellipseIn: ring),
-                    with: .color(color),
-                    style: StrokeStyle(lineWidth: 1.5, dash: [4, 4], dashPhase: CGFloat(time * 18))
-                )
-            }
             let body = CGRect(x: center.x - radius, y: center.y - radius, width: radius * 2, height: radius * 2)
             context.fill(Path(ellipseIn: body), with: .color(color))
             if model.focusedSeatID == planet.id {
                 context.stroke(Path(ellipseIn: body.insetBy(dx: -3, dy: -3)), with: .color(.white.opacity(0.8)), lineWidth: 1)
             }
-            let moons = min(planet.moonCount, 6)
-            if moons > 0 {
-                for index in 0..<moons {
-                    let angle = time * 0.7 + (2 * Double.pi * Double(index) / Double(moons))
-                    let orbit = radius + 18
-                    let moon = CGPoint(
-                        x: center.x + CGFloat(cos(angle)) * orbit,
-                        y: center.y + CGFloat(sin(angle)) * orbit
-                    )
-                    let dot = CGRect(x: moon.x - 2.5, y: moon.y - 2.5, width: 5, height: 5)
-                    context.fill(Path(ellipseIn: dot), with: .color(.white.opacity(0.85)))
-                }
-            }
         }
-    }
-
-    private func drawComets(in context: GraphicsContext, layout: ReactorLayout, time: TimeInterval) {
-        for (index, comet) in scene.comets.enumerated() {
-            let points = comet.path.map { layout.place($0) }
-            guard points.count >= 2 else { continue }
-            var path = Path()
-            path.move(to: points[0])
-            for point in points.dropFirst() { path.addLine(to: point) }
-            context.stroke(path, with: .color(.white.opacity(0.28)), style: StrokeStyle(lineWidth: 1, lineCap: .round))
-            let head = point(along: points, fraction: (time * 0.22 + Double(index) * 0.17).truncatingRemainder(dividingBy: 1))
-            let dot = CGRect(x: head.x - 3, y: head.y - 3, width: 6, height: 6)
-            context.fill(Path(ellipseIn: dot), with: .color(.white))
-        }
-    }
-
-    private func drawBroadcast(in context: GraphicsContext, layout: ReactorLayout, time: TimeInterval) {
-        guard let broadcast = scene.broadcasts.last else { return }
-        let origin = layout.place(broadcast.origin)
-        for index in 0..<16 {
-            let angle = (2 * Double.pi * Double(index) / 16) + time * 0.4
-            let length = layout.orbit * (0.55 + 0.2 * sin(time * 2 + Double(index)))
-            var ray = Path()
-            ray.move(to: origin)
-            ray.addLine(to: CGPoint(
-                x: origin.x + CGFloat(cos(angle)) * length,
-                y: origin.y + CGFloat(sin(angle)) * length
-            ))
-            context.stroke(ray, with: .color(DeckTheme.brandPurple.opacity(0.28)), lineWidth: 1)
-        }
-    }
-
-    private func point(along points: [CGPoint], fraction: Double) -> CGPoint {
-        var lengths: [CGFloat] = [0]
-        for index in 1..<points.count {
-            let dx = points[index].x - points[index - 1].x
-            let dy = points[index].y - points[index - 1].y
-            lengths.append(lengths[index - 1] + hypot(dx, dy))
-        }
-        let total = lengths.last ?? 0
-        guard total > 0 else { return points[0] }
-        let target = total * CGFloat(fraction)
-        for index in 1..<points.count where lengths[index] >= target {
-            let span = lengths[index] - lengths[index - 1]
-            let t = span > 0 ? (target - lengths[index - 1]) / span : 0
-            return CGPoint(
-                x: points[index - 1].x + (points[index].x - points[index - 1].x) * t,
-                y: points[index - 1].y + (points[index].y - points[index - 1].y) * t
-            )
-        }
-        return points[points.count - 1]
     }
 }
 
@@ -286,18 +198,26 @@ private struct ReactorLayout {
         return (cos(angle) * radius, sin(angle) * radius)
     }
 
-    init(scene: WarpCoreScene, size: CGSize) {
+    init(scene: WarpCoreScene, size: CGSize, time: TimeInterval) {
         let center = CGPoint(x: size.width / 2, y: size.height / 2)
         let orbit = min(size.width, size.height) * 0.34
         self.center = center
         self.orbit = orbit
         coreRadius = min(size.width, size.height) * 0.045
-        planets = scene.planets.map { planet in
-            (
+        let count = scene.planets.count
+        planets = scene.planets.enumerated().map { index, planet in
+            // Wider orbits are slower, as with a body falling around a single mass.
+            let span = Double(max(count - 1, 1))
+            let semiMajor = 0.58 + 0.36 * Double(index) / span
+            let eccentricity = 0.05 + 0.025 * Double(index % 3)
+            let meanMotion = 0.22 / pow(semiMajor, 1.5)
+            let anomaly = planet.angle + meanMotion * time
+            let radius = semiMajor * (1 - eccentricity * cos(anomaly))
+            return (
                 planet.id,
                 CGPoint(
-                    x: center.x + CGFloat(planet.position.x) * orbit,
-                    y: center.y + CGFloat(planet.position.y) * orbit
+                    x: center.x + CGFloat(cos(anomaly) * radius) * orbit,
+                    y: center.y + CGFloat(sin(anomaly) * radius) * orbit
                 )
             )
         }
