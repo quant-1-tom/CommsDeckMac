@@ -542,14 +542,46 @@ final class GitHubModel: ObservableObject {
             perform("Pulling…", success: "Pulled the latest commits.") { try $0.pull() }
         case .push, .publish:
             let kind = releaseKind
-            perform(hasUpstream ? "Pushing…" : "Publishing…", then: { [weak self] (version: String?) in
-                let done = hasUpstream ? "Pushed." : "Published \(branch) to GitHub."
-                self?.notice = GitNotice(text: version.map { "Pushed version \($0)." } ?? done, isError: false)
+            let willRelease = repositoryVersion != nil && githubRemote != nil
+            let busyLabel: String
+            if willRelease {
+                busyLabel = hasUpstream ? "Pushing and releasing…" : "Publishing and releasing…"
+            } else {
+                busyLabel = hasUpstream ? "Pushing…" : "Publishing…"
+            }
+            struct PushResult: Sendable {
+                let version: String?
+                let releaseURL: URL?
+                let releaseError: String?
+            }
+            perform(busyLabel, then: { [weak self] (result: PushResult) in
+                if let version = result.version, let releaseError = result.releaseError {
+                    self?.notice = GitNotice(
+                        text: "Pushed version \(version), but the GitHub release failed: \(releaseError)",
+                        isError: true
+                    )
+                } else if let version = result.version, let url = result.releaseURL {
+                    self?.notice = GitNotice(text: "Pushed and released version \(version).", isError: false, url: url)
+                } else if let version = result.version {
+                    self?.notice = GitNotice(text: "Pushed version \(version).", isError: false)
+                } else {
+                    let done = hasUpstream ? "Pushed." : "Published \(branch) to GitHub."
+                    self?.notice = GitNotice(text: done, isError: false)
+                }
             }) { repo in
                 // The version is raised and committed first, so the push sends it too.
                 let version = try repo.bumpVersion(kind)
                 try repo.push(branch: branch, hasUpstream: hasUpstream)
-                return version
+                guard let version else {
+                    return PushResult(version: nil, releaseURL: nil, releaseError: nil)
+                }
+                do {
+                    let url = try repo.publishRelease(version: version, branch: branch)
+                    return PushResult(version: version, releaseURL: url, releaseError: nil)
+                } catch {
+                    let message = (error as? GitError)?.message ?? error.localizedDescription
+                    return PushResult(version: version, releaseURL: nil, releaseError: message)
+                }
             }
         }
     }

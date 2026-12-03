@@ -123,6 +123,65 @@ let versionChecks: [Check] = [
         let none = AgentBriefing(seat: "codex", otherAgents: [], policy: .allOff, workspacePath: "/tmp/ws").statusBlock()
         try expect(none.contains("none."), "no repositories said so")
     },
+
+    Check(name: "version change: publishRelease skips non-GitHub remotes and attaches built release files for GitHub remotes") {
+        isolateGitForVersionChecks()
+        defer { restoreGitForVersionChecks() }
+        let base = try makeFolder("release")
+        defer { try? FileManager.default.removeItem(at: base) }
+
+        // Fake `gh` binary that records its arguments and prints a release URL.
+        let ghHome = base.appendingPathComponent("gh-home", isDirectory: true)
+        let ghBin = ghHome.appendingPathComponent("bin", isDirectory: true)
+        try FileManager.default.createDirectory(at: ghBin, withIntermediateDirectories: true)
+        let argsLog = base.appendingPathComponent("gh-args.txt")
+        let fakeGH = ghBin.appendingPathComponent("gh")
+        let ghScript = """
+        #!/bin/bash
+        printf '%s\\n' "$@" > "\(argsLog.path)"
+        echo "https://github.com/example/demo/releases/tag/$3"
+        """
+        try ghScript.write(to: fakeGH, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: fakeGH.path)
+
+        let runner = GitRunner(gh: GitHubCLI(home: ghHome))
+        let work = base.appendingPathComponent("work", isDirectory: true)
+        try FileManager.default.createDirectory(at: work, withIntermediateDirectories: true)
+        _ = runner.run(["init", "-q", "--template=", "-b", "main"], in: work)
+        let repo = try GitRepository.locate(work, runner: runner)
+
+        // Non-GitHub remote: no release is created.
+        _ = runner.run(["remote", "add", "origin", "/tmp/not-github.git"], in: repo.root)
+        let skipped = try repo.publishRelease(version: "0.4.1", branch: "main")
+        try expect(skipped == nil, "non-GitHub remote skips release")
+        try expect(!FileManager.default.fileExists(atPath: argsLog.path), "gh was not called")
+
+        // GitHub remote without a build script: creates a release without assets.
+        _ = runner.run(["remote", "set-url", "origin", "https://github.com/example/demo.git"], in: repo.root)
+        let plainURL = try repo.publishRelease(version: "0.4.1", branch: "main")
+        try expectEqual(plainURL?.absoluteString, "https://github.com/example/demo/releases/tag/v0.4.1", "release URL returned")
+        let plainArgs = try String(contentsOf: argsLog, encoding: .utf8)
+        try expect(plainArgs.contains("release\ncreate\nv0.4.1\n--target\nmain\n--title\nv0.4.1\n--generate-notes"), "plain release args")
+
+        // With scripts/build-release.sh: runs it and attaches the DMG and checksum.
+        let scriptsDir = repo.root.appendingPathComponent("scripts", isDirectory: true)
+        try FileManager.default.createDirectory(at: scriptsDir, withIntermediateDirectories: true)
+        let buildScript = scriptsDir.appendingPathComponent("build-release.sh")
+        let fakeBuild = """
+        #!/bin/bash
+        mkdir -p dist
+        echo dmg > dist/CommsDeck-0.4.1.dmg
+        echo sha > dist/CommsDeck-0.4.1.dmg.sha256
+        """
+        try fakeBuild.write(to: buildScript, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: buildScript.path)
+
+        let builtURL = try repo.publishRelease(version: "0.4.1", branch: "main")
+        try expectEqual(builtURL?.absoluteString, "https://github.com/example/demo/releases/tag/v0.4.1", "built release URL returned")
+        let builtArgs = try String(contentsOf: argsLog, encoding: .utf8)
+        try expect(builtArgs.contains("CommsDeck-0.4.1.dmg"), "DMG attached")
+        try expect(builtArgs.contains("CommsDeck-0.4.1.dmg.sha256"), "checksum attached")
+    },
 ]
 
 private func isolateGitForVersionChecks() {

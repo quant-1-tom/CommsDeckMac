@@ -248,6 +248,56 @@ public struct GitRepository: Sendable {
         }
     }
 
+    /// Publishes a GitHub release for `version` targeting `branch`.
+    /// When `scripts/build-release.sh` is present, runs it first and attaches the built disk image
+    /// and checksum so the in-app updater can install the release. Returns the release URL, or
+    /// `nil` when the repository has no GitHub remote.
+    public func publishRelease(version: String, branch: String) throws -> URL? {
+        guard remoteURL().flatMap(GitHubRemote.parse) != nil else { return nil }
+        let tag = "v\(version)"
+        var assets: [String] = []
+
+        let script = root.appendingPathComponent("scripts/build-release.sh")
+        if FileManager.default.isExecutableFile(atPath: script.path) {
+            try runReleaseBuildScript(script)
+            assets = try releaseAssetPaths(version: version)
+        }
+
+        let title = assets.isEmpty ? tag : "Comms Deck \(version)"
+        var arguments = ["release", "create", tag, "--target", branch, "--title", title, "--generate-notes"]
+        arguments.append(contentsOf: assets)
+        let output = try performGitHub(arguments, timeout: 300)
+        let lastLine = output.split(whereSeparator: \.isNewline).last.map(String.init)?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return URL(string: lastLine).flatMap { $0.scheme == "https" ? $0 : nil }
+    }
+
+    private func runReleaseBuildScript(_ script: URL) throws {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/bash")
+        process.arguments = [script.path]
+        process.currentDirectoryURL = root
+        var environment = ProcessInfo.processInfo.environment
+        environment["SWIFTPM_FLAGS"] = "--disable-sandbox"
+        process.environment = environment
+        process.standardInput = FileHandle.nullDevice
+        let output = ProcessRunner.run(process, timeout: 600)
+        guard output.status == 0, !output.timedOut else {
+            throw GitError.from(output)
+        }
+    }
+
+    private func releaseAssetPaths(version: String) throws -> [String] {
+        let dist = root.appendingPathComponent("dist", isDirectory: true)
+        let dmg = dist.appendingPathComponent("CommsDeck-\(version).dmg")
+        let sha = dist.appendingPathComponent("CommsDeck-\(version).dmg.sha256")
+        let fileManager = FileManager.default
+        guard fileManager.fileExists(atPath: dmg.path), fileManager.fileExists(atPath: sha.path) else {
+            throw GitError("The release build finished without creating CommsDeck-\(version).dmg and its checksum.")
+        }
+        return [dmg.path, sha.path]
+    }
+
     // MARK: - Pull requests (through gh)
 
     public func pullRequests() throws -> [PullRequest] {
