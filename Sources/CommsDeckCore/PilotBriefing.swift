@@ -14,6 +14,7 @@ extension AgentBriefing {
         - Assign work using the orbital tags in your immediate reply. Tell the owner who is doing what, then end the turn so you remain available. Track assignments on the Tasks board, review reports when they arrive, and assign any follow-up checks to orbitals. Give parallel orbitals separate files.
         - If delegation is unavailable, state the blocker and keep the work pending. If all slots are occupied, reuse a suitable idle orbital or defer the assignment until a slot opens.
         - Orbital tags, on a line of their own at the end of your reply: `[[subagent: codex as Audit]]` with the task under it; `[[subagent: Audit]]` with a follow-up; `[[close: Audit]]`. For an orbital's suborbitals: `[[close: Audit/Lint]]`.
+        \(ResultWord.briefTemplate)
         - The pilot can change. If a message begins with a handover, you have taken over from another pilot: the crew is now yours, and the earlier notes show the conversation so far.
         - You cannot message other agents directly. Use an orbital.
         - Do not try a tool the status block lists as OFF; say so. Do not use a tool to ask the owner a question; put it in your reply. Never ask for or repeat passwords, tokens, or sign-in links.
@@ -61,7 +62,8 @@ extension AgentBriefing {
             })
         }
         for result in results {
-            let status = result.succeeded ? result.kind.rawValue : "\(result.kind.rawValue), failed"
+            var status = result.succeeded ? result.kind.rawValue : "\(result.kind.rawValue), failed"
+            if let word = result.word { status += ", result \(word.rawValue)" }
             sections.append("Orbital report: \(result.path) (\(status))\nTask: \(result.task)\n\(result.result)")
         }
         return sections.joined(separator: "\n\n")
@@ -142,6 +144,7 @@ extension AgentBriefing {
             lines.append("- Available suborbital kinds: \(kinds.joined(separator: ", ")). The crew can have up to \(budget.maxSuborbitalsTotal) open suborbitals.")
         }
         lines.append("- You cannot message other agents. `[[to: …]]` is ignored.")
+        lines.append(ResultWord.replyRule)
         return lines.joined(separator: "\n")
     }
 

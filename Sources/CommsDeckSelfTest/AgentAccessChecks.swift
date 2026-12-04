@@ -73,6 +73,26 @@ let agentAccessChecks: [Check] = [
         try expect(!request.cliArguments().contains("--add-dir"), "Grok off")
     },
 
+    Check(name: "desktop: a resumed Grok turn never sends --add-dir with --resume, which the CLI refuses") {
+        let desktop = URL(fileURLWithPath: "/Users/someone/Desktop")
+        var admin = AgentToolPolicy.allOff
+        admin.set(AgentSwitch.administrator, to: true)
+        for policy in [admin, .allOff] {
+            var request = GrokTurnRequest(prompt: "p", rules: "r", sessionID: "s", isNewSession: false,
+                                          workspace: URL(fileURLWithPath: "/w"), policy: policy)
+            request.desktop = desktop
+            let resumed = request.cliArguments()
+            try expectEqual(argument(after: "-r", in: resumed), "s", "resumes the session: \(resumed)")
+            try expect(!resumed.contains("--add-dir"), "no --add-dir on resume: \(resumed)")
+            try expectEqual(argument(after: "--cwd", in: resumed), "/w", "workspace still the working directory")
+        }
+        var fresh = GrokTurnRequest(prompt: "p", rules: "r", sessionID: "s", isNewSession: true,
+                                    workspace: URL(fileURLWithPath: "/w"), policy: admin)
+        fresh.desktop = desktop
+        try expectEqual(argument(after: "--add-dir", in: fresh.cliArguments()), desktop.path, "a new session still gets the Desktop")
+        try expect(!fresh.cliArguments().contains("-r"), "a new session does not resume")
+    },
+
     Check(name: "desktop: Codex uses a profile where the Desktop is writable, and only with the Desktop on") {
         var admin = AgentToolPolicy.allOff
         admin.set(AgentSwitch.administrator, to: true)

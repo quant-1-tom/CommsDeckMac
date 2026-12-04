@@ -110,7 +110,9 @@ public struct GrokTurnRequest: Sendable {
             "--sandbox", GrokSessionStore.sandboxSetting,
             "--rules", rules,
         ]
-        if policy.grantsDesktop && policy.allowsAnyTool {
+        // The CLI refuses `--add-dir` with `-r`: a resumed session keeps the folders it was
+        // created with (`grok help`), so the Desktop is only added when the session starts.
+        if isNewSession && policy.grantsDesktop && policy.allowsAnyTool {
             arguments += ["--add-dir", desktop.path]
         }
         arguments += policy.cliArguments()

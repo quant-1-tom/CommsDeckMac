@@ -210,6 +210,7 @@ public struct AgentBriefing: Sendable {
             "- You cannot message other agents or start sub-agents. [[to: …]] and [[subagent: …]] blocks are ignored.",
             "- Do not try a tool the task lists as OFF. Say plainly that you could not do that part.",
             "- Never ask for or repeat passwords, tokens, or sign-in links.",
+            ResultWord.replyRule,
         ].joined(separator: "\n")
     }
 

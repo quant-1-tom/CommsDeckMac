@@ -272,10 +272,14 @@ public struct SubagentResult: Codable, Equatable, Sendable {
     /// Whether it should start a turn of its reader. False for interim results.
     public var wakes: Bool
     public var kind: SubagentResultKind
+    /// PASSED, FAILED, TIMEOUT or CANCELLED. The runner's word for a timeout or cancel; nil if the agent gave none.
+    public var word: ResultWord?
 
     init(subagentID: String, name: String, target: String, task: String, result: String, succeeded: Bool,
          replyTo: String, hops: Int, attempts: Int = 0,
-         level: Int = 1, path: String? = nil, wakes: Bool = true, kind: SubagentResultKind = .final) {
+         level: Int = 1, path: String? = nil, wakes: Bool = true, kind: SubagentResultKind = .final,
+         word: ResultWord? = nil) {
+        self.word = word
         self.subagentID = subagentID
         self.name = name
         self.target = target
@@ -293,7 +297,7 @@ public struct SubagentResult: Codable, Equatable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case subagentID, name, target, task, result, succeeded, replyTo, hops, attempts
-        case level, path, wakes, kind
+        case level, path, wakes, kind, word
     }
 
     /// Results from before the tree are final, waking, level-1 results.
@@ -312,6 +316,7 @@ public struct SubagentResult: Codable, Equatable, Sendable {
         path = try c.decodeIfPresent(String.self, forKey: .path) ?? name
         wakes = try c.decodeIfPresent(Bool.self, forKey: .wakes) ?? true
         kind = try c.decodeIfPresent(SubagentResultKind.self, forKey: .kind) ?? .final
+        word = try c.decodeIfPresent(ResultWord.self, forKey: .word)
     }
 }
 
@@ -697,6 +702,7 @@ public struct SubagentStore: Sendable {
         guard var agent = get(id: id), agent.status == .working, agent.token == accepted.token else { return }
         let text: String
         let succeeded: Bool
+        var runnerWord: ResultWord?
         switch outcome {
         case .success(let output):
             text = output.text.count > Subagents.maxResultCharacters
@@ -707,7 +713,9 @@ public struct SubagentStore: Sendable {
         case .failure(let failure):
             text = "Failed: \(failure.message)"
             succeeded = false
+            runnerWord = failure.word
         }
+        let word = ResultWord.resolve(text: text, succeeded: succeeded, runner: runnerWord)
 
         var kind = SubagentResultKind.final
         if agent.parentRef == .pilot {
@@ -718,7 +726,8 @@ public struct SubagentStore: Sendable {
         let result = SubagentResult(
             subagentID: id, name: agent.name, target: agent.target, task: accepted.task, result: text,
             succeeded: succeeded, replyTo: agent.replyTo,
-            hops: agent.hops, level: agent.level, path: agent.path, wakes: kind != .interim, kind: kind
+            hops: agent.hops, level: agent.level, path: agent.path, wakes: kind != .interim, kind: kind,
+            word: word
         )
         writeResult(result, queue: agent.resultQueue, now: now)
 

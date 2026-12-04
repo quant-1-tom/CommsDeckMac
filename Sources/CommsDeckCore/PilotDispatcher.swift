@@ -114,7 +114,8 @@ struct PilotDispatcher {
             switch result {
             case .success(let output):
                 let policy = AgentToolStore(root: mailbox.root).load(seat: seat)
-                let taskReply = PilotTaskUpdate.extract(from: AgentNotes.removingAddressedNotes(output.text))
+                // Every tag is read from the whole reply; `[[to:]]` markers are removed afterwards.
+                let taskReply = PilotTaskUpdate.extract(from: output.text)
                 var invalidTasks = taskReply.invalid
                 var taskNotice = ""
                 do {
@@ -136,7 +137,7 @@ struct PilotDispatcher {
                 }
                 let reply = SubagentHub.reply(taskReply.text, hub: hub,
                                               caller: .pilot(seat: seat), callerPolicy: policy)
-                let extracted = VersionChange.extractTag(from: reply)
+                let extracted = VersionChange.extractTag(from: AgentNotes.removingAddressedNotes(reply))
                 if let change = extracted.change { try? VersionChangeStore(root: mailbox.root).save(change) }
                 let text = String(extracted.text.prefix(CodexDispatcher.maxReplyCharacters))
                 let fallback = handoverPending ? "\(name) has taken over as Pilot." : "I’ll continue coordinating the work."

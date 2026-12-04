@@ -71,10 +71,12 @@ public final class ClaudeDispatcher: SeatTurnDispatcher, SubagentExecutor, @unch
                 let (outcome, activity, usage) = runTurn(
                     prompt: prompt, briefing: briefing, sessionID: nil,
                     timeout: ReplyTimeLimit.seconds(root: mailbox.root), onProgress: onProgress,
-                    rules: briefing.pilotRules()
+                    rules: briefing.pilotRules(), cancellation: cancellation
                 )
                 guard let text = outcome.text else {
-                    return .failure(SubagentFailure(outcome.timedOut ? "The reply timed out." : "Claude Code did not return an answer."))
+                    if cancellation.isCancelled { return .failure(SubagentFailure("The turn was stopped.", word: .cancelled)) }
+                    return .failure(SubagentFailure(outcome.timedOut ? "The reply timed out." : "Claude Code did not return an answer.",
+                                                    word: outcome.timedOut ? .timeout : nil))
                 }
                 let context = ContextUsageStore(root: mailbox.root)
                 if let usage { try? context.save(usage) } else { context.clear(seat: seatID) }
@@ -204,11 +206,14 @@ public final class ClaudeDispatcher: SeatTurnDispatcher, SubagentExecutor, @unch
             ClaudeCLI.replyArguments(rules: rules, policy: policy, sessionID: sessionID),
             timeout: ReplyTimeLimit.seconds(root: mailbox.root),
             input: prompt,
-            workingDirectory: scratch
+            workingDirectory: scratch,
+            cancellation: roleRequest?.cancellation
         ) { _ in }
         let reply = ClaudeCLI.interpret(output)
         if let text = reply.text { return .success(SubagentTurnOutput(text: text, sessionID: reply.sessionID ?? sessionID)) }
-        return .failure(SubagentFailure(reply.timedOut ? "Claude timed out." : "Claude Code did not return an answer."))
+        if output.cancelled { return .failure(SubagentFailure("Claude was stopped.", word: .cancelled)) }
+        return .failure(SubagentFailure(reply.timedOut ? "Claude timed out." : "Claude Code did not return an answer.",
+                                        word: reply.timedOut ? .timeout : nil))
     }
 
     /// One Claude Code turn. `sessionID` continues the saved conversation.

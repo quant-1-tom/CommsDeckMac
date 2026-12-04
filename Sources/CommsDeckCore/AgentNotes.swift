@@ -113,8 +113,12 @@ public enum AgentNotes {
         )
     }
 
+    /// Removes the `[[to:]]` markers but keeps every word, including text and tags after them.
     static func removingAddressedNotes(_ text: String) -> String {
-        splitBlocks(in: text).reply
+        let split = splitBlocks(in: text)
+        return ([split.reply] + split.blocks.map { $0.text.trimmingCharacters(in: .whitespacesAndNewlines) })
+            .filter { !$0.isEmpty }
+            .joined(separator: "\n\n")
     }
 
     private static func splitBlocks(in text: String) -> (reply: String, blocks: [(recipient: String, text: String)]) {

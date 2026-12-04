@@ -251,7 +251,12 @@ public struct SubagentTurnOutput: Equatable, Sendable {
 /// Why a sub-agent produced no answer.
 public struct SubagentFailure: Error, Equatable, Sendable {
     public var message: String
-    public init(_ message: String) { self.message = message }
+    /// Set by the runner when it knows why the turn ended (timeout or cancel).
+    public var word: ResultWord?
+    public init(_ message: String, word: ResultWord? = nil) {
+        self.message = message
+        self.word = word
+    }
 }
 
 /// What a sub-agent turn is for, so the executor can pick the rules and prompt.
@@ -279,15 +284,18 @@ public struct SubagentTurnRequest: Sendable {
     public let policy: AgentToolPolicy
     public let workspace: URL
     public let sessionID: String?
+    /// Cancelled when the agent is closed or stopped; the runner stops the CLI's process group.
+    public let cancellation: TurnCancellation?
 
     public init(role: SubagentRole, name: String, task: String, policy: AgentToolPolicy, workspace: URL,
-                sessionID: String?) {
+                sessionID: String?, cancellation: TurnCancellation? = nil) {
         self.role = role
         self.name = name
         self.task = task
         self.policy = policy
         self.workspace = workspace
         self.sessionID = sessionID
+        self.cancellation = cancellation
     }
 }
 
@@ -334,6 +342,8 @@ public final class SubagentHub: @unchecked Sendable {
     private let root: URL
     private let lock = NSLock()
     private var executors: [String: SubagentExecutor] = [:]
+    /// One stop token per running agent, so close and the stop button end its process.
+    private let running = TurnCancellationRegistry()
     /// Runs the work. Tests pass one that runs at once.
     private let schedule: (@escaping () -> Void) -> Void
 
@@ -516,6 +526,8 @@ public final class SubagentHub: @unchecked Sendable {
         }
         schedule { [self] in
             guard store.isCurrent(id: agent.id, token: accepted.token) else { return }
+            let cancellation = running.begin(agent.id)
+            defer { running.end(agent.id) }
             var outcome: Result<SubagentTurnOutput, SubagentFailure>
             switch turnSetup(for: agent) {
             case .failure(let failure):
@@ -530,8 +542,11 @@ public final class SubagentHub: @unchecked Sendable {
                 } else {
                     outcome = executor.runSubagentTurn(SubagentTurnRequest(
                         role: setup.role, name: agent.path, task: accepted.task, policy: setup.policy, workspace: folder,
-                        sessionID: current.sessionID
+                        sessionID: current.sessionID, cancellation: cancellation
                     ))
+                }
+                if cancellation.isCancelled, case .failure(let failure) = outcome {
+                    outcome = .failure(SubagentFailure(failure.message, word: .cancelled))
                 }
                 if case .success(var output) = outcome, store.isCurrent(id: agent.id, token: accepted.token) {
                     output.text = applyOwnTags(output.text, agent: agent, policy: setup.policy)
@@ -641,11 +656,22 @@ public final class SubagentHub: @unchecked Sendable {
         store.setPinned(id: id, pinned: pinned, now: now)
     }
 
+    /// Stops the running turn of one agent without closing it. Its result is recorded as CANCELLED.
+    public func cancel(id: String) {
+        running.cancel(id)
+    }
+
+    /// Whether the agent has a turn running that `cancel(id:)` can stop.
+    public func isRunning(id: String) -> Bool {
+        running.activeKeys.contains(id)
+    }
+
     /// Closes a sub-agent and its suborbitals, for the owner's ✕ and `[[close:]]`. A closed
     /// suborbital's orbital may then be free to wake. Close deletes history; expiry does not.
     @discardableResult
     public func close(id: String) -> (closed: [Subagent], children: Int) {
         let closed = store.closeCascade(id: id)
+        for agent in closed.closed { running.cancel(agent.id) }
         for agent in closed.closed {
             if case .orbital(let orbitalID) = agent.parentRef, !closed.closed.contains(where: { $0.id == orbitalID }) {
                 pump(orbitalID: orbitalID)
