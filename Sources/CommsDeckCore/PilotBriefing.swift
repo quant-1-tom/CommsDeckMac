@@ -26,6 +26,7 @@ extension AgentBriefing {
         var lines = ["[Comms Deck status for this message]"]
         lines += accessLines(includeLegacySubagents: false)
         lines += RepositoryContext.statusLines(repositories, showFolders: policy.allowsAnyTool, nextChange: nextVersionChange)
+        lines += taskBoardLines()
         if policy.isEnabled(.subagents) {
             let kinds = subagentKinds.map { "\(Seats.descriptor(for: $0).displayName) (`\($0)`)" }
             lines.append("Available orbital kinds: \(kinds.isEmpty ? "none" : kinds.joined(separator: ", ")).")
@@ -131,7 +132,7 @@ extension AgentBriefing {
         var briefing = self
         if !canLaunch { briefing.policy.set(AgentCapability.subagents, to: false) }
         let header = "[Comms Deck orbital task] Pilot: \(pilot). You: \(path), \(turnsLeft) of \(turnLimit) turns left."
-        return ([header] + briefing.accessLines(includeLegacySubagents: false) + ["", task]).joined(separator: "\n")
+        return ([header] + briefing.accessLines(includeLegacySubagents: false) + taskBoardLines() + ["", task]).joined(separator: "\n")
     }
 
     /// The standing rules for a suborbital.
@@ -148,7 +149,7 @@ extension AgentBriefing {
         var briefing = self
         briefing.policy.set(AgentCapability.subagents, to: false)
         let header = "[Comms Deck suborbital task] Orbital: \(orbital) (\(kind)). You: \(path), \(turnsLeft) of \(turnLimit) turns left."
-        return ([header] + briefing.accessLines(includeLegacySubagents: false) + ["", task]).joined(separator: "\n")
+        return ([header] + briefing.accessLines(includeLegacySubagents: false) + taskBoardLines() + ["", task]).joined(separator: "\n")
     }
 
     /// The task that wakes an orbital with its suborbitals' results.

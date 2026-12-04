@@ -130,6 +130,32 @@ let dispatchChecks: [Check] = [
 
     // MARK: Tool switches
 
+    Check(name: "dispatch: normal and delegated turns read the current Tasks board") {
+        try withDispatcher { mailbox, fake, dispatcher in
+            let store = CommsTaskStore(root: mailbox.root)
+            let task = CommsTask(id: "t1", title: "Verify the patch", detail: "Omitted board detail",
+                                 holder: Seats.owner, status: .todo, updated: "a")
+            try store.save([task])
+            _ = try mailbox.send(from: Seats.owner, to: GrokDispatcher.seat, text: "Check progress")
+            _ = dispatcher.processInbox()
+            let normal = value(after: "-p", in: fake.lastArguments) ?? ""
+            try expect(normal.contains("Current Tasks board (read-only)"), "board is in the prompt")
+            try expect(normal.contains("To do · \"Verify the patch\" · Held by \"Owner\""), "current task")
+            try expect(!normal.contains(task.detail) && !normal.contains(store.fileURL.path), "only board summary")
+            try expect(!(value(after: "--rules", in: fake.lastArguments) ?? "").contains(task.title), "turn-only context")
+
+            let updated = CommsTaskBoard.setting(.doing, of: task.id, in: [task], updated: "b")
+            try store.save(CommsTaskBoard.assigning("retired-seat", to: task.id, in: updated, updated: "c"))
+            let scratch = mailbox.root.appendingPathComponent("scratch", isDirectory: true)
+            try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
+            _ = try dispatcher.runSubagentTurn(task: "Check again", caller: "codex", policy: .allOff,
+                                               workspace: scratch, sessionID: nil).get()
+            let delegated = value(after: "-p", in: fake.lastArguments) ?? ""
+            try expect(delegated.contains("Doing · \"Verify the patch\" · Held by \"Retired-Seat\""), "fresh status and holder")
+            try expect(!delegated.contains("To do ·") && !delegated.contains(task.detail), "only fresh summary")
+        }
+    },
+
     Check(name: "tools: everything off denies every tool and turns memory off") {
         let policy = AgentToolPolicy.allOff
         let arguments = policy.cliArguments()

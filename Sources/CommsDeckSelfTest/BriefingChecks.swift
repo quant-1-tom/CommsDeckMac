@@ -44,6 +44,26 @@ private func briefingNote(
 }
 
 let briefingChecks: [Check] = [
+    Check(name: "briefing: Tasks board is concise and prioritizes open tasks") {
+        var briefing = crewBriefing()
+        let longTitle = String(repeating: "a", count: 160)
+        briefing.tasks = (1...12).map { index in
+            CommsTask(id: "done-\(index)", title: "Archived \(index)", detail: "", holder: "",
+                      status: .done, updated: "")
+        }
+        briefing.tasks.append(CommsTask(id: "open", title: "Active\n\(longTitle)", detail: "",
+                                        holder: "", status: .doing, updated: ""))
+        let prompt = briefing.orbitalPrompt(task: "Review", pilotSeat: "codex", path: "Audit",
+                                            turnsLeft: 1, turnLimit: 2, canLaunch: false)
+        try expect(prompt.contains("Doing · \"Active " + String(repeating: "a", count: 113) + "…\""),
+                   "long multiline titles stay on one bounded line")
+        try expect(prompt.contains("1 more on the board.") && !prompt.contains("Archived 12"),
+                   "open work is shown before completed tasks")
+        try expect(!prompt.contains("Held by"), "missing holders are omitted")
+        briefing.tasks = []
+        try expect(briefing.statusBlock().contains("Current Tasks board (read-only): empty."), "empty snapshot")
+    },
+
     Check(name: "briefing: pilot status shows the nested crew and current budget") {
         let tree = try briefingTree()
         let counter = CrewTurnCounter(treeTurnsUsed: 12, since: 0)

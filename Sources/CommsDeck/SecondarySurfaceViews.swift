@@ -94,50 +94,93 @@ struct SecondarySurfaceCenterView: View {
     // MARK: - Tasks Surface
 
     private var tasksOverview: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            Text("Tasks")
-                .font(.title2.bold())
-            Text("One staged change or to-do, held by one seat.")
-                .font(.callout)
-                .foregroundStyle(.secondary)
-
-            VStack(alignment: .leading, spacing: 8) {
-                TextField("Task", text: $model.newTaskTitle)
-                    .textFieldStyle(.roundedBorder)
-                TextField("Notes", text: $model.newTaskDetail)
-                    .textFieldStyle(.roundedBorder)
+        VStack(alignment: .leading, spacing: 22) {
+            VStack(alignment: .leading, spacing: 10) {
+                Text("New task")
+                    .font(.headline)
+                    .accessibilityAddTraits(.isHeader)
+                TextField("Task title", text: $model.newTaskTitle)
+                TextField("Notes (optional)", text: $model.newTaskDetail)
                 Button("Add task") { model.addTask() }
                     .buttonStyle(.borderedProminent)
                     .tint(DeckTheme.brandPurple)
                     .disabled(model.newTaskTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
+            .textFieldStyle(.roundedBorder)
+            .padding(14)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(taskCard)
 
             if model.tasks.isEmpty {
-                Text("No tasks yet.")
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
+                VStack(spacing: 8) {
+                    Image(systemName: "checklist")
+                        .font(.title2)
+                        .foregroundStyle(.secondary)
+                        .accessibilityHidden(true)
+                    Text("No tasks yet")
+                        .font(.headline)
+                    Text("Add a task above to start tracking work.")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                }
+                .multilineTextAlignment(.center)
+                .padding(24)
+                .frame(maxWidth: .infinity)
+                .background(taskCard)
             } else {
                 ForEach(TaskStage.allCases) { stage in
                     let items = model.tasks.filter { $0.status == stage }
                     if !items.isEmpty {
-                        Text(stage.title)
-                            .font(.headline)
-                        ForEach(items) { task in
-                            taskRow(task)
+                        VStack(alignment: .leading, spacing: 8) {
+                            taskStageHeading(stage, count: items.count)
+                            ForEach(items) { task in
+                                taskRow(task)
+                            }
                         }
                     }
                 }
             }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func taskStageHeading(_ stage: TaskStage, count: Int) -> some View {
+        let symbol: String
+        switch stage {
+        case .todo: symbol = "circle"
+        case .doing: symbol = "clock"
+        case .done: symbol = "checkmark.circle.fill"
+        }
+
+        return HStack(spacing: 8) {
+            Image(systemName: symbol)
+                .foregroundStyle(.secondary)
+                .accessibilityHidden(true)
+            Text(stage.title)
+            Text(count, format: .number)
+                .font(.caption.monospacedDigit())
+                .foregroundStyle(.secondary)
+        }
+        .font(.headline)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text(count == 1 ? "\(stage.title), 1 task" : "\(stage.title), \(count) tasks"))
+        .accessibilityAddTraits(.isHeader)
+    }
+
+    private var taskCard: some View {
+        let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
+        return shape.fill(DeckTheme.cardBackground)
+            .overlay(shape.strokeBorder(DeckTheme.subtleBorder, lineWidth: 1))
     }
 
     private func taskRow(_ task: CommsTask) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             Text(task.title)
                 .font(.subheadline.weight(.semibold))
+                .fixedSize(horizontal: false, vertical: true)
             if !task.detail.isEmpty {
                 Text(task.detail)
-                    .font(.caption)
+                    .font(.callout)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -164,14 +207,7 @@ struct SecondarySurfaceCenterView: View {
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(DeckTheme.cardBackground)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .stroke(DeckTheme.subtleBorder, lineWidth: 1)
-        )
+        .background(taskCard)
     }
 
     // MARK: - Flight Log Surface ("Control what leaves the Mac" — Slide 08)

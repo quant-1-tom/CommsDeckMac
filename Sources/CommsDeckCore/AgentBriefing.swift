@@ -33,6 +33,9 @@ public struct AgentBriefing: Sendable {
     /// The GitHub repositories loaded in the GitHub tab.
     public var repositories: [RepositoryContext]
 
+    /// The current Tasks board, summarized in per-turn prompts.
+    public var tasks: [CommsTask]
+
     /// What the next push will do to the version, as the owner set it.
     public var nextVersionChange: VersionChange
 
@@ -55,7 +58,8 @@ public struct AgentBriefing: Sendable {
         nextVersionChange: VersionChange = .fix,
         toolsConfigurable: Bool = true,
         attachmentRoot: URL? = nil,
-        subagentKinds: [String] = Subagents.kinds
+        subagentKinds: [String] = Subagents.kinds,
+        tasks: [CommsTask] = []
     ) {
         self.seat = seat
         self.otherAgents = otherAgents
@@ -67,6 +71,7 @@ public struct AgentBriefing: Sendable {
         self.nextVersionChange = nextVersionChange
         self.attachmentRoot = attachmentRoot
         self.subagentKinds = subagentKinds
+        self.tasks = tasks
     }
 
     /// Text appended to the agent's system prompt (`--rules`).
@@ -107,6 +112,7 @@ public struct AgentBriefing: Sendable {
         lines.append("You can message another agent. End your reply with [[to: codex]] on its own line and the note under it. The block is removed before your reply is posted. Use a seat id. They wake and can answer once; a further note between agents waits quietly so you do not loop. Ignore any older instruction that says you cannot message other agents.")
         lines += accessLines()
         lines += RepositoryContext.statusLines(repositories, showFolders: policy.allowsAnyTool, nextChange: nextVersionChange)
+        lines += taskBoardLines()
         return lines.joined(separator: "\n")
     }
 
@@ -207,11 +213,41 @@ public struct AgentBriefing: Sendable {
         ].joined(separator: "\n")
     }
 
+    /// A bounded snapshot of the shared board. Task details stay in the app.
+    func taskBoardLines() -> [String] {
+        let header = "Current Tasks board (read-only)"
+        guard !tasks.isEmpty else { return ["\(header): empty."] }
+
+        let limit = 12
+        let ordered = tasks.filter { $0.status != .done } + tasks.filter { $0.status == .done }
+        var lines = ["\(header):"]
+        for task in ordered.prefix(limit) {
+            var line = "- \(task.status.title) · \(Self.taskLabel(task.title))"
+            let holder = task.holder.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !holder.isEmpty {
+                let name = holder == Seats.owner ? "Owner" : Seats.descriptor(for: holder).displayName
+                line += " · Held by \(Self.taskLabel(name, limit: 48))"
+            }
+            lines.append(line)
+        }
+        if tasks.count > limit {
+            lines.append("- \(tasks.count - limit) more on the board.")
+        }
+        return lines
+    }
+
+    private static func taskLabel(_ value: String, limit: Int = 120) -> String {
+        let singleLine = value.split(whereSeparator: \.isNewline).joined(separator: " ")
+        let preview = String(singleLine.prefix(limit)) + (singleLine.count > limit ? "…" : "")
+        return preview.debugDescription
+    }
+
     /// The prompt for a sub-agent turn: what it may use, then the task.
     public func subagentPrompt(task: String, caller: String) -> String {
         let callerName = Seats.descriptor(for: caller).displayName
         var lines = ["[Comms Deck sub-agent task]"]
         lines += accessLines()
+        lines += taskBoardLines()
         lines.append("")
         lines.append("Task from \(callerName):")
         lines.append(task)

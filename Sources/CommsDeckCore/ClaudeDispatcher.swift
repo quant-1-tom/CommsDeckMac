@@ -42,7 +42,8 @@ public final class ClaudeDispatcher: SeatTurnDispatcher, SubagentExecutor, @unch
             repositories: RepositoryContext.load(root: mailbox.root),
             nextVersionChange: VersionChangeStore(root: mailbox.root).load(),
             attachmentRoot: mailbox.root,
-            subagentKinds: subagentHub?.registeredSeats ?? Subagents.kinds
+            subagentKinds: subagentHub?.registeredSeats ?? Subagents.kinds,
+            tasks: CommsTaskStore(root: mailbox.root).load()
         )
         briefing.subagents = subagentHub?.store.open(parent: seatID) ?? []
         return briefing
