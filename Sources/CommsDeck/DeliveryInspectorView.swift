@@ -20,6 +20,18 @@ struct DeliveryInspectorView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
+                AccountUsagePanel(model: model)
+                    .onAppear { model.refreshAccountUsage() }
+                    .task {
+                        // Every 5 minutes while the inspector is open.
+                        while !Task.isCancelled {
+                            try? await Task.sleep(nanoseconds: 300_000_000_000)
+                            guard !Task.isCancelled else { break }
+                            model.refreshAccountUsage()
+                        }
+                    }
+                Divider().overlay(DeckTheme.subtleBorder)
+
                 if let entry = model.selectedEntry {
                     noteInspectorHeader(entry)
                     Divider().overlay(DeckTheme.subtleBorder)

@@ -9,7 +9,7 @@
 import CommsDeckCore
 import SwiftUI
 
-/// Shows crew readiness and account usage above the Comms feed.
+/// Shows crew readiness above the Comms feed. Account usage is in the right-hand inspector.
 struct WarpCoreStrip: View {
     @ObservedObject var model: DeckViewModel
     @AppStorage("warpStripCollapsed") private var isCollapsed = false
@@ -42,42 +42,12 @@ struct WarpCoreStrip: View {
             .frame(height: 28)
 
             if !isCollapsed {
-                expandedContent
+                WarpCoreReactor(model: model, height: 240)
+                    .frame(maxWidth: .infinity)
                     .padding(.bottom, 8)
-                    .onAppear { model.refreshAccountUsage() }
-                    .task {
-                        while !Task.isCancelled {
-                            do {
-                                try await Task.sleep(nanoseconds: 300_000_000_000)
-                            } catch {
-                                break
-                            }
-                            guard !Task.isCancelled else { break }
-                            model.refreshAccountUsage()
-                        }
-                    }
             }
         }
         .padding(.horizontal, 14)
-    }
-
-    private var expandedContent: some View {
-        ViewThatFits {
-            HStack(alignment: .top, spacing: 10) {
-                WarpCoreReactor(model: model, height: 240)
-                    .frame(minWidth: 180, idealWidth: 180, maxWidth: .infinity)
-                accountUsage
-                    .frame(width: 300, height: 240)
-            }
-            accountUsage
-                .frame(height: 110)
-        }
-    }
-
-    private var accountUsage: some View {
-        ScrollView {
-            AccountUsagePanel(model: model)
-        }
     }
 }
 
