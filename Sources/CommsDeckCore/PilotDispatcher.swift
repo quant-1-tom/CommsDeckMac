@@ -114,14 +114,35 @@ struct PilotDispatcher {
             switch result {
             case .success(let output):
                 let policy = AgentToolStore(root: mailbox.root).load(seat: seat)
-                let reply = SubagentHub.reply(AgentNotes.removingAddressedNotes(output.text), hub: hub,
+                let taskReply = PilotTaskUpdate.extract(from: AgentNotes.removingAddressedNotes(output.text))
+                var invalidTasks = taskReply.invalid
+                var taskNotice = ""
+                do {
+                    let current = try pilot.whileCurrent(seat: seat, epoch: state.epoch) {
+                        guard !taskReply.updates.isEmpty else { return }
+                        try CommsTaskStore(root: mailbox.root).update { current in
+                            var tasks = current
+                            let timestamp = Mailbox.timestamp(for: Date())
+                            for update in taskReply.updates {
+                                if !update.apply(to: &tasks, at: timestamp) { invalidTasks += 1 }
+                            }
+                            return tasks
+                        }
+                    }
+                    guard current else { return .nothingToDo(heldPrivate: 0) }
+                    if invalidTasks > 0 { taskNotice = "Could not apply \(invalidTasks) invalid Tasks update(s)." }
+                } catch {
+                    taskNotice = "Could not save Pilot updates to Tasks."
+                }
+                let reply = SubagentHub.reply(taskReply.text, hub: hub,
                                               caller: .pilot(seat: seat), callerPolicy: policy)
                 let extracted = VersionChange.extractTag(from: reply)
                 if let change = extracted.change { try? VersionChangeStore(root: mailbox.root).save(change) }
                 let text = String(extracted.text.prefix(CodexDispatcher.maxReplyCharacters))
                 let fallback = handoverPending ? "\(name) has taken over as Pilot." : "I’ll continue coordinating the work."
                 let note = try mailbox.send(from: seat, to: Seats.owner, via: Seats.pilot,
-                                            text: text.isEmpty ? fallback : text)
+                                            text: [text.isEmpty && taskNotice.isEmpty ? fallback : text, taskNotice]
+                                                .filter { !$0.isEmpty }.joined(separator: "\n\n"))
                 if let trace = output.trace { try? TurnTraceStore(root: mailbox.root).save(trace, noteID: note.id) }
                 store.acknowledge(batch)
                 _ = try mailbox.take(for: Seats.pilot, takenBy: seat, where: { noteIDs.contains($0.id) })

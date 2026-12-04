@@ -83,6 +83,16 @@ public struct PilotStore: Sendable {
         Self.lock.withLock { readState() }
     }
 
+    /// Applies Pilot-only work while the role and epoch are still current.
+    func whileCurrent(seat: String, epoch: Int, perform: () throws -> Void) rethrows -> Bool {
+        try Self.lock.withLock {
+            let state = readState()
+            guard state.seat == seat, state.epoch == epoch else { return false }
+            try perform()
+            return true
+        }
+    }
+
     public func currentSeat() -> String? {
         load().seat
     }

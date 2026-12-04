@@ -204,34 +204,30 @@ final class DeckViewModel: ObservableObject {
 
     /// Adds the draft as a to-do held by the owner.
     func addTask() {
-        guard let updated = CommsTaskBoard.adding(
-            title: newTaskTitle,
-            detail: newTaskDetail,
-            holder: Seats.owner,
-            id: UUID().uuidString.lowercased(),
-            updated: Mailbox.timestamp(for: Date()),
-            to: tasks
-        ) else { return }
-        guard storeTasks(updated) else { return }
+        let id = UUID().uuidString.lowercased()
+        let timestamp = Mailbox.timestamp(for: Date())
+        guard storeTasks({ tasks in
+            CommsTaskBoard.adding(title: newTaskTitle, detail: newTaskDetail, holder: Seats.owner,
+                                  id: id, updated: timestamp, to: tasks) ?? tasks
+        }) else { return }
         newTaskTitle = ""
         newTaskDetail = ""
     }
 
     /// Gives a task to one seat. The previous holder is replaced.
     func assignTask(_ id: String, to holder: String) {
-        _ = storeTasks(CommsTaskBoard.assigning(holder, to: id, in: tasks, updated: Mailbox.timestamp(for: Date())))
+        storeTasks { CommsTaskBoard.assigning(holder, to: id, in: $0, updated: Mailbox.timestamp(for: Date())) }
     }
 
-    /// Moves a task between To do, Doing, and Done.
+    /// Moves a task between To do, Doing, and Completed.
     func setTaskStatus(_ id: String, _ status: TaskStage) {
-        _ = storeTasks(CommsTaskBoard.setting(status, of: id, in: tasks, updated: Mailbox.timestamp(for: Date())))
+        storeTasks { CommsTaskBoard.setting(status, of: id, in: $0, updated: Mailbox.timestamp(for: Date())) }
     }
 
     @discardableResult
-    private func storeTasks(_ updated: [CommsTask]) -> Bool {
+    private func storeTasks(_ update: ([CommsTask]) -> [CommsTask]) -> Bool {
         do {
-            try taskStore.save(updated)
-            tasks = updated
+            tasks = try taskStore.update(update)
             return true
         } catch {
             statusBanner = "Could not save tasks."
@@ -416,6 +412,7 @@ final class DeckViewModel: ObservableObject {
     @Published private(set) var replyTimeLimit: Int?
 
     /// Staged changes and to-dos. Each one has a single holder.
+    @Published var showCompletedTasks = false
     @Published private(set) var tasks: [CommsTask] = []
 
     /// The title and notes for a task the owner is adding.
@@ -701,6 +698,8 @@ final class DeckViewModel: ObservableObject {
 
     /// Reloads seat snapshots, chronological notes, and delivery reports from `Mailbox`.
     func refresh() {
+        let board = taskStore.load()
+        if board != tasks { tasks = board }
         // Only agents that have been set up appear. The rest of the catalog stays hidden
         // until it checks in over MCP or is connected from the Accounts screen.
         let configured = mailbox.configuredSeatIDs()

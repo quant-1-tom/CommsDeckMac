@@ -105,8 +105,17 @@ struct SecondarySurfaceCenterView: View {
 
     private var tasksOverview: some View {
         let subagents = taskSubagents
+        let stages: [TaskStage] = model.showCompletedTasks ? [.done] : [.todo, .doing]
+        let visibleTasks = model.tasks.filter { stages.contains($0.status) }
         return VStack(alignment: .leading, spacing: 22) {
-            if !subagents.isEmpty {
+            Picker("Tasks view", selection: $model.showCompletedTasks) {
+                Text("Active").tag(false)
+                Text("Completed").tag(true)
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+
+            if !model.showCompletedTasks && !subagents.isEmpty {
                 VStack(alignment: .leading, spacing: 8) {
                     Text("Sub-agent activity")
                         .font(.headline)
@@ -130,41 +139,40 @@ struct SecondarySurfaceCenterView: View {
                 }
             }
 
-            VStack(alignment: .leading, spacing: 10) {
-                Text("New task")
-                    .font(.headline)
-                    .accessibilityAddTraits(.isHeader)
-                TextField("Task title", text: $model.newTaskTitle)
-                TextField("Notes (optional)", text: $model.newTaskDetail)
-                Button("Add task") { model.addTask() }
-                    .buttonStyle(.borderedProminent)
-                    .tint(DeckTheme.brandPurple)
-                    .disabled(model.newTaskTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            if !model.showCompletedTasks {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("New task")
+                        .font(.headline)
+                        .accessibilityAddTraits(.isHeader)
+                    TextField("Task title", text: $model.newTaskTitle)
+                    TextField("Notes (optional)", text: $model.newTaskDetail)
+                    Button("Add task") { model.addTask() }
+                        .buttonStyle(.borderedProminent)
+                        .tint(DeckTheme.brandPurple)
+                        .disabled(model.newTaskTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+                .textFieldStyle(.roundedBorder)
+                .padding(14)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(taskCard)
             }
-            .textFieldStyle(.roundedBorder)
-            .padding(14)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(taskCard)
 
-            if model.tasks.isEmpty {
+            if visibleTasks.isEmpty {
                 VStack(spacing: 8) {
                     Image(systemName: "checklist")
                         .font(.title2)
                         .foregroundStyle(.secondary)
                         .accessibilityHidden(true)
-                    Text("No tasks yet")
+                    Text(model.showCompletedTasks ? "No completed tasks" : "No active tasks")
                         .font(.headline)
-                    Text("Add a task above to start tracking work.")
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
                 }
                 .multilineTextAlignment(.center)
                 .padding(24)
                 .frame(maxWidth: .infinity)
                 .background(taskCard)
             } else {
-                ForEach(TaskStage.allCases) { stage in
-                    let items = model.tasks.filter { $0.status == stage }
+                ForEach(stages) { stage in
+                    let items = visibleTasks.filter { $0.status == stage }.sorted { $0.updated > $1.updated }
                     if !items.isEmpty {
                         VStack(alignment: .leading, spacing: 8) {
                             taskStageHeading(stage, count: items.count)
@@ -219,6 +227,13 @@ struct SecondarySurfaceCenterView: View {
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
+            if task.status == .done {
+                taskField("Outcome", task.outcome)
+            } else {
+                taskField("Allocations", task.allocations?.joined(separator: "\n"))
+                taskField("Blockers", task.blockers)
+                taskField("Next step", task.nextStep)
+            }
             HStack(spacing: 12) {
                 Picker("Holder", selection: Binding(
                     get: { task.holder },
@@ -243,6 +258,19 @@ struct SecondarySurfaceCenterView: View {
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(taskCard)
+    }
+
+    @ViewBuilder
+    private func taskField(_ label: String, _ value: String?) -> some View {
+        if let value, !value.isEmpty {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(label).font(.caption.weight(.semibold))
+                Text(value)
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
     }
 
     // MARK: - Flight Log Surface ("Control what leaves the Mac" — Slide 08)

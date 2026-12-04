@@ -214,12 +214,14 @@ public struct AgentBriefing: Sendable {
     }
 
     /// A bounded snapshot of the shared board. Task details stay in the app.
-    func taskBoardLines() -> [String] {
-        let header = "Current Tasks board (read-only)"
+    func taskBoardLines(forPilot: Bool = false) -> [String] {
+        let header = forPilot ? "Current Tasks board" : "Current Tasks board (read-only)"
         guard !tasks.isEmpty else { return ["\(header): empty."] }
 
-        let limit = 12
-        let ordered = tasks.filter { $0.status != .done } + tasks.filter { $0.status == .done }
+        let active = tasks.filter { $0.status != .done }
+        let completed = tasks.filter { $0.status == .done }
+        let limit = forPilot ? active.count + 4 : 12
+        let ordered = active + (forPilot ? completed.sorted { $0.updated > $1.updated } : completed)
         var lines = ["\(header):"]
         for task in ordered.prefix(limit) {
             var line = "- \(task.status.title) · \(Self.taskLabel(task.title))"
@@ -227,6 +229,17 @@ public struct AgentBriefing: Sendable {
             if !holder.isEmpty {
                 let name = holder == Seats.owner ? "Owner" : Seats.descriptor(for: holder).displayName
                 line += " · Held by \(Self.taskLabel(name, limit: 48))"
+            }
+            if forPilot {
+                line += " · ID \(Self.taskLabel(task.id))"
+                let fields = [
+                    ("Goal", task.detail), ("Allocations", task.allocations?.joined(separator: "; ") ?? ""),
+                    ("Blockers", task.blockers ?? ""), ("Next step", task.nextStep ?? ""),
+                    ("Outcome", task.outcome ?? ""),
+                ]
+                for (label, value) in fields where !value.isEmpty {
+                    line += " · \(label) \(Self.taskLabel(value, limit: 500))"
+                }
             }
             lines.append(line)
         }

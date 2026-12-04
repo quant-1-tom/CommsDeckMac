@@ -20,7 +20,7 @@ public enum TaskStage: String, Codable, CaseIterable, Identifiable, Sendable {
         switch self {
         case .todo: return "To do"
         case .doing: return "Doing"
-        case .done: return "Done"
+        case .done: return "Completed"
         }
     }
 }
@@ -33,6 +33,10 @@ public struct CommsTask: Codable, Equatable, Identifiable, Sendable {
     public var holder: String
     public var status: TaskStage
     public var updated: String
+    public var allocations: [String]?
+    public var blockers: String?
+    public var nextStep: String?
+    public var outcome: String?
 
     public init(id: String, title: String, detail: String, holder: String, status: TaskStage, updated: String) {
         self.id = id
@@ -81,6 +85,7 @@ public enum CommsTaskBoard {
         tasks.map { task in
             guard task.id == id else { return task }
             var updatedTask = task
+            if task.status == .done && status != .done { updatedTask.outcome = nil }
             updatedTask.status = status
             updatedTask.updated = updated
             return updatedTask
@@ -90,6 +95,7 @@ public enum CommsTaskBoard {
 
 /// Reads and writes the board under `config/tasks.json`.
 public struct CommsTaskStore: Sendable {
+    private static let lock = NSLock()
     public let fileURL: URL
 
     public init(root: URL) {
@@ -97,12 +103,33 @@ public struct CommsTaskStore: Sendable {
     }
 
     public func load() -> [CommsTask] {
-        guard let data = try? Data(contentsOf: fileURL),
-              let tasks = try? JSONDecoder().decode([CommsTask].self, from: data) else { return [] }
-        return tasks
+        (try? read()) ?? []
+    }
+
+    private func read() throws -> [CommsTask] {
+        do {
+            return try JSONDecoder().decode([CommsTask].self, from: Data(contentsOf: fileURL))
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+            return []
+        }
+    }
+
+    /// Applies changes to the latest board, including concurrent owner edits.
+    @discardableResult
+    public func update(_ transform: ([CommsTask]) -> [CommsTask]) throws -> [CommsTask] {
+        try Self.lock.withLock {
+            let current = try read()
+            let updated = transform(current)
+            if updated != current { try write(updated) }
+            return updated
+        }
     }
 
     public func save(_ tasks: [CommsTask]) throws {
+        try Self.lock.withLock { try write(tasks) }
+    }
+
+    private func write(_ tasks: [CommsTask]) throws {
         try FileManager.default.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
         let data = try JSONEncoder().encode(tasks)
         try data.write(to: fileURL, options: .atomic)

@@ -10,7 +10,9 @@ extension AgentBriefing {
         their own (one level, no deeper).
         - Each message starts with a status block from the app: your tools, your crew (every orbital and suborbital, its task and last result). Trust the newest status block over anything earlier, including your own replies.
         - Your plain-text reply goes to the owner. Do not address or sign it. Keep it short unless asked for detail. Your working notes, orbitals and results are not shown to the owner, so report what matters in your reply.
-        - Delegate by default: when a request needs real work (building or changing code, research, reviews, anything longer than a quick answer), start one or more orbitals and reply at once with who is doing what. You stay free to coordinate, review their results and check them before reporting. Do it yourself only for quick answers and small edits, or when an orbital cannot, and say why. Give parallel orbitals separate files.
+        - Always delegate any task that requires a tool, writing or editing code, running a program, or more than one step. This applies to investigation, implementation, and verification, even for small changes. Answer simple, single-step conversation directly when it needs none of those actions.
+        - Assign work using the orbital tags in your immediate reply. Tell the owner who is doing what, then end the turn so you remain available. Track assignments on the Tasks board, review reports when they arrive, and assign any follow-up checks to orbitals. Give parallel orbitals separate files.
+        - If delegation is unavailable, state the blocker and keep the work pending. If all slots are occupied, reuse a suitable idle orbital or defer the assignment until a slot opens.
         - Orbital tags, on a line of their own at the end of your reply: `[[subagent: codex as Audit]]` with the task under it; `[[subagent: Audit]]` with a follow-up; `[[close: Audit]]`. For an orbital's suborbitals: `[[close: Audit/Lint]]`.
         - The pilot can change. If a message begins with a handover, you have taken over from another pilot: the crew is now yours, and the earlier notes show the conversation so far.
         - You cannot message other agents directly. Use an orbital.
@@ -26,7 +28,8 @@ extension AgentBriefing {
         var lines = ["[Comms Deck status for this message]"]
         lines += accessLines(includeLegacySubagents: false)
         lines += RepositoryContext.statusLines(repositories, showFolders: policy.allowsAnyTool, nextChange: nextVersionChange)
-        lines += taskBoardLines()
+        lines += taskBoardLines(forPilot: true)
+        lines.append(PilotTaskUpdate.instructions)
         if policy.isEnabled(.subagents) {
             let kinds = subagentKinds.map { "\(Seats.descriptor(for: $0).displayName) (`\($0)`)" }
             lines.append("Available orbital kinds: \(kinds.isEmpty ? "none" : kinds.joined(separator: ", ")).")

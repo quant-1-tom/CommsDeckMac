@@ -54,6 +54,10 @@ struct FakeTurnGrok {
           echo "error: sign in again at https://example.com/login?challenge=secret123 please" >&2
           exit 1
         fi
+        if [ "$MODE" = "custom" ]; then
+          cat "$GROK_HOME/reply"
+          exit 0
+        fi
         if [ "$MODE" = "tonote" ]; then
           printf '%s\\n' '{"type":"text","data":"Asking Codex.\\n[[to: codex]]\\nPlease check the row drag."}'
           echo "{\\"type\\":\\"end\\",\\"stopReason\\":\\"end_turn\\",\\"sessionId\\":\\"$SID\\"}"
@@ -77,6 +81,13 @@ struct FakeTurnGrok {
 
     func setMode(_ mode: String) throws {
         try mode.write(to: home.appendingPathComponent("mode"), atomically: true, encoding: .utf8)
+    }
+
+    func setReply(_ reply: String) throws {
+        var data = try JSONEncoder().encode(["type": "text", "data": reply])
+        data.append(Data("\n{\"type\":\"end\",\"stopReason\":\"end_turn\"}\n".utf8))
+        try data.write(to: home.appendingPathComponent("reply"), options: .atomic)
+        try setMode("custom")
     }
 
     var callCount: Int {
@@ -153,6 +164,42 @@ let dispatchChecks: [Check] = [
             let delegated = value(after: "-p", in: fake.lastArguments) ?? ""
             try expect(delegated.contains("Doing · \"Verify the patch\" · Held by \"Retired-Seat\""), "fresh status and holder")
             try expect(!delegated.contains("To do ·") && !delegated.contains(task.detail), "only fresh summary")
+        }
+    },
+
+    Check(name: "dispatch: Pilot tracks progress and archives verified tasks") {
+        try withDispatcher { mailbox, fake, dispatcher in
+            let pilot = PilotStore(root: mailbox.root)
+            let tree = SubagentTreeCounts(orbitals: 0, suborbitals: 0)
+            let board = CommsTaskStore(root: mailbox.root)
+            pilot.choose(GrokDispatcher.seat, reason: "owner", tree: tree)
+            _ = try mailbox.send(from: Seats.owner, to: Seats.pilot, text: "Verify the patch")
+            try fake.setReply("""
+            Audit is working.
+            [[task: {"id":"patch","title":"Verify patch","detail":"Check build","status":"doing","allocations":["Audit: build"],"blockers":"SDK","nextStep":"Review build"}]]
+            """)
+            try expectEqual(dispatcher.processInbox(), .replied(recipient: Seats.owner), "Pilot replies")
+            try expectEqual(mailbox.timeline().last?.text, "Audit is working.", "directive is removed")
+            try expectEqual(board.load().first?.allocations, ["Audit: build"], "allocation saved")
+            try expectEqual(board.load().first?.holder, Seats.pilot, "the role owns the task")
+
+            pilot.choose("codex", reason: "handover", tree: tree)
+            pilot.choose(GrokDispatcher.seat, reason: "handover", tree: tree)
+            try fake.setReply("""
+            Build verified.
+            [[task: {"id":"patch","status":"done"}]]
+            [[task: {"id":"patch","status":"done","outcome":"Build passed","blockers":"","nextStep":""}]]
+            """)
+            try expectEqual(dispatcher.processInbox(), .replied(recipient: Seats.owner), "handover updates the board")
+            let prompt = value(after: "-p", in: fake.lastArguments) ?? ""
+            for field in ["Check build", "Audit: build", "SDK", "Review build", "ID \"patch\""] {
+                try expect(prompt.contains(field), "handover prompt includes \(field)")
+            }
+            try expectEqual(board.load().count, 1, "same project updated")
+            try expectEqual(board.load().first?.status, .done, "archived")
+            try expectEqual(board.load().first?.outcome, "Build passed", "verified outcome stored")
+            try expect(mailbox.timeline().last?.text.contains("1 invalid Tasks update") == true,
+                       "completion without an outcome was rejected")
         }
     },
 

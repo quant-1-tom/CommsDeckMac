@@ -42,6 +42,16 @@ private func briefingNote(
 }
 
 let briefingChecks: [Check] = [
+    Check(name: "briefing: pilot delegates tool use and multi-step work") {
+        let rules = crewBriefing().pilotRules()
+        try expect(rules.contains("Always delegate any task that requires a tool, writing or editing code, running a program, or more than one step"),
+                   "even single-step tool work is delegated")
+        try expect(rules.contains("Answer simple, single-step conversation directly"), "the pilot stays available for conversation")
+        try expect(rules.contains("then end the turn so you remain available"), "the pilot yields after dispatch")
+        try expect(rules.contains("If delegation is unavailable, state the blocker and keep the work pending"),
+                   "unavailable orbitals leave work pending")
+    },
+
     Check(name: "briefing: Tasks board is concise and prioritizes open tasks") {
         var briefing = crewBriefing()
         let longTitle = String(repeating: "a", count: 160)
