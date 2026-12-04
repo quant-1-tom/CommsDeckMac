@@ -125,6 +125,13 @@ Overrides used by the self-checks: `COMMS_DECK_HOME`, `COMMS_DECK_GROK_HOME`, `C
   `$VAR` or `$(...)` are refused. The app's briefing tells agents to use literal paths.
 - **Sign-in links and one-time codes are kept in memory only.** They are never written to logs or messages.
 
+- **Three switches per agent.** The Accounts card shows `AgentSwitch` (Administrator Mode, Web search, Memory).
+  Each turns a group of `AgentCapability` values on or off together. Administrator Mode is files, the Desktop,
+  shell and GitHub together. The Desktop is opened
+  (`--add-dir` for Claude and Grok, a `*-desktop` Codex profile where `~/Desktop` is `write`; probed with Codex
+  0.174.0). Settings saved by older versions are read through `normalized()`: a group that was only partly in
+  effect loads as off, so the merge never widens access. The GitHub card's “allow for all agents” switch was removed.
+
 ## Open items
 
 1. **Private notes stay queued forever.** `Keep local / private` writes the note with `private: true`.

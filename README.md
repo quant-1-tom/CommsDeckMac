@@ -86,10 +86,13 @@ sidebar. The version is in `VERSION`; the build is the number of commits.
   file or shell tool for Grok, it can reach any file your Mac account can. The Accounts card says so.
 - Sign-in is handled by each company's own command-line tool in your browser. Comms Deck never sees
   your password or your tokens.
-- **Agents and GitHub.** Neither agent can use GitHub unless you turn on **Use GitHub with full access** for it
-  in Accounts (or **Allow GitHub full access for all agents** on the GitHub card). That switch gives full
-  access to your GitHub account, with nothing asking first. It also turns on shell commands and the internet
-  for that agent. Off by default.
+- **Switches.** Each agent's Accounts card has three switches, all off by default: **Administrator Mode**,
+  **Web search**, and **Memory**.
+- **Administrator Mode** lets that agent read, create and edit files in its workspace and on your Desktop, run
+  shell commands, reach the internet, and use GitHub with full access to your account, with nothing asking
+  first. It does not give sudo or your password. No agent can use GitHub without it.
+- **The Desktop.** The first time an agent touches the Desktop, macOS asks whether Comms Deck may access
+  your Desktop folder. Because the app is not signed by a registered developer, macOS may ask again after an update.
 - The GitHub sign-in is the one for your whole Mac, the same one you see in Terminal. Signing out in
   Comms Deck signs you out there too. While you are signed in, anything that runs as you, including a
   shell command that Grok or Codex runs when you switch that tool on, can use it to read and change

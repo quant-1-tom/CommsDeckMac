@@ -34,6 +34,9 @@ public enum CodexSandbox {
     /// As `networkWriteProfile`, and the keychain is readable, so `gh` can use the GitHub sign-in.
     public static let githubProfile = "commsdeck-github"
 
+    /// Each write profile has a twin with this suffix, where the Desktop is writable too.
+    public static let desktopSuffix = "-desktop"
+
     /// The text of `config.toml` for the app's Codex home. Pure, so it is unit-checked.
     public static func configFile(appRoot: URL, home: URL = FileManager.default.homeDirectoryForCurrentUser) -> String {
         var lines = [
@@ -41,14 +44,21 @@ public enum CodexSandbox {
             "default_permissions = \"\(readProfile)\"",
             "",
         ]
-        let profiles: [(name: String, access: String, network: Bool, keychain: Bool)] = [
+        let base: [(name: String, access: String, network: Bool, keychain: Bool)] = [
             (readProfile, "read", false, false),
             (writeProfile, "write", false, false),
             (networkWriteProfile, "write", true, false),
             (githubProfile, "write", true, true),
         ]
+        var profiles = base.map { (name: $0.name, access: $0.access, network: $0.network, keychain: $0.keychain, desktop: false) }
+        profiles += base.filter { $0.access == "write" }.map {
+            (name: $0.name + desktopSuffix, access: $0.access, network: $0.network, keychain: $0.keychain, desktop: true)
+        }
         for profile in profiles {
-            let denied = AgentSandbox.deniedPaths(appRoot: appRoot, home: home, ownCLI: "codex", keychainAllowed: profile.keychain)
+            let denied = AgentSandbox.deniedPaths(
+                appRoot: appRoot, home: home, ownCLI: "codex",
+                keychainAllowed: profile.keychain, desktopAllowed: profile.desktop
+            )
             let exact = denied.filter { !$0.contains("*") }
             let globs = denied.filter { $0.contains("*") }
             lines.append("[permissions.\(profile.name).filesystem]")
@@ -56,6 +66,10 @@ public enum CodexSandbox {
             lines.append("\":root\" = \"read\"")
             for path in exact {
                 lines.append("\(AgentSandbox.tomlString(path)) = \"deny\"")
+            }
+            if profile.desktop {
+                // A path outside the workspace marked "write" is writable (probed with Codex 0.174.0).
+                lines.append("\(AgentSandbox.tomlString("~/Desktop")) = \"write\"")
             }
             lines.append("")
             lines.append("[permissions.\(profile.name).filesystem.\":workspace_roots\"]")
@@ -92,9 +106,11 @@ extension AgentToolPolicy {
 
     /// The permission profile for this turn.
     public var codexProfile: String {
-        if grantsGitHub { return CodexSandbox.githubProfile }
-        if grantsShell { return CodexSandbox.networkWriteProfile }
-        if isEnabled(.editFiles) { return CodexSandbox.writeProfile }
-        return CodexSandbox.readProfile
+        let profile: String
+        if grantsGitHub { profile = CodexSandbox.githubProfile }
+        else if grantsShell { profile = CodexSandbox.networkWriteProfile }
+        else if isEnabled(.editFiles) { profile = CodexSandbox.writeProfile }
+        else { return CodexSandbox.readProfile }
+        return grantsDesktop ? profile + CodexSandbox.desktopSuffix : profile
     }
 }

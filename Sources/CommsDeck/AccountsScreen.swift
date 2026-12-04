@@ -48,7 +48,7 @@ struct AccountsView: View {
                     accounts: accounts,
                     agent: grok,
                     signInNote: "Notes you send to Grok in the Comms feed are answered here. Each answer is posted back as a note from Grok.",
-                    toolsFootnote: "Grok runs without a file sandbox, because its sign-in file must stay readable. If you turn on \u{201C}Read files\u{201D}, \u{201C}Create and edit files\u{201D} or \u{201C}Run shell commands\u{201D}, Grok can reach any file your Mac account can, including this app\u{2019}s messages and Grok\u{2019}s sign-in.",
+                    toolsFootnote: "Grok runs without a file sandbox, because its sign-in file must stay readable. If you turn on \u{201C}Administrator Mode\u{201D}, Grok can reach any file your Mac account can, including this app\u{2019}s messages and Grok\u{2019}s sign-in.",
                     workingFolder: grokFolder
                 )
 
@@ -58,7 +58,7 @@ struct AccountsView: View {
                     accounts: codexAccounts,
                     agent: codex,
                     signInNote: "Notes you send to Codex in the Comms feed are answered here. Each answer is posted back as a note from Codex.",
-                    toolsFootnote: "Codex reads and edits through its shell, so \u{201C}Read files\u{201D} and \u{201C}Create and edit files\u{201D} let it run commands inside its sandbox. \u{201C}Run shell commands\u{201D} also allows network access."
+                    toolsFootnote: "Codex reads and edits through its shell, so \u{201C}Administrator Mode\u{201D} runs commands inside its sandbox, which can write only to its workspace and your Desktop, with network access."
                 )
 
                 AgentAccountCard(
@@ -71,15 +71,7 @@ struct AccountsView: View {
                     detail: Self.claudeCapabilityDetail
                 )
 
-                GitHubAccountCard(
-                    accounts: githubAccounts,
-                    allowAll: grok.grantsGitHub && codex.grantsGitHub && claude.grantsGitHub,
-                    setAllowAll: { isOn in
-                        grok.set(.githubAccess, to: isOn)
-                        codex.set(.githubAccess, to: isOn)
-                        claude.set(.githubAccess, to: isOn)
-                    }
-                )
+                GitHubAccountCard(accounts: githubAccounts)
             }
             .padding(.bottom, 16)
         }
@@ -92,19 +84,13 @@ struct AccountsView: View {
     }
 
     /// What each Claude switch actually does. Claude Code has no app sandbox.
-    private static func claudeCapabilityDetail(_ capability: AgentCapability) -> String {
-        switch capability {
-        case .readFiles:
-            return "Open files on this Mac. Claude Code is not in the app sandbox, so a path it can name is readable."
-        case .editFiles:
-            return "Create and change files. Claude is asked to stay in its workspace folder. Nothing forces that."
-        case .runCommands:
-            return "Run commands without asking. They can reach the internet and the rest of this Mac."
-        case .githubAccess:
-            return "Let it use git and gh as you, with your GitHub sign-in. It also turns on shell commands. Nothing asks first."
-        case .useWeb:
+    private static func claudeCapabilityDetail(_ toggle: AgentSwitch) -> String {
+        switch toggle {
+        case .administrator:
+            return "Read, create and change files in its workspace folder and on your Desktop, run commands, reach the internet and the rest of this Mac, and use git and gh as you with your GitHub sign-in. Nothing asks first. Claude Code is not in the app sandbox, so a path it can name is readable. It cannot use sudo or your password."
+        case .web:
             return "Look things up online. What it searches for leaves this Mac."
-        case .remember:
+        case .memory:
             return "Claude is told it may keep notes between chats. Those notes live in Claude\u{2019}s own config folder."
         }
     }
@@ -127,7 +113,7 @@ private struct AgentAccountCard: View {
     let toolsFootnote: String?
     let showsToolSettings: Bool
     /// Sentence under each switch. Defaults to the shared description.
-    let detail: (AgentCapability) -> String
+    let detail: (AgentSwitch) -> String
 
     /// The folder the agent works in, when it has one to choose.
     var workingFolder: AgentFolder?
@@ -144,7 +130,7 @@ private struct AgentAccountCard: View {
         toolsFootnote: String?,
         workingFolder: AgentFolder? = nil,
         showsToolSettings: Bool = true,
-        detail: @escaping (AgentCapability) -> String = { $0.detail }
+        detail: @escaping (AgentSwitch) -> String = { $0.detail }
     ) {
         self.name = name
         self.seat = seat
@@ -411,12 +397,10 @@ private struct AgentAccountCard: View {
             Text("Everything starts off, so \(name) can only reply with text. A change applies from the next note.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
-            ForEach(AgentCapability.allCases) { capability in
-                // Shell commands are already on while GitHub full access is on, so the switch shows that.
-                let includedByGitHub = capability == .runCommands && agent.grantsGitHub
+            ForEach(AgentSwitch.allCases) { capability in
                 VStack(alignment: .leading, spacing: 2) {
                     Toggle(isOn: Binding(
-                        get: { includedByGitHub || agent.isEnabled(capability) },
+                        get: { agent.isOn(capability) },
                         set: { agent.set(capability, to: $0) }
                     )) {
                         HStack(spacing: 6) {
@@ -431,11 +415,11 @@ private struct AgentAccountCard: View {
                         }
                     }
                     .toggleStyle(.switch)
-                    .disabled(includedByGitHub)
-                    Text(includedByGitHub ? "On because GitHub full access is on." : detail(capability))
+                    Text(detail(capability))
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .padding(.leading, 2)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
             Text("Sub-agents, image and video generation, and other connected tools stay off.")

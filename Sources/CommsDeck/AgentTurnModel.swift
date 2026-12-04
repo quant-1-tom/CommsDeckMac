@@ -82,10 +82,26 @@ final class AgentTurnModel: ObservableObject {
     /// Whether GitHub full access is on (it also turns on shell commands).
     var grantsGitHub: Bool { policy.grantsGitHub }
 
+    /// Whether every capability of a card switch is on.
+    func isOn(_ toggle: AgentSwitch) -> Bool {
+        policy.isOn(toggle)
+    }
+
+    /// Turns a card switch on or off, saves it, and applies from the next message.
+    func set(_ toggle: AgentSwitch, to isOn: Bool) {
+        var updated = policy
+        updated.set(toggle, to: isOn)
+        save(updated)
+    }
+
     /// Switches a capability on or off, saves it, and applies from the next message.
     func set(_ capability: AgentCapability, to isOn: Bool) {
         var updated = policy
         updated.set(capability, to: isOn)
+        save(updated)
+    }
+
+    private func save(_ updated: AgentToolPolicy) {
         do {
             try store.save(updated, seat: seat)
             policy = updated

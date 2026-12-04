@@ -57,13 +57,16 @@ public enum AgentSandbox {
         appRoot: URL,
         home: URL = FileManager.default.homeDirectoryForCurrentUser,
         ownCLI: String,
-        keychainAllowed: Bool = false
+        keychainAllowed: Bool = false,
+        desktopAllowed: Bool = false
     ) -> [String] {
         let otherCLIs = cliSecretFiles.keys.filter { $0 != ownCLI }.sorted()
         var paths = (protectedAppFolders + otherCLIs).map { display(appRoot.appendingPathComponent($0).path, home: home) }
         let ownHome = appRoot.appendingPathComponent(ownCLI)
         paths += (cliSecretFiles[ownCLI] ?? []).map { display(ownHome.appendingPathComponent($0).path, home: home) }
-        paths += blockedHomePaths.filter { keychainAllowed ? $0 != "~/Library/Keychains" : true }
+        paths += blockedHomePaths.filter {
+            !(keychainAllowed && $0 == "~/Library/Keychains") && !(desktopAllowed && $0 == "~/Desktop")
+        }
         paths += blockedGlobs
         return paths
     }

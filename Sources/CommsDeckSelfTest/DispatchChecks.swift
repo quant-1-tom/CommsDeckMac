@@ -180,7 +180,7 @@ let dispatchChecks: [Check] = [
             try expectEqual(store.load(seat: "grok"), .allOff, "nothing saved means everything off")
 
             var policy = AgentToolPolicy.allOff
-            policy.set(.readFiles, to: true)
+            policy.set(AgentSwitch.administrator, to: true)
             try store.save(policy, seat: "grok")
             try expectEqual(store.load(seat: "grok"), policy, "round trip")
             try expect(mailbox.configuredSeatIDs().isEmpty, "saving switches does not make a seat configured")
@@ -577,7 +577,7 @@ let dispatchChecks: [Check] = [
             try expect((value(after: "-p", in: fake.lastArguments) ?? "").contains("Read files: OFF"), "this message says off")
 
             var policy = AgentToolPolicy.allOff
-            policy.set(.readFiles, to: true)
+            policy.set(AgentSwitch.administrator, to: true)
             try AgentToolStore(root: mailbox.root).save(policy, seat: "grok")
 
             try mailbox.send(from: "owner", to: "grok", text: "second")

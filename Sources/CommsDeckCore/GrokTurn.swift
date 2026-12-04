@@ -81,6 +81,8 @@ public struct GrokTurnRequest: Sendable {
     public var workspace: URL
     public var policy: AgentToolPolicy
     public var maxTurns: Int
+    /// The Desktop folder, added as a second folder when the Desktop is allowed.
+    public var desktop: URL = AgentToolPolicy.desktopFolder()
 
     public init(
         prompt: String,
@@ -112,6 +114,9 @@ public struct GrokTurnRequest: Sendable {
             "--sandbox", GrokSessionStore.sandboxSetting,
             "--rules", rules,
         ]
+        if policy.grantsDesktop && policy.allowsAnyTool {
+            arguments += ["--add-dir", desktop.path]
+        }
         arguments += policy.cliArguments()
         return arguments
     }

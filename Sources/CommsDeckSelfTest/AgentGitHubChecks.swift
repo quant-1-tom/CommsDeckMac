@@ -81,7 +81,7 @@ let agentGitHubChecks: [Check] = [
         defer { try? FileManager.default.removeItem(at: root) }
         let store = AgentToolStore(root: root)
         var policy = AgentToolPolicy.allOff
-        policy.set(.githubAccess, to: true)
+        policy.set(AgentSwitch.administrator, to: true)
         try store.save(policy, seat: "codex")
         let loaded = store.load(seat: "codex")
         try expect(loaded.grantsGitHub && loaded.grantsShell, "saved and loaded")

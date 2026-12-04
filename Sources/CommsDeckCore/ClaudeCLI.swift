@@ -160,7 +160,10 @@ public struct ClaudeCLI: AgentCLI {
     /// The conversation is saved under this CLI's config directory. Pass `sessionID` to
     /// continue that conversation with `--resume`. A new turn omits it, so Claude Code
     /// starts a conversation and returns its id.
-    public static func replyArguments(rules: String, policy: AgentToolPolicy = .allOff, sessionID: String? = nil) -> [String] {
+    public static func replyArguments(
+        rules: String, policy: AgentToolPolicy = .allOff, sessionID: String? = nil,
+        desktop: URL = AgentToolPolicy.desktopFolder()
+    ) -> [String] {
         let tools = toolList(for: policy)
         var arguments = [
             "--print", "--output-format", "stream-json", "--verbose", "--include-partial-messages",
@@ -174,6 +177,8 @@ public struct ClaudeCLI: AgentCLI {
         }
         if !tools.isEmpty {
             arguments += ["--allowedTools", tools]
+            // The Desktop is a second working folder, so its files can be edited without a prompt.
+            if policy.grantsDesktop { arguments += ["--add-dir", desktop.path] }
         }
         arguments += ["--append-system-prompt", rules]
         return arguments

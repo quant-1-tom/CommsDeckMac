@@ -32,6 +32,7 @@ public enum AgentCapability: String, CaseIterable, Codable, Identifiable, Sendab
     case githubAccess
     case useWeb
     case remember
+    case desktop
 
     public var id: String { rawValue }
 
@@ -44,6 +45,7 @@ public enum AgentCapability: String, CaseIterable, Codable, Identifiable, Sendab
         case .githubAccess: return "Use GitHub with full access"
         case .useWeb: return "Search and fetch the web"
         case .remember: return "Remember across conversations"
+        case .desktop: return "Read and edit files on the Desktop"
         }
     }
 
@@ -62,12 +64,14 @@ public enum AgentCapability: String, CaseIterable, Codable, Identifiable, Sendab
             return "Look things up online. What it searches for leaves this Mac."
         case .remember:
             return "Let the agent keep its own long-term notes between chats. They are stored in that agent's folder in the app."
+        case .desktop:
+            return "Open, create and change files in your Desktop folder, in addition to its workspace."
         }
     }
 
     /// Whether switching it on deserves a warning colour.
     public var isHighImpact: Bool {
-        self == .editFiles || self == .runCommands || self == .githubAccess
+        self == .editFiles || self == .runCommands || self == .githubAccess || self == .desktop
     }
 
     /// Permission-rule prefixes the Grok CLI uses for this capability.
@@ -80,6 +84,8 @@ public enum AgentCapability: String, CaseIterable, Codable, Identifiable, Sendab
         case .githubAccess: return []
         case .useWeb: return ["WebFetch", "WebSearch"]
         case .remember: return []
+        // The Desktop is an extra folder for the file tools, not a tool of its own.
+        case .desktop: return []
         }
     }
 
@@ -96,9 +102,56 @@ public enum AgentCapability: String, CaseIterable, Codable, Identifiable, Sendab
             return []
         case .useWeb:
             return ["web_search", "web_fetch", "WebSearch", "WebFetch", "XSearch"]
-        case .remember:
+        case .remember, .desktop:
             return []
         }
+    }
+}
+
+// MARK: - Switches
+
+/// One switch on an agent's Accounts card. Each switch turns a group of capabilities on
+/// or off together, so the card shows three switches instead of one per capability.
+public enum AgentSwitch: String, CaseIterable, Identifiable, Sendable {
+    case administrator
+    case web
+    case memory
+
+    public var id: String { rawValue }
+
+    /// The capabilities this switch turns on together.
+    public var capabilities: Set<AgentCapability> {
+        switch self {
+        case .administrator: return [.readFiles, .editFiles, .desktop, .runCommands, .githubAccess]
+        case .web: return [.useWeb]
+        case .memory: return [.remember]
+        }
+    }
+
+    /// Short label for the switch.
+    public var title: String {
+        switch self {
+        case .administrator: return "Administrator Mode"
+        case .web: return "Web search"
+        case .memory: return "Memory"
+        }
+    }
+
+    /// One sentence on what the switch lets the agent do, including the catch.
+    public var detail: String {
+        switch self {
+        case .administrator:
+            return "Read, create and change files in its workspace folder and on your Desktop, run shell commands, reach the internet, and use git and gh as you with your GitHub sign-in: push, open and merge pull requests, delete branches. Nothing asks first. It cannot use sudo or your password. Still blocked: this app\u{2019}s own messages, SSH keys, keychains, browser data, Documents and Downloads."
+        case .web:
+            return "Look things up online. What it searches for leaves this Mac."
+        case .memory:
+            return "Let the agent keep its own long-term notes between chats. They are stored in that agent\u{2019}s folder in the app."
+        }
+    }
+
+    /// Whether switching it on deserves a warning colour.
+    public var isHighImpact: Bool {
+        self == .administrator
     }
 }
 
@@ -127,6 +180,37 @@ public struct AgentToolPolicy: Codable, Equatable, Sendable {
         } else {
             enabled.remove(capability)
         }
+    }
+
+    /// Whether every capability of `toggle` is on.
+    public func isOn(_ toggle: AgentSwitch) -> Bool {
+        toggle.capabilities.isSubset(of: enabled)
+    }
+
+    /// Turns every capability of `toggle` on or off.
+    public mutating func set(_ toggle: AgentSwitch, to isOn: Bool) {
+        for capability in toggle.capabilities { set(capability, to: isOn) }
+    }
+
+    /// The same switches with every group all on or all off. A group that was only partly
+    /// on, as saved by an older version with one switch per capability, is turned off,
+    /// so a merged switch never gives an agent more than it had.
+    /// What was in effect counts, so GitHub access, which always brought shell commands, keeps its switch.
+    public func normalized() -> AgentToolPolicy {
+        let inEffect = AgentToolPolicy(enabled: effective)
+        var result = AgentToolPolicy.allOff
+        for toggle in AgentSwitch.allCases where inEffect.isOn(toggle) {
+            result.set(toggle, to: true)
+        }
+        return result
+    }
+
+    /// The Desktop folder is open to the file tools.
+    public var grantsDesktop: Bool { enabled.contains(.desktop) }
+
+    /// The Desktop folder of `home`.
+    public static func desktopFolder(home: URL = FileManager.default.homeDirectoryForCurrentUser) -> URL {
+        home.appendingPathComponent("Desktop", isDirectory: true)
     }
 
     /// Whether the agent can use any tool at all (memory is a setting, not a tool).
@@ -241,7 +325,7 @@ public struct AgentToolStore: Sendable {
               let policy = try? JSONDecoder().decode(AgentToolPolicy.self, from: data) else {
             return .allOff
         }
-        return policy
+        return policy.normalized()
     }
 
     /// Saves the switches for `seat`.

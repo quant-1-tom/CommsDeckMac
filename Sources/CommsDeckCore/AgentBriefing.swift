@@ -96,7 +96,11 @@ public struct AgentBriefing: Sendable {
         for line in policy.summaryLines() { lines.append("- \(line)") }
         lines.append("- Everything else is OFF: sub-agents, image and video generation, other MCP tools.")
         if policy.allowsAnyTool {
-            lines.append("You can change files only inside your workspace folder, \(workspacePath). Some places are blocked even for reading: the app's own messages, keys, browser data, Documents, Desktop and Downloads.")
+            if policy.grantsDesktop {
+                lines.append("You can change files inside your workspace folder, \(workspacePath), and in the owner's Desktop folder, \(AgentToolPolicy.desktopFolder(home: URL(fileURLWithPath: homePath)).path). Some places are blocked even for reading: the app's own messages, keys, browser data, Documents and Downloads.")
+            } else {
+                lines.append("You can change files only inside your workspace folder, \(workspacePath). Some places are blocked even for reading: the app's own messages, keys, browser data, Documents, Desktop and Downloads.")
+            }
             if policy.grantsShell {
                 lines.append("When you run a shell command, write literal paths (the home folder is \(homePath)) and avoid shell variables such as $HOME and substitutions such as $(...). Nobody is there to approve a command the app cannot check in advance, so it is refused and does not run. Plain paths, ~, pipes and ; all work.")
             }
