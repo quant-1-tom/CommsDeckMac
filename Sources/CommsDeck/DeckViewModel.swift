@@ -361,6 +361,9 @@ final class DeckViewModel: ObservableObject {
     /// Marks the outgoing note as private / local-only (`private: true`).
     @Published var draftPrivate: Bool = false
 
+    /// Files attached to the draft, in the order they were added. Copied when the note is sent.
+    @Published var draftAttachments: [URL] = []
+
     /// Short feedback banner shown after sending or running an inspector action.
     @Published private(set) var statusBanner: String = ""
 
@@ -540,7 +543,7 @@ final class DeckViewModel: ObservableObject {
     var canSendDraft: Bool {
         let hasText = !draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         let hasTarget = (sendToAllCrew && !seatSnapshots.isEmpty) || !composerRecipients.isEmpty
-        return hasText && hasTarget
+        return (hasText || !draftAttachments.isEmpty) && hasTarget
     }
 
     /// Whether any agent has been set up yet. Drives the empty states.
@@ -858,10 +861,15 @@ final class DeckViewModel: ObservableObject {
                 to: targetExpression,
                 text: draftText,
                 quiet: draftQuiet,
-                isPrivate: draftPrivate
+                isPrivate: draftPrivate,
+                attachments: draftAttachments
             )
             draftText = ""
-            statusBanner = "Queued for \(note.to)."
+            draftAttachments = []
+            let fileCount = note.attachments.count
+            statusBanner = fileCount == 0
+                ? "Queued for \(note.to)."
+                : "Queued for \(note.to) with \(fileCount) file\(fileCount == 1 ? "" : "s")."
             statusIsError = false
             refresh()
             selectedNoteID = note.id
@@ -869,6 +877,59 @@ final class DeckViewModel: ObservableObject {
             statusBanner = error.localizedDescription
             statusIsError = true
         }
+    }
+
+    // MARK: - Draft Attachments
+
+    /// Adds files to the draft. Folders and files already attached are skipped. The limits are
+    /// checked here, so the owner hears about them before sending.
+    func addDraftAttachments(_ urls: [URL]) {
+        var added = draftAttachments
+        for url in urls.map(\.standardizedFileURL) where !added.contains(url) {
+            var isDirectory: ObjCBool = false
+            guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory) else { continue }
+            if isDirectory.boolValue {
+                statusBanner = AttachmentError.notAFile(name: url.lastPathComponent).localizedDescription
+                statusIsError = true
+                continue
+            }
+            added.append(url)
+        }
+        do {
+            try AttachmentStore.validate(added)
+            draftAttachments = added
+        } catch {
+            statusBanner = error.localizedDescription
+            statusIsError = true
+        }
+    }
+
+    /// Removes one file from the draft.
+    func removeDraftAttachment(_ url: URL) {
+        draftAttachments.removeAll { $0 == url }
+    }
+
+    /// Opens a file picker and attaches what the owner chooses.
+    func chooseDraftAttachments() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = true
+        panel.prompt = "Attach"
+        panel.message = "Choose files for the agents to review."
+        guard panel.runModal() == .OK else { return }
+        addDraftAttachments(panel.urls)
+    }
+
+    /// Shows the app's copy of an attached file in Finder.
+    func revealAttachment(_ attachment: NoteAttachment, noteID: String) {
+        guard let url = AttachmentStore(root: mailbox.root).file(attachment, noteID: noteID),
+              FileManager.default.fileExists(atPath: url.path) else {
+            statusBanner = "\(attachment.name) is no longer on this Mac."
+            statusIsError = true
+            return
+        }
+        NSWorkspace.shared.activateFileViewerSelecting([url])
     }
 
     /// Simulates or triggers inbox pickup for `seatID` from the inspector so the owner

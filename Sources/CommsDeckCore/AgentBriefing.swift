@@ -36,6 +36,9 @@ public struct AgentBriefing: Sendable {
     /// What the next push will do to the version, as the owner set it.
     public var nextVersionChange: VersionChange
 
+    /// The app folder, where attached files are kept. `nil` leaves attachments as names only.
+    public var attachmentRoot: URL?
+
     public init(
         seat: String,
         otherAgents: [String],
@@ -44,7 +47,8 @@ public struct AgentBriefing: Sendable {
         homePath: String = NSHomeDirectory(),
         repositories: [RepositoryContext] = [],
         nextVersionChange: VersionChange = .fix,
-        toolsConfigurable: Bool = true
+        toolsConfigurable: Bool = true,
+        attachmentRoot: URL? = nil
     ) {
         self.seat = seat
         self.otherAgents = otherAgents
@@ -54,6 +58,7 @@ public struct AgentBriefing: Sendable {
         self.homePath = homePath
         self.repositories = repositories
         self.nextVersionChange = nextVersionChange
+        self.attachmentRoot = attachmentRoot
     }
 
     /// Text appended to the agent's system prompt (`--rules`).
@@ -125,8 +130,44 @@ public struct AgentBriefing: Sendable {
         if !earlier.isEmpty {
             lines.append(Self.notesSection(earlier, header: "Earlier notes you were part of, oldest first:"))
         }
-        lines.append(Self.notesSection(notes))
+        var budget = AttachmentStore.inlineTurnBudget
+        lines.append(Self.notesSection(notes) { note in self.attachmentLines(for: note, budget: &budget) })
         return lines.joined(separator: "\n")
+    }
+
+    /// Copies the new notes' files into the workspace, when the agent can read files there.
+    /// Call it before the turn starts. Without file tools nothing is copied.
+    public func deliverAttachments(_ notes: [Note]) {
+        guard let attachmentRoot, policy.isEnabled(.readFiles) else { return }
+        AttachmentStore(root: attachmentRoot).deliver(notes, to: URL(fileURLWithPath: workspacePath, isDirectory: true))
+    }
+
+    /// How a new note's files are shown: name and size, where the agent can open the file,
+    /// and the text of a small text file, quoted, while `budget` lasts.
+    func attachmentLines(for note: Note, budget: inout Int) -> [String] {
+        guard !note.attachments.isEmpty else { return [] }
+        let canOpen = attachmentRoot != nil && policy.isEnabled(.readFiles)
+        let store = attachmentRoot.map { AttachmentStore(root: $0) }
+        let workspace = URL(fileURLWithPath: workspacePath, isDirectory: true)
+        var lines = ["Attached files (\(note.attachments.count)), sent with this note for you to review:"]
+        for attachment in note.attachments {
+            var line = "- \(attachment.name) (\(attachment.sizeText))"
+            if canOpen {
+                line += ": \(AttachmentStore.workspaceFile(attachment, noteID: note.id, workspace: workspace).path)"
+            }
+            lines.append(line)
+            if let text = store?.inlineText(attachment, noteID: note.id), text.utf8.count <= budget {
+                budget -= text.utf8.count
+                let fence = text.contains("```") ? "~~~~" : "```"
+                lines.append("  Contents of \(attachment.name):")
+                lines.append(fence)
+                lines.append(text)
+                lines.append(fence)
+            } else if !canOpen {
+                lines.append("  You cannot open this file: Read files is OFF. Say so; the owner can switch it on in Accounts.")
+            }
+        }
+        return lines
     }
 
     /// Notes this seat sent or received, excluding private notes and `excluding` ids.
@@ -156,7 +197,8 @@ public struct AgentBriefing: Sendable {
                     chosen.append(Note(
                         kind: note.kind, id: note.id, from: note.from, to: note.to,
                         time: note.time, machine: note.machine, quiet: note.quiet,
-                        isPrivate: note.isPrivate, text: trimmed, hops: note.hops
+                        isPrivate: note.isPrivate, text: trimmed, hops: note.hops,
+                        attachments: note.attachments
                     ))
                 }
                 break
@@ -168,7 +210,11 @@ public struct AgentBriefing: Sendable {
     }
 
     /// The notes alone, oldest first.
-    public static func notesSection(_ notes: [Note], header: String? = nil) -> String {
+    public static func notesSection(
+        _ notes: [Note], header: String? = nil, attachmentLines: (Note) -> [String] = { note in
+            note.attachments.isEmpty ? [] : ["Attached files: " + note.attachments.map(\.name).joined(separator: ", ")]
+        }
+    ) -> String {
         var lines: [String] = []
         if let header {
             lines.append(header)
@@ -181,7 +227,8 @@ public struct AgentBriefing: Sendable {
             let fyi = note.quiet ? " [FYI, no reply needed]" : ""
             let audience = note.recipientSeats.count > 1 ? " (also sent to \(note.recipientSeats.joined(separator: ", ")))" : ""
             lines.append("[\(note.time)] from \(sender)\(audience)\(fyi):")
-            lines.append(note.text)
+            if !note.text.isEmpty { lines.append(note.text) }
+            lines += attachmentLines(note)
             lines.append("")
         }
         return lines.joined(separator: "\n")

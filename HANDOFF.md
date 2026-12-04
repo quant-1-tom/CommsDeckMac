@@ -55,6 +55,14 @@ scripts/
 - `CommsDeckCore/AgentTools.swift`: the tool switches (`AgentCapability`) and the CLI arguments they produce.
 - `CommsDeckCore/AgentSandbox.swift`: the list of paths that Codex's sandbox denies, and the
   per-CLI secret files. Grok no longer uses a sandbox profile (see Decisions).
+- `CommsDeckCore/NoteAttachment.swift`: files attached to a note (paperclip or drop in the composer).
+  The app keeps a copy in `attachments/<noteID>/`, which agents are blocked from like the other message
+  folders. When an agent with Read files on takes the note, the files are copied to
+  `<workspace>/attachments/<noteID>/` (with a `.gitignore`), and the prompt gives that path. Text files up
+  to 32 KB are also quoted in the prompt, so an agent without file tools can review them. Limits: 10 files,
+  25 MB each, regular files only (links and aliases are refused, and a link found in the store is never
+  read or copied). Each delivery is recorded in `attachments/<noteID>/.delivered`, so deleting the note or
+  Start over removes the app's copy and every delivered copy, including in a custom Grok folder.
 - `CommsDeckCore/AgentWorkspace.swift`: the folder Grok works in (default or the owner's choice).
 - `CommsDeck/DeckViewModel.swift`: owns the mailbox, both turn models, and the accounts.
 - `CommsDeck/AccountsScreen.swift`: one collapsible card per agent (sign-in, tools, folder, reasoning).
@@ -65,7 +73,7 @@ scripts/
 All under `~/Library/Application Support/CommsDeck` (override with `COMMS_DECK_HOME`):
 `inbox/`, `delivered/`, `log/messages.jsonl`, `log/events.jsonl`, `seats/<seat>.json`,
 `config/tools/<seat>.json`, `config/sessions/<seat>.json`, `config/workspace-grok.txt`,
-`reasoning/<noteID>.json`, `agents/<seat>/workspace/`, and the CLI homes `grok/` and `codex/`.
+`reasoning/<noteID>.json`, `attachments/<noteID>/`, `agents/<seat>/workspace/`, and the CLI homes `grok/` and `codex/`.
 
 ## Version and reset
 
@@ -99,7 +107,7 @@ reaches agents on their next message. Folder paths are included only for agents 
 
 ```sh
 swift build --disable-sandbox                       # add --disable-sandbox when run inside another sandbox
-.build/debug/CommsDeckSelfTest                      # expect "N passed, 0 failed" (135 at last count)
+.build/debug/CommsDeckSelfTest                      # expect "N passed, 0 failed" (203 at last count)
 SWIFTPM_FLAGS="--disable-sandbox" scripts/make-app.sh
 SWIFTPM_FLAGS="--disable-sandbox" scripts/build-release.sh
 ```
@@ -153,7 +161,7 @@ Overrides used by the self-checks: `COMMS_DECK_HOME`, `COMMS_DECK_GROK_HOME`, `C
 7. **Update path not run against a published release.** The engine is checked with real `hdiutil` and a
    local release feed (install, checksum refusal, untrusted links). The live GitHub feed and a real download
    need a release newer than the running app.
-   **Not checked visually.** No one has looked at the window since the Accounts changes, and the whole
+   **Not checked visually.** Includes the attach button, file chips and drag-and-drop in the composer. No one has looked at the window since the Accounts changes, and the whole
    GitHub screen has only been compiled, never seen. Screen Recording permission was not available to
    take a screenshot. Check layout, the diff colours, and the Changes / History / Branches / PRs tabs first.
 8. **Not signed or notarized.** The download needs the first-open steps in the README.

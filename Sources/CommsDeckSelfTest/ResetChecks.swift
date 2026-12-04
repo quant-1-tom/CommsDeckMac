@@ -23,7 +23,7 @@ let resetChecks: [Check] = [
 
         let cleared = [
             "log/messages.jsonl", "inbox/a.json", "delivered/b.json", "seats/grok.json",
-            "reasoning/n.json", "agents/grok/workspace/f.txt", "config/tools/grok.json",
+            "reasoning/n.json", "attachments/1-1-0001/a.txt", "agents/grok/workspace/f.txt", "config/tools/grok.json",
             "config/sessions/grok.json", "config/workspace-grok.txt",
         ]
         let kept = [

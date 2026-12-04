@@ -108,7 +108,8 @@ public final class GrokDispatcher: @unchecked Sendable {
             policy: tools.load(seat: Self.seat),
             workspacePath: workspace.path,
             repositories: RepositoryContext.load(root: mailbox.root),
-            nextVersionChange: VersionChangeStore(root: mailbox.root).load()
+            nextVersionChange: VersionChangeStore(root: mailbox.root).load(),
+            attachmentRoot: mailbox.root
         )
     }
 
@@ -143,6 +144,7 @@ public final class GrokDispatcher: @unchecked Sendable {
         try? FileManager.default.createDirectory(at: workspace, withIntermediateDirectories: true)
 
         let briefing = makeBriefing()
+        briefing.deliverAttachments(notes)
         let prompt = briefing.turnPrompt(notes: notes)
 
         let turnStarted = Date()

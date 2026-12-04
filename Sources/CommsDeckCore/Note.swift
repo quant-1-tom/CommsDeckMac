@@ -46,9 +46,12 @@ public struct Note: Codable, Equatable, Identifiable, Sendable {
     /// The ask is 1 and the answer is 2; anything further waits quietly so two agents cannot loop.
     public let hops: Int
 
+    /// Files attached to the note. The files themselves are in `AttachmentStore`.
+    public let attachments: [NoteAttachment]
+
     /// Maps Swift property names to on-disk JSON keys.
     enum CodingKeys: String, CodingKey {
-        case kind, id, from, to, time, machine, quiet, text, hops
+        case kind, id, from, to, time, machine, quiet, text, hops, attachments
         case isPrivate = "private"
     }
 
@@ -64,7 +67,8 @@ public struct Note: Codable, Equatable, Identifiable, Sendable {
         quiet: Bool,
         isPrivate: Bool,
         text: String,
-        hops: Int = 0
+        hops: Int = 0,
+        attachments: [NoteAttachment] = []
     ) {
         self.kind = kind
         self.id = id
@@ -76,6 +80,7 @@ public struct Note: Codable, Equatable, Identifiable, Sendable {
         self.isPrivate = isPrivate
         self.text = text
         self.hops = hops
+        self.attachments = attachments
     }
 
     public init(from decoder: Decoder) throws {
@@ -90,6 +95,7 @@ public struct Note: Codable, Equatable, Identifiable, Sendable {
         isPrivate = try container.decodeIfPresent(Bool.self, forKey: .isPrivate) ?? false
         text = try container.decode(String.self, forKey: .text)
         hops = try container.decodeIfPresent(Int.self, forKey: .hops) ?? 0
+        attachments = try container.decodeIfPresent([NoteAttachment].self, forKey: .attachments) ?? []
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -105,6 +111,9 @@ public struct Note: Codable, Equatable, Identifiable, Sendable {
         try container.encode(text, forKey: .text)
         if hops != 0 {
             try container.encode(hops, forKey: .hops)
+        }
+        if !attachments.isEmpty {
+            try container.encode(attachments, forKey: .attachments)
         }
     }
 

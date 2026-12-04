@@ -190,7 +190,7 @@ public struct TurnTraceStore: Sendable {
     }
 
     /// Note ids are `<digits>-<digits>`. Anything else is refused, since the id becomes a file name.
-    static func isSafeNoteID(_ id: String) -> Bool {
+    public static func isSafeNoteID(_ id: String) -> Bool {
         guard !id.isEmpty, id.count <= 64 else { return false }
         return id.unicodeScalars.allSatisfy { ($0.value >= 48 && $0.value <= 57) || $0 == "-" }
     }

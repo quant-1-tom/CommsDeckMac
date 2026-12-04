@@ -37,7 +37,8 @@ public final class ClaudeDispatcher: SeatTurnDispatcher, @unchecked Sendable {
             policy: tools.load(seat: seatID),
             workspacePath: workspace.path,
             repositories: RepositoryContext.load(root: mailbox.root),
-            nextVersionChange: VersionChangeStore(root: mailbox.root).load()
+            nextVersionChange: VersionChangeStore(root: mailbox.root).load(),
+            attachmentRoot: mailbox.root
         )
     }
 
@@ -64,6 +65,7 @@ public final class ClaudeDispatcher: SeatTurnDispatcher, @unchecked Sendable {
         let senderName = Seats.descriptor(for: target).displayName
         _ = try? mailbox.updateSeatState(for: seatID, presence: .active, statusText: .some("Answering \(senderName)"))
         let briefing = makeBriefing()
+        briefing.deliverAttachments(notes)
         let saved = sessions.load()
         let earlier = AgentBriefing.earlierNotes(
             in: mailbox.timeline(),

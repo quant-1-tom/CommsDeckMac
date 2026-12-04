@@ -19,6 +19,7 @@ public enum AppReset {
         "delivered",
         "seats",
         "reasoning",
+        "attachments",
         "agents",
         "config/tools",
         "config/sessions",
@@ -29,6 +30,8 @@ public enum AppReset {
     @discardableResult
     public static func run(root: URL, fileManager: FileManager = .default) throws -> [String] {
         var removed: [String] = []
+        // Copies delivered to agents' workspaces, including a workspace outside this folder.
+        try AttachmentStore(root: root, fileManager: fileManager).removeAll()
         for item in removedItems {
             let url = root.appendingPathComponent(item)
             guard fileManager.fileExists(atPath: url.path) else { continue }

@@ -91,6 +91,8 @@ public final class Mailbox {
     ///   - rawText: Message body; leading and trailing whitespace is trimmed.
     ///   - quiet: When `true`, marks the note as a non-waking FYI.
     ///   - isPrivate: When `true`, marks the note local-only / private.
+    ///   - attachments: Files to attach. They are copied into `AttachmentStore` first, so a
+    ///     note with attachments may have empty text.
     ///   - now: Timestamp override for deterministic testing.
     /// - Returns: The persisted `Note`.
     @discardableResult
@@ -101,19 +103,23 @@ public final class Mailbox {
         quiet: Bool = false,
         isPrivate: Bool = false,
         hops: Int = 0,
+        attachments files: [URL] = [],
         now: Date = Date()
     ) throws -> Note {
         let text = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else { throw MailboxError.emptyNote }
+        guard !text.isEmpty || !files.isEmpty else { throw MailboxError.emptyNote }
+        try AttachmentStore.validate(files, fileManager: fileManager)
 
         let normalizedSender = sender.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !normalizedSender.isEmpty else { throw MailboxError.unknownSender }
 
         let targets = try Recipients.resolve(recipients, sender: normalizedSender)
         let timeString = Mailbox.timestamp(for: now)
+        let noteID = Mailbox.makeID(now: now)
+        let attached = try AttachmentStore(root: root, fileManager: fileManager).save(files, noteID: noteID)
 
         let note = Note(
-            id: Mailbox.makeID(now: now),
+            id: noteID,
             from: normalizedSender,
             to: targets.joined(separator: "+"),
             time: timeString,
@@ -121,7 +127,8 @@ public final class Mailbox {
             quiet: quiet,
             isPrivate: isPrivate,
             text: text,
-            hops: hops
+            hops: hops,
+            attachments: attached
         )
 
         // 1. Queue first: write each recipient's atomic inbox file.
@@ -299,6 +306,9 @@ public final class Mailbox {
                     removed += 1
                 }
             }
+        }
+        if try AttachmentStore(root: root, fileManager: fileManager).remove(noteID: id) {
+            removed += 1
         }
         return removed > 0
     }

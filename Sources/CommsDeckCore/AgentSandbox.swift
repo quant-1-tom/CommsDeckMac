@@ -41,7 +41,7 @@ public enum AgentSandbox {
     public static let blockedGlobs: [String] = ["**/.env", "**/*.pem", "**/*.key"]
 
     /// The folders of the app's own data that hold messages and settings.
-    public static let protectedAppFolders = ["log", "inbox", "delivered", "seats", "config", "reasoning"]
+    public static let protectedAppFolders = ["log", "inbox", "delivered", "seats", "config", "reasoning", "attachments"]
 
     /// Each CLI's home folder under the app folder, with the files in it that hold its
     /// sign-in. A CLI's own home cannot be blocked whole: its binary lives there and the

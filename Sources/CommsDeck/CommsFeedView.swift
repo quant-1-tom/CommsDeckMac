@@ -226,11 +226,13 @@ struct CommsFeedView: View {
                 }
 
                 // Message body
-                Text(entry.note.text)
-                    .font(.body)
-                    .foregroundStyle(.primary)
-                    .multilineTextAlignment(.leading)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                if !entry.note.text.isEmpty {
+                    Text(entry.note.text)
+                        .font(.body)
+                        .foregroundStyle(.primary)
+                        .multilineTextAlignment(.leading)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
 
                 if hasTrace {
                     reasoningHint(expanded: isExpanded, color: senderColor)
@@ -241,6 +243,11 @@ struct CommsFeedView: View {
             .contentShape(Rectangle())
           }
           .buttonStyle(.plain)
+
+          if !entry.note.attachments.isEmpty {
+              noteAttachmentsRow(entry.note)
+                  .padding(.horizontal, 12)
+          }
 
           // Copy and delete, at the foot of every message.
           HStack(spacing: 14) {
@@ -436,6 +443,81 @@ struct CommsFeedView: View {
             .clipShape(Capsule())
     }
 
+    // MARK: - Attachments
+
+    /// The files on a sent note. Clicking one shows the app's copy in Finder.
+    private func noteAttachmentsRow(_ note: Note) -> some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 6) {
+                ForEach(note.attachments, id: \.name) { attachment in
+                    Button {
+                        model.revealAttachment(attachment, noteID: note.id)
+                    } label: {
+                        attachmentChipLabel(name: attachment.name, detail: attachment.sizeText)
+                    }
+                    .buttonStyle(.plain)
+                    .help("Show \(attachment.name) in Finder")
+                }
+            }
+        }
+    }
+
+    /// Files attached to the draft, each with a remove button.
+    private var draftAttachmentsRow: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 6) {
+                ForEach(model.draftAttachments, id: \.self) { url in
+                    HStack(spacing: 4) {
+                        attachmentChipLabel(name: url.lastPathComponent, detail: nil)
+                        Button {
+                            model.removeDraftAttachment(url)
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.system(size: 11))
+                                .foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.plain)
+                        .help("Remove \(url.lastPathComponent)")
+                    }
+                }
+            }
+        }
+    }
+
+    private func attachmentChipLabel(name: String, detail: String?) -> some View {
+        HStack(spacing: 4) {
+            Image(systemName: "doc")
+                .font(.system(size: 10))
+            Text(name)
+                .font(.caption.weight(.medium))
+                .lineLimit(1)
+                .truncationMode(.middle)
+            if let detail {
+                Text(detail)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 4)
+        .frame(maxWidth: 260)
+        .background(Capsule().fill(DeckTheme.cardBackground))
+        .overlay(Capsule().stroke(DeckTheme.subtleBorder, lineWidth: 1))
+    }
+
+    /// Accepts files dropped on the composer.
+    private func acceptDroppedFiles(_ providers: [NSItemProvider]) -> Bool {
+        let fileProviders = providers.filter { $0.hasItemConformingToTypeIdentifier("public.file-url") }
+        guard !fileProviders.isEmpty else { return false }
+        for provider in fileProviders {
+            _ = provider.loadObject(ofClass: URL.self) { url, _ in
+                guard let url, url.isFileURL else { return }
+                DispatchQueue.main.async { model.addDraftAttachments([url]) }
+            }
+        }
+        return true
+    }
+
     // MARK: - Bottom Composer ("Compose with intent")
 
     private var composerPanel: some View {
@@ -502,8 +584,27 @@ struct CommsFeedView: View {
                 }
             }
 
+            if !model.draftAttachments.isEmpty {
+                draftAttachmentsRow
+            }
+
             // Message input + send button
             HStack(alignment: .bottom, spacing: 8) {
+                Button {
+                    model.chooseDraftAttachments()
+                } label: {
+                    Image(systemName: "paperclip")
+                        .font(.system(size: 14, weight: .semibold))
+                        .padding(8)
+                        .background(
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .fill(DeckTheme.cardBackground)
+                        )
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+                .help("Attach files for the agents to review. You can also drop files here.")
+
                 TextField("Send a message to the selected seat(s)…", text: $model.draftText, axis: .vertical)
                     .textFieldStyle(.plain)
                     .lineLimit(1...4)
@@ -562,6 +663,9 @@ struct CommsFeedView: View {
         }
         .padding(14)
         .background(DeckTheme.canvasBackground)
+        .onDrop(of: ["public.file-url"], isTargeted: nil) { providers in
+            acceptDroppedFiles(providers)
+        }
     }
 }
 
