@@ -99,7 +99,7 @@ struct AccountUsagePanel: View {
                     ForEach(Array(usage.windows.enumerated()), id: \.offset) { _, window in
                         windowRow(window, now: now)
                     }
-                    if let detail = usage.detail, !detail.isEmpty {
+                    if usage.seat != "grok", let detail = usage.detail, !detail.isEmpty {
                         secondaryLine(detail)
                     }
                 case .signedOut:
@@ -112,13 +112,13 @@ struct AccountUsagePanel: View {
                     secondaryLine("Not installed")
                 }
 
-                contextRow(model.contextUsage[usage.seat], now: now, accent: accent)
+                contextRow(model.contextUsage[usage.seat], accent: accent)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    private func contextRow(_ usage: ContextUsage?, now: Date, accent: Color) -> some View {
+    private func contextRow(_ usage: ContextUsage?, accent: Color) -> some View {
         let fraction = usage?.fraction
         let color: Color = (fraction ?? 0) > 0.9 ? .red : (fraction ?? 0) >= 0.7 ? .orange : accent
 
@@ -127,14 +127,12 @@ struct AccountUsagePanel: View {
                 Text("Context")
                 Spacer()
                 if let usage {
-                    if let window = usage.windowTokens, let fraction {
-                        Text("\(tokenText(usage.usedTokens)) of \(tokenText(window)) · \(fraction.formatted(.percent.precision(.fractionLength(0))))")
+                    if let window = usage.windowTokens, fraction != nil {
+                        Text("\(tokenText(usage.usedTokens)) of \(tokenText(window))")
                             .foregroundStyle(color)
                     } else {
                         Text("\(tokenText(usage.usedTokens)) used")
                     }
-                    let minutes = Int(max(0, now.timeIntervalSince(usage.updated)) / 60)
-                    Text("updated \(minutes) min ago")
                 } else {
                     Text("Unknown")
                 }
