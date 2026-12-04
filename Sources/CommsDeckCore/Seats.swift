@@ -90,6 +90,10 @@ public struct SeatDescriptor: Equatable, Identifiable, Sendable {
 /// Ordering follows the macOS product concept: the primary CLI pair (`codex`, `claude`)
 /// comes first, followed by `vibe`, `lumo` (pull-only MCP), and the remaining CLI seats.
 public enum Seats {
+    /// Uses the selected recipients, or every connected seat when the selection is empty.
+    public static func composerRecipients(selected: [String], connected: [String]) -> [String] {
+        selected.isEmpty ? connected : selected
+    }
 
     /// Rich descriptors for every agent seat in display order.
     public static let agentDescriptors: [SeatDescriptor] = [

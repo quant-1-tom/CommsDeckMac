@@ -4,7 +4,7 @@
 //
 //  Left column of the three-column macOS shell (Slides 01, 04, 05, 06):
 //    1. App identity ("Comms Deck — Local AI Agent Team")
-//    2. Primary surfaces (Warp Core, Comms, Tasks, Flight Log)
+//    2. Primary surfaces (Comms, Tasks, Flight Log)
 //    3. Live Crew list showing seat icons, presence dots, adapter mode, and queue badges
 //
 

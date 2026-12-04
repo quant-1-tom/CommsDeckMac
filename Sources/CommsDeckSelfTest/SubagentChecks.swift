@@ -246,6 +246,9 @@ let subagentChecks: [Check] = [
         let status = briefing.statusBlock()
         try expect(status.contains("- Audit (Codex): idle, 3 of 4 turns left"), "turns left per sub-agent")
         try expect(status.contains("[[subagent: codex as Audit turns 8]]") && status.contains("[[close: Audit]]"), "how to use them")
+        try expect(status.contains("another Claude like you (`claude`)") && status.contains("Codex (`codex`)") && status.contains("Grok (`grok`)"), "every kind, its own included")
+        let grokStatus = AgentBriefing(seat: "grok", otherAgents: [], policy: subagentsOn, workspacePath: "/w").statusBlock()
+        try expect(grokStatus.contains("another Grok like you (`grok`)") && grokStatus.contains("Claude (`claude`)"), "named for each agent")
         let without = AgentBriefing(seat: "claude", otherAgents: [], policy: .allOff, workspacePath: "/w").statusBlock()
         try expect(!without.contains("[[subagent:"), "nothing about it when off")
 
@@ -256,6 +259,7 @@ let subagentChecks: [Check] = [
 
         let rules = AgentBriefing(seat: "codex", otherAgents: [], policy: .allOff, workspacePath: "/w").subagentRules(caller: "claude")
         try expect(rules.contains("sub-agent for Claude") && rules.contains("follow-up tasks"), "a sub-agent knows its role")
+        try expect(rules.contains("Only your final message reaches Claude"), "and that only its last message is delivered")
     },
 
     Check(name: "sub-agents: results go only to whoever asked for them, with that note's hop count") {
@@ -313,13 +317,25 @@ let subagentChecks: [Check] = [
         _ = hub.handle(reply: "[[subagent: codex as Audit]]\nold", caller: "claude", callerPolicy: subagentsOn, replyTo: "owner")
         let old = try expectNotNilSub(hub.store.find(parent: "claude", name: "Audit"), "accepted")
         try expectEqual(old.status, .working, "working as soon as it is accepted")
+        try expectEqual(old.started, old.created, "the first task starts when the sub-agent is created")
         hub.close(id: old.id)
         _ = hub.handle(reply: "[[subagent: codex as Audit]]\nnew", caller: "claude", callerPolicy: subagentsOn, replyTo: "owner")
         for work in queued { work() }
         try expectEqual(codex.calls.map(\.task), ["new"], "only the new Audit ran")
         let results = takeAll(hub)
         try expectEqual(results.map(\.task), ["new"], "only its result was recorded")
-        try expectEqual(hub.store.find(parent: "claude", name: "Audit")?.status, .idle, "and the new one is idle")
+        let finished = try expectNotNilSub(hub.store.find(parent: "claude", name: "Audit"), "the new Audit")
+        try expectEqual(finished.status, .idle, "and the new one is idle")
+        try expectEqual(finished.started, nil, "finishing clears the start time")
+
+        _ = hub.handle(reply: "[[subagent: Audit]]\nagain", caller: "claude", callerPolicy: subagentsOn, replyTo: "owner")
+        let followUp = try expectNotNilSub(hub.store.get(id: finished.id), "the follow-up was accepted")
+        try expect(followUp.started.map { $0 >= followUp.created } == true, "the follow-up has a fresh start time")
+
+        var legacy = followUp
+        legacy.started = nil
+        let decoded = try JSONDecoder().decode(Subagent.self, from: JSONEncoder().encode(legacy))
+        try expectEqual(decoded, legacy, "a working record without a start time still decodes")
     },
 
     Check(name: "sub-agents: Claude starts one and replies at once; the result wakes it, and it answers the owner") {

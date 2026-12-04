@@ -134,6 +134,9 @@ public struct GrokTurnOutput: Equatable, Sendable {
     public var sawEnd: Bool
     /// How many tool calls Grok started.
     public var toolCalls: Int
+    /// True when Grok used tools and wrote nothing after the last one, so `reply` is only
+    /// what it said before them (often just its plan), not an answer.
+    public var noFinalAnswer: Bool = false
 }
 
 public enum GrokTurnParser {
@@ -178,7 +181,8 @@ public enum GrokTurnParser {
             sessionID: sessionID,
             stopReason: stopReason,
             sawEnd: sawEnd,
-            toolCalls: toolCalls
+            toolCalls: toolCalls,
+            noFinalAnswer: chosen.isEmpty && toolCalls > 0
         )
     }
 
@@ -252,8 +256,12 @@ public extension GrokCLI {
             let why = parsed.stopReason.map { " (it stopped with: \($0))" } ?? ""
             return .failed(message: "Grok finished without writing a reply\(why).", mentionsSession: false)
         }
+        // Say so when Grok stopped before answering, rather than pass its plan off as the answer.
+        let text = parsed.noFinalAnswer
+            ? parsed.reply + "\n\n[Comms Deck: Grok used \(parsed.toolCalls) tool\(parsed.toolCalls == 1 ? "" : "s") and stopped\(parsed.stopReason.map { " (\($0))" } ?? "") before writing a final answer. The text above is only what it said before using them.]"
+            : parsed.reply
         return .reply(
-            text: parsed.reply,
+            text: text,
             sessionID: parsed.sessionID ?? request.sessionID,
             trace: GrokTurnTrace.from(stdout: output.stdout)
         )

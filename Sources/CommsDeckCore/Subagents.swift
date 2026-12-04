@@ -65,6 +65,8 @@ public enum Subagents {
     public static let maxOpen = 5
     /// A sub-agent's answer longer than this is cut before it goes back to its creator.
     public static let maxResultCharacters = 20_000
+    /// The agents that can work as sub-agents, for any creator, its own kind included.
+    public static let kinds = ["claude", "codex", "grok"]
 
     private static let tagPattern = #"\[\[\s*(subagent|close|to)\s*:\s*([^\]\n]*?)\s*\]\]"#
 
@@ -418,6 +420,8 @@ public struct Subagent: Codable, Equatable, Identifiable, Sendable {
     /// Identifies the task in progress, so a stale run cannot record a result.
     public var token: String?
     public let created: TimeInterval
+    /// When the current task was accepted, in seconds since 1970.
+    public var started: TimeInterval?
 
     public var turnsLeft: Int { max(turnLimit - turnsUsed, 0) }
 }
@@ -552,7 +556,7 @@ public struct SubagentStore: Sendable {
             id: Mailbox.makeID(now: now), parent: parent, target: target, name: chosen, status: .working,
             turnLimit: min(max(turns ?? Subagents.defaultTurns, 1), Subagents.maxTurns), turnsUsed: 1,
             sessionID: nil, replyTo: replyTo, hops: hops, currentTask: task, token: token,
-            created: now.timeIntervalSince1970
+            created: now.timeIntervalSince1970, started: now.timeIntervalSince1970
         )
         write(agent)
         return .success(AcceptedTask(agent: agent, task: task, token: token))
@@ -584,6 +588,7 @@ public struct SubagentStore: Sendable {
         agent.status = .working
         agent.turnsUsed += 1
         agent.currentTask = task
+        agent.started = Date().timeIntervalSince1970
         agent.replyTo = replyTo
         agent.hops = hops
         agent.token = token
@@ -632,6 +637,7 @@ public struct SubagentStore: Sendable {
 
         agent.status = succeeded ? .idle : .failed
         agent.currentTask = nil
+        agent.started = nil
         agent.token = nil
         write(agent)
     }
@@ -710,6 +716,7 @@ public struct SubagentStore: Sendable {
         for var agent in all() where agent.status == .working {
             agent.status = .failed
             agent.currentTask = nil
+            agent.started = nil
             agent.token = nil
             write(agent)
         }

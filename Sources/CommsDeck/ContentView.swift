@@ -69,19 +69,9 @@ struct ContentView: View {
                         onEnd: { model.endInspectorSplitterDrag() }
                     )
 
-                    Group {
-                        if model.selectedSection == .warpCore {
-                            ScrollView {
-                                SystemResourcesView(monitor: model.system, fitsNarrowColumn: true)
-                                    .padding(12)
-                            }
-                            .background(DeckTheme.canvasBackground)
-                        } else {
-                            DeliveryInspectorView(model: model)
-                        }
-                    }
-                    .frame(width: model.inspectorWidth)
-                    .frame(maxHeight: .infinity)
+                    DeliveryInspectorView(model: model)
+                        .frame(width: model.inspectorWidth)
+                        .frame(maxHeight: .infinity)
                 }
             }
             .frame(width: proxy.size.width, height: proxy.size.height)

@@ -106,6 +106,18 @@ public struct AgentBriefing: Sendable {
     }
 
     /// Which tools are on and where they reach. Shared by the status block and a sub-agent's task.
+    /// Tells an agent which kinds it can start as sub-agents, naming its own kind first,
+    /// so it does not assume it may only start one particular kind.
+    func subagentKindsLine() -> String {
+        let own = Seats.descriptor(for: seat).displayName
+        let others = Subagents.kinds.filter { $0 != seat }
+        let otherList = others.map { "\(Seats.descriptor(for: $0).displayName) (`\($0)`)" }.joined(separator: ", ")
+        let ownLine = Subagents.kinds.contains(seat)
+            ? "another \(own) like you (`\(seat)`), which is good for splitting your own work into parallel pieces, or "
+            : ""
+        return "Any kind can be your sub-agent: \(ownLine)\(otherList), which are good for a second opinion or a different strength. Mix kinds freely."
+    }
+
     func accessLines() -> [String] {
         var lines: [String] = []
         lines.append("Your tools right now:")
@@ -113,7 +125,8 @@ public struct AgentBriefing: Sendable {
         lines.append("- Everything else is OFF: the CLI's own sub-agent tools, image and video generation, other MCP tools.")
         if policy.isEnabled(.subagents) {
             lines.append("Sub-agents: you can start sub-agents that work in the background while you stay free, and stay open until closed. Write tags on a line of their own (not inside a sentence or code), at the end of your reply:")
-            lines.append("- [[subagent: codex as Audit turns 8]] with the task under it starts Codex as a sub-agent named Audit with 8 turns. Seat ids: claude, codex, grok, your own included. Give each a unique one-word name that says what it does. Without turns it gets \(Subagents.defaultTurns); at most \(Subagents.maxTurns). It starts knowing only the task, so include what it needs.")
+            lines.append("- [[subagent: codex as Audit turns 8]] with the task under it starts Codex as a sub-agent named Audit with 8 turns. Give each a unique one-word name that says what it does. Without turns it gets \(Subagents.defaultTurns); at most \(Subagents.maxTurns). It starts knowing only the task, so include what it needs.")
+            lines.append("- " + subagentKindsLine())
             lines.append("- [[subagent: Audit]] with a task under it gives Audit more work; it remembers its earlier tasks. [[subagent: Audit turns 12]] changes its budget, with or without a task. Each task uses one turn.")
             lines.append("- [[close: Audit]] closes it. Close sub-agents you no longer need. At most \(Subagents.maxOpen) can be open.")
             lines.append("When a sub-agent finishes, its result comes to you in a later message and you answer whoever asked for the work. A sub-agent gets only the tools you both have on and cannot start sub-agents.")
@@ -154,6 +167,7 @@ public struct AgentBriefing: Sendable {
             "",
             "How this works:",
             "- You get one task. Do it and answer with the result. Your answer goes back to \(callerName), not to the owner and not to the feed.",
+            "- Only your final message reaches \(callerName). Anything you wrote earlier in the turn, before or between tool calls, is lost. Finish the work first, then put the whole answer (findings, file changes, test results, anything unfinished) in that last message, not a plan or a status note.",
             "- This is a one-off conversation. Nobody can answer questions during it, so make reasonable assumptions and say what they were.",
             "- You may get follow-up tasks from \(callerName) in this same conversation. Your working folder is yours until you are closed, then it is deleted, so put everything \(callerName) needs in your answer.",
             "- You cannot message other agents or start sub-agents. [[to: …]] and [[subagent: …]] blocks are ignored.",

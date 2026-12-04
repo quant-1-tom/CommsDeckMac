@@ -17,7 +17,6 @@ import SwiftUI
 
 /// Primary navigation destinations in the left sidebar (Slides 01, 04, 05, 06).
 enum DeckSection: String, CaseIterable, Identifiable {
-    case warpCore = "Warp Core"
     case comms = "Comms"
     case tasks = "Tasks"
     case flightLog = "Flight Log"
@@ -31,8 +30,6 @@ enum DeckSection: String, CaseIterable, Identifiable {
     /// SF Symbol matching the sidebar iconography in the product mockups.
     var symbolName: String {
         switch self {
-        case .warpCore:
-            return "atom"
         case .comms:
             return "bubble.left.and.bubble.right.fill"
         case .tasks:
@@ -353,12 +350,8 @@ final class DeckViewModel: ObservableObject {
 
     // MARK: - Composer State ("Compose with intent" — Slide 05)
 
-    /// Ordered list of recipient seats toggled on in the composer chip bar.
-    /// Starts empty: only seats that have been set up are offered, so there is nothing to preselect.
+    /// Selected recipients in order. An empty selection addresses every connected agent.
     @Published var composerRecipients: [String] = []
-
-    /// When `true`, addresses every agent seat (`all`).
-    @Published var sendToAllCrew: Bool = false
 
     /// Draft message body in the composer.
     @Published var draftText: String = ""
@@ -479,6 +472,7 @@ final class DeckViewModel: ObservableObject {
         hub.register(claudeDispatcher)
         hub.store.recoverInterrupted()
         self.subagentHub = hub
+        self.usageSources = [ClaudeUsageSource(cli: claudeCLI), GrokUsageSource(cli: grokCLI), CodexUsageSource(cli: codexCLI)]
         self.grok = AgentTurnModel(mailbox: mailbox, dispatcher: grokDispatcher)
         self.codex = AgentTurnModel(mailbox: mailbox, dispatcher: codexDispatcher)
         self.claude = AgentTurnModel(mailbox: mailbox, dispatcher: claudeDispatcher)
@@ -563,13 +557,55 @@ final class DeckViewModel: ObservableObject {
     /// Whether the composer has non-empty text and at least one target recipient.
     var canSendDraft: Bool {
         let hasText = !draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        let hasTarget = (sendToAllCrew && !seatSnapshots.isEmpty) || !composerRecipients.isEmpty
+        let hasTarget = !composerRecipients.isEmpty || !seatSnapshots.isEmpty
         return (hasText || !draftAttachments.isEmpty) && hasTarget
     }
 
     /// Whether any agent has been set up yet. Drives the empty states.
     var hasConfiguredSeats: Bool {
         !seatSnapshots.isEmpty
+    }
+
+    // MARK: - Account Usage
+
+    @Published var accountUsage: [String: AccountUsage] = [:]
+    @Published var isRefreshingUsage = false
+    var usageSources: [AccountUsageSource] = []
+    private(set) var usageRefreshFinishedAt: Date?
+
+    /// Fetches account usage without blocking the main thread.
+    func refreshAccountUsage(force: Bool = false) {
+        let now = Date()
+        guard !isRefreshingUsage else { return }
+        if !force, let finished = usageRefreshFinishedAt, now.timeIntervalSince(finished) < 60 {
+            return
+        }
+
+        isRefreshingUsage = true
+        let sources = usageSources
+        Task { [weak self] in
+            let results = await withTaskGroup(of: AccountUsage.self) { group in
+                for source in sources {
+                    group.addTask {
+                        await withCheckedContinuation { continuation in
+                            DispatchQueue.global(qos: .utility).async {
+                                continuation.resume(returning: source.fetch(now: now))
+                            }
+                        }
+                    }
+                }
+
+                var usageBySeat: [String: AccountUsage] = [:]
+                for await usage in group {
+                    usageBySeat[usage.seat] = usage
+                }
+                return usageBySeat
+            }
+            guard let self else { return }
+            self.usageRefreshFinishedAt = Date()
+            self.accountUsage = results
+            self.isRefreshingUsage = false
+        }
     }
 
     // MARK: - Refreshing State from Disk
@@ -615,9 +651,6 @@ final class DeckViewModel: ObservableObject {
         // an unchanged value does not republish.
         if composerRecipients.contains(where: { !configured.contains($0) }) {
             composerRecipients.removeAll { !configured.contains($0) }
-        }
-        if sendToAllCrew && configured.isEmpty {
-            sendToAllCrew = false
         }
         if let focused = focusedSeatID, !configured.contains(focused) {
             focusedSeatID = nil
@@ -738,17 +771,11 @@ final class DeckViewModel: ObservableObject {
 
     /// Toggles a seat chip in the composer's recipient bar.
     func toggleComposerRecipient(_ seatID: String) {
-        sendToAllCrew = false
         if let idx = composerRecipients.firstIndex(of: seatID) {
             composerRecipients.remove(at: idx)
         } else {
             composerRecipients.append(seatID)
         }
-    }
-
-    /// Toggles the `@all` broadcast chip in the composer.
-    func toggleAllCrewRecipient() {
-        sendToAllCrew.toggle()
     }
 
     /// Records the list's measured size. Unchanged values are ignored so layout does not republish.
@@ -868,7 +895,7 @@ final class DeckViewModel: ObservableObject {
             focusedSeatID = seatID
             selectedSection = .comms
             // Also make sure this seat is included in composer targets for quick messaging.
-            if !sendToAllCrew && !composerRecipients.contains(seatID) {
+            if !composerRecipients.contains(seatID) {
                 composerRecipients = [seatID]
             }
         }
@@ -877,8 +904,10 @@ final class DeckViewModel: ObservableObject {
     /// Sends the composed message as `owner` and selects the newly created note in the inspector.
     func sendDraft() {
         guard canSendDraft else { return }
-        // "@all crew" means every agent that is set up, not the whole catalog.
-        let recipients = sendToAllCrew ? seatSnapshots.map(\.id) : composerRecipients
+        let recipients = Seats.composerRecipients(
+            selected: composerRecipients,
+            connected: seatSnapshots.map(\.id)
+        )
         let targetExpression = recipients.joined(separator: ", ")
 
         do {

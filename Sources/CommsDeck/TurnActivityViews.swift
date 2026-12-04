@@ -112,18 +112,10 @@ struct GrokTurnRow: View {
 
     private var anchorID: String { "turn-\(grok.seat)" }
 
-    private var descriptor: SeatDescriptor { Seats.descriptor(for: grok.seat) }
-
-    /// What the agent is doing right now, in words. `nil` before it has started a step.
-    private var activityLine: String? {
-        if grok.progress.isWritingReply { return "Writing the reply" }
-        return grok.progress.activity
-    }
-
     var body: some View {
         Group {
             if isVisible, grok.isWorking, let started = grok.turnStartedAt {
-                card(started: started)
+                TurnActivityCard(turn: grok, started: started)
                     .id(anchorID)
                     .transition(.opacity.combined(with: .move(edge: .bottom)))
                     .onAppear {
@@ -135,16 +127,24 @@ struct GrokTurnRow: View {
         }
         .animation(.easeOut(duration: 0.25), value: grok.isWorking)
     }
+}
 
-    private func card(started: Date) -> some View {
+/// Shows the live progress of an agent answering a note.
+struct TurnActivityCard: View {
+
+    @ObservedObject var turn: AgentTurnModel
+    let started: Date?
+
+    private var descriptor: SeatDescriptor { Seats.descriptor(for: turn.seat) }
+
+    private var activityLine: String? {
+        if turn.progress.isWritingReply { return "Writing the reply" }
+        return turn.progress.activity
+    }
+
+    var body: some View {
         let accent = DeckTheme.color(for: descriptor.accent)
-        return HStack(alignment: .center, spacing: 12) {
-            Image(systemName: descriptor.symbolName)
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(accent)
-                .frame(width: 28, height: 28)
-                .background(Circle().fill(accent.opacity(0.16)))
-
+        ActivityCardFrame(symbol: descriptor.symbolName, accent: accent) {
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 6) {
                     Text(descriptor.displayName)
@@ -156,9 +156,11 @@ struct GrokTurnRow: View {
                 }
                 HStack(spacing: 10) {
                     ThinkingDots(color: accent)
-                    ElapsedTime(since: started)
-                    if grok.progress.toolSteps > 0 {
-                        Text("\(grok.progress.toolSteps) step\(grok.progress.toolSteps == 1 ? "" : "s")")
+                    if let started {
+                        ElapsedTime(since: started)
+                    }
+                    if turn.progress.toolSteps > 0 {
+                        Text("\(turn.progress.toolSteps) step\(turn.progress.toolSteps == 1 ? "" : "s")")
                             .font(.caption2.monospacedDigit())
                             .foregroundStyle(.secondary)
                     }
@@ -170,19 +172,78 @@ struct GrokTurnRow: View {
                             .lineLimit(1)
                             .truncationMode(.middle)
                     } icon: {
-                        Image(systemName: grok.progress.isWritingReply ? "text.bubble" : "wrench.and.screwdriver")
+                        Image(systemName: turn.progress.isWritingReply ? "text.bubble" : "wrench.and.screwdriver")
                             .font(.caption2)
                             .foregroundStyle(accent)
                     }
                 }
-                if !grok.progress.reasoning.isEmpty {
-                    Text(grok.progress.reasoning)
+                if !turn.progress.reasoning.isEmpty {
+                    Text(turn.progress.reasoning)
                         .font(.caption.italic())
                         .foregroundStyle(.secondary)
                         .lineLimit(2)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("\(descriptor.displayName) is working on a note" + (activityLine.map { ". \($0)" } ?? ""))
+    }
+}
+
+/// Shows the current task of a working sub-agent.
+struct SubagentActivityCard: View {
+
+    let agent: Subagent
+
+    var body: some View {
+        let target = Seats.descriptor(for: agent.target)
+        let parent = Seats.descriptor(for: agent.parent)
+        let accent = DeckTheme.color(for: target.accent)
+
+        ActivityCardFrame(symbol: target.symbolName, accent: accent) {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 6) {
+                    Text(agent.name)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(accent)
+                    Text("\(target.displayName) sub-agent of \(parent.displayName)")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                HStack(spacing: 10) {
+                    ThinkingDots(color: accent)
+                    if let started = agent.started {
+                        ElapsedTime(since: Date(timeIntervalSince1970: started))
+                    }
+                }
+                if let task = agent.currentTask {
+                    Text(task)
+                        .font(.caption.weight(.medium))
+                        .lineLimit(2)
+                }
+            }
+        }
+        .accessibilityElement(children: .combine)
+    }
+}
+
+/// The icon and border shared by activity cards.
+private struct ActivityCardFrame<Content: View>: View {
+
+    let symbol: String
+    let accent: Color
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 12) {
+            Image(systemName: symbol)
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(accent)
+                .frame(width: 28, height: 28)
+                .background(Circle().fill(accent.opacity(0.16)))
+
+            content
             Spacer(minLength: 0)
         }
         .padding(12)
@@ -194,8 +255,6 @@ struct GrokTurnRow: View {
             RoundedRectangle(cornerRadius: 10, style: .continuous)
                 .stroke(accent.opacity(0.45), lineWidth: 1)
         )
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel("\(descriptor.displayName) is working on a note" + (activityLine.map { ". \($0)" } ?? ""))
     }
 }
 

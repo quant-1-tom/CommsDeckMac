@@ -24,7 +24,10 @@ struct CommsFeedView: View {
         VStack(spacing: 0) {
             feedHeader
             Divider().overlay(DeckTheme.subtleBorder)
+            WarpCoreStrip(model: model)
+            Divider().overlay(DeckTheme.subtleBorder)
             timelineBody
+                .frame(minHeight: 48)
             Divider().overlay(DeckTheme.subtleBorder)
             composerPanel
         }
@@ -103,9 +106,20 @@ struct CommsFeedView: View {
 
     // MARK: - Chronological Message Feed
 
+    private var workingSubagents: [Subagent] {
+        guard model.commsFilter == .all else { return [] }
+        return model.subagentsByParent.values.joined()
+            .filter { agent in
+                agent.status == .working
+                    && (model.focusedSeatID == nil || model.focusedSeatID == agent.parent)
+            }
+            .sorted { $0.id < $1.id }
+    }
+
     @ViewBuilder
     private var timelineBody: some View {
-        if model.filteredEntries.isEmpty {
+        let subagents = workingSubagents
+        if model.filteredEntries.isEmpty && subagents.isEmpty {
             emptyFeedState
         } else {
             ScrollViewReader { proxy in
@@ -122,6 +136,9 @@ struct CommsFeedView: View {
                                 isVisible: model.commsFilter == .all
                                     && (model.focusedSeatID == nil || model.focusedSeatID == turn.seat)
                             )
+                        }
+                        ForEach(subagents) { agent in
+                            SubagentActivityCard(agent: agent)
                         }
                         Color.clear
                             .frame(height: 1)
@@ -529,23 +546,6 @@ struct CommsFeedView: View {
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.secondary)
 
-                    if model.hasConfiguredSeats {
-                    Button {
-                        model.toggleAllCrewRecipient()
-                    } label: {
-                        Text("@all crew")
-                            .font(.caption.weight(.medium))
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 4)
-                            .background(
-                                Capsule().fill(model.sendToAllCrew ? DeckTheme.brandPurple : DeckTheme.cardBackground)
-                            )
-                            .overlay(Capsule().stroke(DeckTheme.subtleBorder, lineWidth: 1))
-                            .foregroundStyle(model.sendToAllCrew ? Color.white : Color.secondary)
-                    }
-                    .buttonStyle(.plain)
-                    }
-
                     if !model.hasConfiguredSeats {
                         Button {
                             model.selectedSection = .accounts
@@ -555,10 +555,14 @@ struct CommsFeedView: View {
                                 .foregroundStyle(.secondary)
                         }
                         .buttonStyle(.plain)
+                    } else if model.composerRecipients.isEmpty {
+                        Text("Everyone")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
                     }
 
                     ForEach(model.seatSnapshots.map(\.descriptor)) { seat in
-                        let selected = !model.sendToAllCrew && model.composerRecipients.contains(seat.id)
+                        let selected = model.composerRecipients.contains(seat.id)
                         let color = DeckTheme.color(for: seat.accent)
                         Button {
                             model.toggleComposerRecipient(seat.id)

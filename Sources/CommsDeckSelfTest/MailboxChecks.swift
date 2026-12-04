@@ -12,6 +12,18 @@ import Foundation
 /// Every mailbox, receipt, and seat-state check, in execution order.
 let mailboxChecks: [Check] = [
 
+    Check(name: "composer: an empty selection addresses every connected seat") {
+        let connected = ["grok", "claude", "codex"]
+        try expectEqual(Seats.composerRecipients(selected: [], connected: connected), connected, "default recipients")
+        try expectEqual(Seats.composerRecipients(selected: [], connected: []), [], "no connected recipients")
+    },
+
+    Check(name: "composer: an explicit selection addresses only the selected seats") {
+        let connected = ["grok", "claude", "codex"]
+        let selected = ["codex", "grok"]
+        try expectEqual(Seats.composerRecipients(selected: selected, connected: connected), selected, "selected recipients in order")
+    },
+
     Check(name: "send: a note to two seats is written once per recipient") {
         try withTemporaryMailbox { mailbox in
             let note = try mailbox.send(from: "owner", to: "claude, grok", text: "hello")

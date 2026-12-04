@@ -3,7 +3,6 @@
 //  CommsDeck
 //
 //  Clean native views for the other three navigation surfaces in the macOS shell:
-//    - Warp Core (Slide 04 — live crew readiness overview; full Canvas reactor in Milestone 4)
 //    - Tasks     (Slide 06 — single-holder load balancer; full board in Milestone 2)
 //    - Flight Log (Slide 08 — local-by-default privacy guarantee & storage path inspector)
 //
@@ -11,7 +10,7 @@
 import CommsDeckCore
 import SwiftUI
 
-/// Center view for Warp Core, Tasks, and Flight Log sections.
+/// Center view for secondary sections.
 struct SecondarySurfaceCenterView: View {
 
     let section: DeckSection
@@ -57,8 +56,6 @@ struct SecondarySurfaceCenterView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
                     switch section {
-                    case .warpCore:
-                        WarpCoreView(model: model)
                     case .tasks:
                         tasksOverview
                     case .flightLog:

@@ -90,6 +90,16 @@ scripts/
   turn keeps it, and after 3 failed tries it is dropped and the recipient told. Accepting a task (name,
   open limit, budget, status) is one locked step in the store, and each task carries a token: a run that
   was closed or replaced before it starts never runs, and a stale result is never recorded.
+  Each agent's status block names every kind it can start, its own included (`subagentKindsLine`).
+  The Warp Core shows a card below the reactor for each working agent (`TurnActivityCard`, shared with
+  the feed) and each working sub-agent (`SubagentActivityCard`, timed from `Subagent.started`); working
+  planets pulse and open sub-agents orbit their creator's planet as small diamonds.
+  Warp Core and Comms are one screen: a collapsible reactor strip (`WarpCoreReactor`, 240 pt,
+  `@AppStorage("warpStripCollapsed")`) with the account-usage panel beside it, above the feed.
+  Account usage (`AccountUsage.swift`, `AccountUsageSources.swift`) never runs a model turn: Claude via
+  headless `claude -p /usage` (text, parsed), Codex via `codex app-server` JSON-RPC
+  `account/rateLimits/read` (rollout files as fallback), Grok via `grok usage --json`. Refreshed on
+  appear, every 5 minutes, and on demand. The composer sends to every connected agent when none is selected.
   On launch, a sub-agent left working is marked failed. Records live in `subagents/` (blocked for agents,
   cleared by Start over). The CLIs' own sub-agent tools stay removed.
 - `CommsDeckCore/AgentWorkspace.swift`: the folder Grok works in (default or the owner's choice).
@@ -136,7 +146,7 @@ reaches agents on their next message. Folder paths are included only for agents 
 
 ```sh
 swift build --disable-sandbox                       # add --disable-sandbox when run inside another sandbox
-.build/debug/CommsDeckSelfTest                      # expect "N passed, 0 failed" (224 at last count)
+.build/debug/CommsDeckSelfTest                      # expect "N passed, 0 failed" (235 at last count)
 SWIFTPM_FLAGS="--disable-sandbox" scripts/make-app.sh
 SWIFTPM_FLAGS="--disable-sandbox" scripts/build-release.sh
 ```

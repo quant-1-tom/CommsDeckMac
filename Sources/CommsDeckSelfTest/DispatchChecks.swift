@@ -323,6 +323,20 @@ let dispatchChecks: [Check] = [
         try expectEqual(parsed.toolCalls, 1, "tool calls")
         try expectEqual(parsed.sessionID ?? "", "abc", "session")
         try expect(parsed.sawEnd, "end seen")
+        try expect(!parsed.noFinalAnswer, "it answered after its tools")
+    },
+
+    Check(name: "turn: a Grok turn that stops after its tools is not passed off as an answer") {
+        let stdout = """
+        {"type":"text","data":"I'll look into it."}
+        {"type":"tool_call","toolName":"web_search"}
+        {"type":"tool_call_update","status":"completed"}
+        {"type":"tool_call","toolName":"read_file"}
+        {"type":"end","stopReason":"max_turns","sessionId":"abc"}
+        """
+        let parsed = GrokTurnParser.parse(stdout)
+        try expect(parsed.noFinalAnswer, "nothing after the tools")
+        try expectEqual(parsed.reply, "I'll look into it.", "only the plan")
     },
 
     Check(name: "turn: arguments create a new session with -s, resume with -r, and always use the app sandbox profile") {
