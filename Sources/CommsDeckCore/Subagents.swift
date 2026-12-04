@@ -2,8 +2,10 @@
 //  Subagents.swift
 //  CommsDeckCore
 //
-//  An agent can start sub-agents, of its own kind or another, that work in the background
-//  and stay open until they are closed. The agent that started them stays free for notes.
+//  An agent can start sub-agents, of its own kind or another, that work in the background.
+//  The agent that started them stays free for notes. A live agent stays while it is working,
+//  failed, pinned, or blocked on a child that is. Once it is idle and clear of unfinished
+//  work, it leaves the live crew 60 seconds later. Close is separate and deletes its history.
 //
 //  An agent writes, on a line of its own at the end of its reply:
 //
@@ -43,8 +45,10 @@
 //  * At most maxOpen legacy sub-agents may be open per agent.
 //  * Names are one word, unique among the agent's open sub-agents, and never a seat id.
 //  * Closing (by the owner in the sidebar, or by its creator) removes the record, its
-//    transcript, its folder and any result still waiting. A result that arrives after
-//    closing is dropped. The CLI may keep its own log of the conversation.
+//    transcript, its folder and any result still waiting, pinned or not. A result that
+//    arrives after closing is dropped. Expiry does not do that: the retired record, its
+//    transcript, its latest and last successful outcomes, and its work folder stay.
+//  * Pinning is stored on the record, so it survives restart and a pilot handover.
 //
 //  Everything is kept in `subagents/` (blocked for agents, cleared by Start over).
 //
@@ -631,8 +635,14 @@ public final class SubagentHub: @unchecked Sendable {
         return handled.text.isEmpty ? notice : handled.text + "\n\n" + notice
     }
 
+    /// Pins or unpins a live agent. A pinned agent stays in the crew; close still removes it.
+    @discardableResult
+    public func setPinned(id: String, pinned: Bool, now: Date = Date()) -> Bool {
+        store.setPinned(id: id, pinned: pinned, now: now)
+    }
+
     /// Closes a sub-agent and its suborbitals, for the owner's ✕ and `[[close:]]`. A closed
-    /// suborbital's orbital may then be free to wake.
+    /// suborbital's orbital may then be free to wake. Close deletes history; expiry does not.
     @discardableResult
     public func close(id: String) -> (closed: [Subagent], children: Int) {
         let closed = store.closeCascade(id: id)
@@ -672,9 +682,10 @@ extension SubagentHub {
         store.batch(for: parent, answering: recipient)
     }
 
-    /// The reply was posted: the batch's results are done.
-    public func acknowledge(_ batch: SubagentResultBatch) {
-        store.acknowledge(batch)
+    /// The reply was posted: the batch's results are done. Agents that were only waiting on
+    /// these reports become eligible at `now`.
+    public func acknowledge(_ batch: SubagentResultBatch, now: Date = Date()) {
+        store.acknowledge(batch, now: now)
     }
 
     /// The turn failed. The results stay for another try, up to `SubagentStore.maxAttempts`;

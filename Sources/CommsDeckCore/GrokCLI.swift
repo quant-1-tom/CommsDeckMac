@@ -19,6 +19,7 @@
 //    the person who asked for it, and never written to a log or an error message.
 //
 
+import Darwin
 import Foundation
 
 // MARK: - Running Commands
@@ -195,6 +196,8 @@ public final class GrokLoginSession: @unchecked Sendable {
     private var timedOut = false
     /// A one-time code that arrived before the link. Some CLIs print it first.
     private var pendingCode: String?
+    /// The terminal sign-in is reading from, closed when the attempt ends.
+    private var terminalReader: FileHandle?
 
     /// - Parameters:
     ///   - cli: The CLI to run.
@@ -228,6 +231,10 @@ public final class GrokLoginSession: @unchecked Sendable {
             transition(to: .starting)
 
             let process = cli.makeProcess(arguments: cli.loginArguments)
+            if cli.loginNeedsTerminal {
+                startTerminal(process)
+                return
+            }
             // One pipe for both streams: the link arrives on stderr, errors may use either.
             let pipe = Pipe()
             process.standardOutput = pipe
@@ -281,6 +288,94 @@ public final class GrokLoginSession: @unchecked Sendable {
         }
     }
 
+    /// Vibe and Devin sign in through a terminal wizard. A pipe is not a terminal, so the
+    /// tool would stop before it printed a page. The keystrokes only accept the tool's own
+    /// defaults or its browser choice; nothing here is a password or a token.
+    private func startTerminal(_ process: Process) {
+        let master = posix_openpt(O_RDWR | O_NOCTTY)
+        guard master >= 0 else {
+            transition(to: .failed("Could not open a terminal for sign-in."))
+            return
+        }
+        guard grantpt(master) == 0, unlockpt(master) == 0, let name = ptsname(master) else {
+            close(master)
+            transition(to: .failed("Could not open a terminal for sign-in."))
+            return
+        }
+        let slave = open(name, O_RDWR | O_NOCTTY)
+        guard slave >= 0 else {
+            close(master)
+            transition(to: .failed("Could not open a terminal for sign-in."))
+            return
+        }
+        var settings = termios()
+        if tcgetattr(slave, &settings) == 0 {
+            settings.c_iflag |= tcflag_t(ICRNL)
+            settings.c_lflag |= tcflag_t(ICANON)
+            settings.c_lflag &= ~tcflag_t(ECHO | ECHOE | ECHOK | ECHONL)
+            tcsetattr(slave, TCSANOW, &settings)
+        }
+        let slaveHandle = FileHandle(fileDescriptor: slave, closeOnDealloc: true)
+        process.standardInput = slaveHandle
+        process.standardOutput = slaveHandle
+        process.standardError = slaveHandle
+        let reader = FileHandle(fileDescriptor: master, closeOnDealloc: false)
+        reader.readabilityHandler = { [weak self] handle in
+            let data = handle.availableData
+            if data.isEmpty {
+                handle.readabilityHandler = nil
+                return
+            }
+            self?.queue.async { self?.consume(data) }
+        }
+        process.terminationHandler = { [weak self] finished in
+            let status = finished.terminationStatus
+            self?.queue.asyncAfter(deadline: .now() + 0.15) {
+                self?.finished(status: status)
+            }
+        }
+        do {
+            try process.run()
+        } catch {
+            reader.readabilityHandler = nil
+            close(master)
+            transition(to: .failed("Could not start the command-line tool: \(error.localizedDescription)"))
+            return
+        }
+        self.process = process
+        terminalReader = reader
+        armTimeout(process)
+        writeKeystrokes(cli.loginKeystrokes ?? "", master: master)
+    }
+
+    private func armTimeout(_ process: Process) {
+        queue.asyncAfter(deadline: .now() + timeout) { [weak self] in
+            guard let self, self.process === process, process.isRunning else { return }
+            self.timedOut = true
+            process.terminate()
+        }
+    }
+
+    private func writeKeystrokes(_ text: String, master: Int32) {
+        let bytes = Array(text.utf8)
+        func send(_ index: Int) {
+            guard index < bytes.count, self.process?.isRunning == true else { return }
+            if case .awaitingBrowser = self.currentState { return }
+            var byte = bytes[index]
+            _ = Darwin.write(master, &byte, 1)
+            self.queue.asyncAfter(deadline: .now() + 0.35) { send(index + 1) }
+        }
+        queue.asyncAfter(deadline: .now() + 0.2) { send(0) }
+    }
+
+    private func closeTerminal() {
+        terminalReader?.readabilityHandler = nil
+        if let reader = terminalReader {
+            try? reader.close()
+        }
+        terminalReader = nil
+    }
+
     // MARK: Private (queue only)
 
     private func transition(to newState: GrokLoginState) {
@@ -304,7 +399,8 @@ public final class GrokLoginSession: @unchecked Sendable {
 
         if let link = Self.firstHTTPSURL(in: trimmed) {
             if case .starting = currentState {
-                transition(to: .awaitingBrowser(link, code: pendingCode))
+                let code = pendingCode ?? Self.userCode(in: link) ?? Self.oneTimeCode(in: trimmed)
+                transition(to: .awaitingBrowser(link, code: code))
             }
             return  // never keep a line that holds the link
         }
@@ -330,6 +426,7 @@ public final class GrokLoginSession: @unchecked Sendable {
 
     private func finished(status: Int32) {
         process = nil
+        closeTerminal()
         if wasCancelled {
             transition(to: .cancelled)
         } else if timedOut {
@@ -342,6 +439,8 @@ public final class GrokLoginSession: @unchecked Sendable {
                 queue.async { [self] in
                     if case .signedIn(let summary) = status {
                         transition(to: .signedIn(summary: summary))
+                    } else if case .unknown(let reason) = status {
+                        transition(to: .failed(reason))
                     } else {
                         transition(to: .failed("Sign-in finished, but the command-line tool still shows no account."))
                     }
@@ -360,11 +459,25 @@ public final class GrokLoginSession: @unchecked Sendable {
         if candidate.range(of: "^" + codePattern + "$", options: .regularExpression) != nil {
             return candidate
         }
-        if candidate.lowercased().contains("one-time code"),
-           let range = candidate.range(of: codePattern, options: .regularExpression) {
+        let lowered = candidate.lowercased()
+        let mentionsCode = lowered.contains("one-time code")
+            || lowered.contains("this code")
+            || lowered.contains("user code")
+        if mentionsCode, let range = candidate.range(of: codePattern, options: .regularExpression) {
             return String(candidate[range])
         }
         return nil
+    }
+
+    /// A `user_code` on a sign-in link, when the tool put the one-time code there.
+    public static func userCode(in url: URL) -> String? {
+        guard let value = URLComponents(url: url, resolvingAgainstBaseURL: false)?
+            .queryItems?
+            .first(where: { $0.name == "user_code" || $0.name == "user-code" })?
+            .value,
+              value.range(of: #"^[A-Za-z0-9]{4,}-[A-Za-z0-9]{4,}$"#, options: .regularExpression) != nil
+        else { return nil }
+        return value
     }
 
     /// Finds the first `https://` link in a line. Other schemes are ignored, so

@@ -93,6 +93,6 @@ extension DeckViewModel {
     var localSessionTitle: String {
         let workingSubagents = subagentsByParent.values.joined().lazy.filter { $0.status == .working }.count
         let count = workingSeats.count + workingSubagents
-        return "quant.\(count).\(NSUserName())"
+        return "QUANT [\(count)]"
     }
 }

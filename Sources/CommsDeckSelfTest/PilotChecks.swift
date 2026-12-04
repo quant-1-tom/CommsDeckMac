@@ -2,6 +2,31 @@ import CommsDeckCore
 import Foundation
 
 let pilotChecks: [Check] = [
+    Check(name: "sidebar branches collapse after 60 idle seconds and reopen on activity") {
+        var branch = SidebarBranchExpansion()
+        branch.update(isWorking: true, now: 0)
+        branch.update(isWorking: true, now: 90)
+        try expectEqual(branch.isExpanded, true, "descendant work keeps the branch open")
+
+        branch.update(isWorking: false, now: 100)
+        branch.update(isWorking: false, now: 159)
+        try expectEqual(branch.isExpanded, true, "open until a full minute of idle")
+        branch.update(isWorking: false, now: 160)
+        try expectEqual(branch.isExpanded, false, "collapse at the idle deadline")
+
+        branch.toggle(now: 170)
+        branch.update(isWorking: false, now: 171)
+        try expectEqual(branch.isExpanded, true, "manual expansion remains open")
+        branch.update(isWorking: true, now: 200)
+        branch.update(isWorking: false, now: 210)
+        branch.update(isWorking: false, now: 230)
+        try expectEqual(branch.isExpanded, true, "resumed work cancels the previous deadline")
+        branch.update(isWorking: false, now: 270)
+        try expectEqual(branch.isExpanded, false, "new idle period gets its own deadline")
+        branch.update(isWorking: true, now: 271)
+        try expectEqual(branch.isExpanded, true, "work reopens the collapsed branch")
+    },
+
     Check(name: "pilot election: ranks ready accounts by their most constrained window") {
         let usage = [
             "grok": electionUsage("grok", used: [3, 60]),

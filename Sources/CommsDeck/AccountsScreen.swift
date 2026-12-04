@@ -2,10 +2,10 @@
 //  AccountsScreen.swift
 //  CommsDeck
 //
-//  The Accounts screen: one card per agent that answers notes. Each
-//  card shows install state, sign-in and sign-out, the switches for what the agent may
-//  do, and a preview of what it is told. The sign-in page opens in your own browser;
-//  the app never sees your password or token.
+//  The Accounts screen: one card per agent that can be connected. Each card shows
+//  install state, sign-in and sign-out, and, for the agents that answer notes, the
+//  switches for what the agent may do and a preview of what it is told. The sign-in
+//  page opens in your own browser; the app never sees your password or token.
 //
 
 import CommsDeckCore
@@ -44,9 +44,10 @@ struct AccountsView: View {
                         seat: runtime.seat,
                         accounts: runtime.accounts,
                         agent: runtime.turn,
-                        signInNote: "Notes you send to \(name) in the Comms feed are answered here. Each answer is posted back as a note from \(name).",
+                        signInNote: Self.signInNote(for: runtime.seat, name: name),
                         toolsFootnote: Self.toolsFootnote(for: runtime.seat),
                         workingFolder: runtime.seat == "grok" ? grokFolder : nil,
+                        showsToolSettings: Seats.answeringAgents.contains(runtime.seat),
                         detail: runtime.seat == "claude" ? Self.claudeCapabilityDetail : { $0.detail }
                     )
                 }
@@ -60,6 +61,19 @@ struct AccountsView: View {
                 runtime.accounts.refresh()
             }
             githubAccounts.refresh()
+        }
+    }
+
+    private static func signInNote(for seat: String, name: String) -> String {
+        switch seat {
+        case "vibe":
+            return "Vibe’s setup shows a page and a one-time code here. Open the page and approve the code. The account stays in Vibe’s own files for Comms Deck, and this app never reads the key. Notes are not answered from here yet."
+        case "gravity":
+            return "This is the Gravity sign-in in the Mac keychain, the same one Terminal uses. Open the page and check that the code matches. This app never reads the token. Notes are not answered from here yet."
+        case "devin":
+            return "Devin opens a browser sign-in. Finish there, or open the link shown here. The account is kept for Comms Deck, separate from a Terminal sign-in, and this app never reads it. Notes are not answered from here yet."
+        default:
+            return "Notes you send to \(name) in the Comms feed are answered here. Each answer is posted back as a note from \(name)."
         }
     }
 
@@ -206,6 +220,16 @@ private struct AgentAccountCard: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
+            if seat == "devin" {
+                Text("If Devin opened your browser, finish signing in there. Otherwise open the link when it appears.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            if seat == "vibe" {
+                Text("When the sign-in page and code appear, open the page and approve the code. This screen updates on its own.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
             cancelButton
 
         case .awaitingBrowser(let url, let code):
@@ -313,8 +337,8 @@ private struct AgentAccountCard: View {
                 if showsToolSettings {
                     toolsSection
                     reasoningSection
+                    briefingSection
                 }
-                briefingSection
                 Divider()
                 if accounts.isSigningOut {
                     progressRow("Signing out…")

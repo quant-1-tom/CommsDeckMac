@@ -9,6 +9,7 @@
 //
 
 import AppKit
+import Combine
 import CommsDeckCore
 import SwiftUI
 
@@ -16,6 +17,9 @@ import SwiftUI
 struct SidebarView: View {
 
     @ObservedObject var model: DeckViewModel
+
+    @StateObject private var branches = SidebarBranches()
+    private static let idleTimer = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
 
     /// Named coordinate space for the agent rows, so a drag can tell the list's inside from its outside.
     private static let agentListSpace = "agentList"
@@ -39,7 +43,12 @@ struct SidebarView: View {
             .padding(14)
         }
         .background(DeckTheme.canvasBackground)
-
+        .onAppear { updateBranches(branchActivity) }
+        .onChange(of: branchActivity) { updateBranches($0) }
+        .onReceive(Self.idleTimer) { date in
+            model.expireLiveCrew(now: date)
+            updateBranches(branchActivity)
+        }
     }
 
     // MARK: - Header
@@ -116,8 +125,11 @@ struct SidebarView: View {
 
     private var agentsSection: some View {
         VStack(alignment: .leading, spacing: 6) {
+            pilotTree
+                .padding(.bottom, 4)
+
             HStack {
-                Text("AGENTS")
+                Text("SEATS")
                     .font(.caption2.weight(.semibold))
                     .foregroundStyle(.secondary)
                 Spacer()
@@ -181,48 +193,158 @@ struct SidebarView: View {
         }
     }
 
-    /// One open sub-agent, indented under the agent that started it. Click to see its work.
-    private func subagentRow(_ agent: Subagent) -> some View {
+    private var pilotIsWorking: Bool {
+        guard let seat = model.activePilotSeat else { return false }
+        return model.workingSeats.contains(seat)
+            || model.seatSnapshots.contains { $0.id == seat && $0.state.presence == .active }
+    }
+
+    private func isWorking(_ node: OrbitNode) -> Bool {
+        node.agent.status == .working || node.children.contains(where: isWorking)
+    }
+
+    private var branchActivity: [String: Bool] {
+        let orbitals = model.presentedOrbitals
+        guard !orbitals.isEmpty else { return [:] }
+        var activity = [Seats.pilot: pilotIsWorking || orbitals.contains(where: isWorking)]
+        for orbital in orbitals where !orbital.children.isEmpty {
+            activity[orbital.id] = isWorking(orbital)
+        }
+        return activity
+    }
+
+    private func updateBranches(_ activity: [String: Bool]) {
+        let now = ProcessInfo.processInfo.systemUptime
+        var expansions: [String: SidebarBranchExpansion] = [:]
+        for (id, working) in activity {
+            var expansion = branches.expansion[id] ?? SidebarBranchExpansion()
+            expansion.update(isWorking: working, now: now)
+            expansions[id] = expansion
+        }
+        if expansions != branches.expansion { branches.expansion = expansions }
+    }
+
+    private func isExpanded(_ id: String) -> Bool {
+        branches.expansion[id]?.isExpanded ?? true
+    }
+
+    private func disclosure(_ id: String, name: String, working: Bool) -> some View {
+        Button {
+            var expansion = branches.expansion[id] ?? SidebarBranchExpansion()
+            expansion.toggle(now: ProcessInfo.processInfo.systemUptime)
+            branches.expansion[id] = expansion
+        } label: {
+            Image(systemName: isExpanded(id) ? "chevron.down" : "chevron.right")
+                .font(.system(size: 9, weight: .semibold))
+                .frame(width: 18, height: 22)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(.secondary)
+        .disabled(working)
+        .accessibilityLabel(isExpanded(id) ? "Collapse \(name)" : "Expand \(name)")
+    }
+
+    private var pilotTree: some View {
+        let orbitals = model.presentedOrbitals
+        let crewWorking = orbitals.contains(where: isWorking)
+        let status = pilotIsWorking ? "Working" : crewWorking ? "Crew working"
+            : model.activePilotSeat == nil ? "Unavailable" : "Idle"
+        return VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 4) {
+                if !orbitals.isEmpty {
+                    disclosure(Seats.pilot, name: "Pilot", working: pilotIsWorking || crewWorking)
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Pilot").font(.subheadline.weight(.semibold))
+                    Text(model.pilotDescriptor?.displayName ?? "Awaiting selection")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 4)
+                Text(status)
+                    .font(.caption2)
+                    .foregroundStyle(pilotIsWorking || crewWorking ? model.pilotAccent : Color.secondary)
+            }
+            .padding(.leading, orbitals.isEmpty ? 22 : 0)
+
+            if isExpanded(Seats.pilot) {
+                ForEach(orbitals) { orbital in
+                    VStack(alignment: .leading, spacing: 3) {
+                        HStack(spacing: 4) {
+                            if !orbital.children.isEmpty {
+                                disclosure(orbital.id, name: orbital.agent.name, working: isWorking(orbital))
+                            }
+                            subagentRow(orbital.agent, role: "Orbital")
+                        }
+                        .padding(.leading, orbital.children.isEmpty ? 22 : 0)
+
+                        if isExpanded(orbital.id) {
+                            ForEach(orbital.children) { child in
+                                subagentRow(child.agent, role: "Suborbital")
+                                    .padding(.leading, 44)
+                            }
+                        }
+                    }
+                    .padding(.leading, 14)
+                }
+            }
+        }
+        .padding(.horizontal, 6)
+    }
+
+    private func subagentRow(_ agent: Subagent, role: String) -> some View {
         let kind = Seats.descriptor(for: agent.target)
         let color = DeckTheme.color(for: kind.accent)
-        let state: (symbol: String, tint: Color, label: String) = {
+        let status: (label: String, tint: Color) = {
             switch agent.status {
-            case .working: return ("circle.dotted", color, "Working")
-            case .idle: return ("pause.circle", .secondary, "Idle")
-            case .failed: return ("xmark.circle", .red, "Last task failed")
+            case .working: return ("Working", color)
+            case .idle: return ("Idle", .secondary)
+            case .failed: return ("Failed", .red)
             }
         }()
-        let isSelected = model.selectedSubagentID == agent.id
-        // Inside the agent's row, whose own gesture handles clicks and drags, so this row
-        // claims its click with a higher-priority gesture.
-        return HStack(spacing: 6) {
-                Image(systemName: "arrow.turn.down.right")
+        return HStack(spacing: 5) {
+            Button {
+                model.selectedSubagentID = agent.id
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: kind.symbolName)
+                        .foregroundStyle(color)
+                    Text(agent.name)
+                        .fontWeight(.medium)
+                        .lineLimit(1)
+                        .layoutPriority(1)
+                    Spacer(minLength: 2)
+                    Text(status.label)
+                        .font(.caption2)
+                        .foregroundStyle(status.tint)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .layoutPriority(1)
+            Button {
+                model.setSubagentPinned(id: agent.id, pinned: !agent.pinned)
+            } label: {
+                Image(systemName: agent.pinned ? "pin.fill" : "pin")
                     .font(.system(size: 9, weight: .semibold))
-                    .foregroundStyle(.tertiary)
-                Image(systemName: kind.symbolName)
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(color)
-                Text(agent.name)
-                    .font(.caption.weight(.medium))
-                    .lineLimit(1)
-                Spacer(minLength: 2)
-                Image(systemName: state.symbol)
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(state.tint)
+                    .foregroundStyle(agent.pinned ? color : Color.secondary.opacity(0.75))
+                    .frame(width: 14, height: 14)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help(agent.pinned ? "Unpin \(agent.name)" : "Pin \(agent.name)")
+            .accessibilityLabel(agent.pinned ? "Unpin \(agent.name)" : "Pin \(agent.name)")
         }
-        .padding(.leading, 20)
-        .padding(.vertical, 2)
-        .background(
-            RoundedRectangle(cornerRadius: 5, style: .continuous)
-                .fill(isSelected ? color.opacity(0.16) : Color.clear)
-        )
-        .contentShape(Rectangle())
-        .highPriorityGesture(TapGesture().onEnded { model.selectedSubagentID = agent.id })
-        .accessibilityAddTraits(.isButton)
-        .accessibilityAction { model.selectedSubagentID = agent.id }
-        .help("\(agent.name), a \(kind.displayName) sub-agent of \(Seats.descriptor(for: agent.parent).displayName). \(state.label).")
-        .accessibilityLabel("\(agent.name), \(kind.displayName) sub-agent, \(state.label)")
+        .font(.caption)
+        .padding(.vertical, 3)
+        .help("\(agent.name), \(kind.displayName) \(role). \(status.label)\(agent.pinned ? ". Pinned." : "").")
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("\(agent.name), \(role), \(status.label)\(agent.pinned ? ", pinned" : "")")
         .contextMenu {
+            Button(agent.pinned ? "Unpin \(agent.name)" : "Pin \(agent.name)") {
+                model.setSubagentPinned(id: agent.id, pinned: !agent.pinned)
+            }
             Button("Show Details") { model.selectedSubagentID = agent.id }
             Button("Close \(agent.name)", role: .destructive) { model.closeSubagent(id: agent.id) }
         }
@@ -287,7 +409,8 @@ struct SidebarView: View {
             }
 
             ForEach(model.subagentsByParent[snapshot.id] ?? []) { agent in
-                subagentRow(agent)
+                subagentRow(agent, role: "Sub-agent")
+                    .padding(.leading, 24)
             }
         }
         .padding(.horizontal, 8)
@@ -385,6 +508,11 @@ struct SidebarView: View {
         guard size.width > 1, size.height > 1 else { return false }
         return point.x < 0 || point.y < 0 || point.x > size.width || point.y > size.height
     }
+}
+
+/// Sidebar disclosure state lives for the lifetime of the sidebar.
+private final class SidebarBranches: ObservableObject {
+    @Published var expansion: [String: SidebarBranchExpansion] = [:]
 }
 
 /// Heights of the agent rows, so a drag can open a gap the same size.

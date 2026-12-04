@@ -1,11 +1,87 @@
 import CommsDeckCore
+import CoreGraphics
 import Foundation
+
+/// The first two gaps match. Each gap after that is one and a half times the gap inside it.
+private func expectOuterRingsOpenWider(_ layout: WarpOrbitLayout, _ label: String) throws {
+    for horizontal in [true, false] {
+        var previousRadius: CGFloat = 0
+        var previousGap: CGFloat = 0
+        for (index, ring) in layout.rings.enumerated() {
+            let radius = (horizontal ? ring.width : ring.height) / 2
+            let gap = radius - previousRadius
+            if index == 1 {
+                try expect(abs(gap - previousGap) <= max(previousGap, 1) * 0.001,
+                           "\(label): the first two rings share one pitch")
+            } else if index >= 2 {
+                try expect(abs(gap / previousGap - 1.5) < 0.02,
+                           "\(label): ring \(index + 1) opens wider than the ring inside it")
+            }
+            previousRadius = radius
+            previousGap = gap
+        }
+    }
+}
 
 private func sceneNote(_ id: String, from: String, to: String) -> Note {
     Note(id: id, from: from, to: to, time: "", machine: "", quiet: false, isPrivate: false, text: "")
 }
 
+private func layoutAgent(_ id: String, parent: String = Seats.pilot) throws -> Subagent {
+    let record: [String: Any] = [
+        "id": id, "parent": parent, "target": "codex", "name": id, "status": "idle",
+        "replyTo": "owner", "hops": 0, "created": 0
+    ]
+    return try JSONDecoder().decode(Subagent.self, from: JSONSerialization.data(withJSONObject: record))
+}
+
 let warpCoreChecks: [Check] = [
+    Check(name: "warp core: overflowing crews get wider rings with every parent link") {
+        let nodes = try (0..<20).map { index in
+            let orbital = try layoutAgent("Orbital\(index)")
+            let children = try (0..<(index < 5 ? 10 : 0)).map { child in
+                let agent = try layoutAgent("Child\(index)-\(child)",
+                                            parent: SubagentStore.parentValue(forOrbital: orbital.id))
+                return OrbitNode(agent: agent, children: [])
+            }
+            return OrbitNode(agent: orbital, children: children)
+        }
+        let expected = Dictionary(uniqueKeysWithValues: nodes.flatMap { node in
+            node.children.map { ($0.id, node.id) }
+        })
+        for size in [CGSize(width: 720, height: 240), CGSize(width: 320, height: 84)] {
+            for time in [0.0, 40.0, 100.0] {
+                let layout = WarpOrbitLayout(nodes: nodes, size: size, time: time)
+                try expectEqual(layout.rings.count, 5, "a maximum-size crew uses five rings")
+                try expectEqual(Set(layout.bodies.map(\.id)), Set(nodes.map(\.id) + Array(expected.keys)),
+                                "each agent has its own body")
+                let bodies = Dictionary(uniqueKeysWithValues: layout.bodies.map { ($0.id, $0) })
+                for (inner, outer) in zip(layout.rings, layout.rings.dropFirst()) {
+                    try expect(outer.width > inner.width && outer.height > inner.height, "each ring is wider")
+                }
+                try expectOuterRingsOpenWider(layout, "maximum crew")
+                for body in layout.bodies {
+                    let bounds = layout.rings[body.ring]
+                    let x = (body.center.x - bounds.midX) / (bounds.width / 2)
+                    let y = (body.center.y - bounds.midY) / (bounds.height / 2)
+                    try expect(abs(x * x + y * y - 1) < 0.0001, "body remains on its assigned ring")
+                    try expect(CGRect(origin: .zero, size: size).contains(body.center), "body fits in the viewport")
+                    try expectEqual(body.parent?.id, expected[body.id], "connector belongs to the actual parent")
+                    if let parent = body.parent.flatMap({ bodies[$0.id] }) {
+                        try expect(body.ring > parent.ring, "child stays outside its parent's ring")
+                    }
+                }
+            }
+        }
+        let size = CGSize(width: 720, height: 240)
+        let small = WarpOrbitLayout(nodes: Array(nodes.prefix(1)), size: size, time: 0)
+        try expectEqual(small.rings.count, 2, "one orbital with ten children needs only the two inner rings")
+        try expectOuterRingsOpenWider(small, "two inner rings")
+        let overflow = WarpOrbitLayout(nodes: Array(nodes.prefix(2)), size: size, time: 0)
+        try expectEqual(overflow.rings.count, 3, "twenty children need one outer ring")
+        try expectEqual(overflow.bodies.filter { $0.ring == 2 }.count, 8, "eight children spill onto the third ring")
+        try expectOuterRingsOpenWider(overflow, "first outer ring")
+    },
     Check(name: "warp core: planets follow seat order, presence, and pending counts") {
         let seats: [WarpCoreScene.Seat] = [
             .init(id: "grok", presence: .active, pendingCount: 3),

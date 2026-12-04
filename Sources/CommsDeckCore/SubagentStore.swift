@@ -5,15 +5,17 @@
 //  Sub-agent records, transcripts and result queues on disk, under `subagents/`.
 //
 //  Layout:
-//      subagents/open/<id>.json                 one record per open orbital or suborbital
+//      subagents/open/<id>.json                 one record per live orbital or suborbital
 //      subagents/open/<id>.transcript.json      its tasks and results
+//      subagents/retired/<id>.json              left the live crew; record, transcript and workspace stay
+//      subagents/retired/<id>.transcript.json
 //      subagents/results/pilot/                 results for the pilot (orbitals, bubbled, interrupted)
 //      subagents/results/pilot/.claimed/<seat>/ results a pilot turn has taken, until acknowledged
 //      subagents/results/sub-<orbitalID>/       suborbital results waiting for their orbital
 //      subagents/results/<seat>/                legacy results for a seat, until migrated
 //
-//  Every change goes through one lock, so starting a task, recording a result, claiming
-//  and closing never interleave.
+//  Every change goes through one lock, so starting a task, recording a result, claiming,
+//  closing, and deciding who may leave the live crew never interleave.
 //
 
 import Foundation
@@ -30,7 +32,21 @@ public enum SubagentParent: Hashable, Sendable {
     case legacySeat(String)
 }
 
-/// One open sub-agent: an orbital, a suborbital, or a legacy record.
+/// The newest result, or the newest one that succeeded.
+public struct SubagentOutcome: Codable, Equatable, Sendable {
+    public var text: String
+    public var succeeded: Bool
+    public var time: TimeInterval
+
+    public init(text: String, succeeded: Bool, time: TimeInterval) {
+        self.text = text
+        self.succeeded = succeeded
+        self.time = time
+    }
+}
+
+/// One sub-agent: an orbital, a suborbital, or a legacy record. Live ones sit in `open/`;
+/// an expired one moves to `retired/` with this same record.
 public struct Subagent: Codable, Equatable, Identifiable, Sendable {
     public enum Status: String, Codable, Sendable {
         case working, idle, failed
@@ -66,6 +82,15 @@ public struct Subagent: Codable, Equatable, Identifiable, Sendable {
     public var lastResultPreview: String?
     /// "Audit", or "Audit/Lint" for a suborbital.
     public var path: String
+    /// Stays in the live crew. Kept across restart and pilot handover.
+    public var pinned: Bool
+    /// When it became idle, unpinned, and free of unfinished dependencies.
+    /// The expiry clock starts here, not at `created`. Nil while it is not eligible.
+    public var eligibleSince: TimeInterval?
+    /// Its newest result, successful or not.
+    public var latestOutcome: SubagentOutcome?
+    /// Its newest successful result. Kept when a later task fails.
+    public var lastSuccessfulOutcome: SubagentOutcome?
 
     /// Its place in the tree.
     public var parentRef: SubagentParent { Self.parentKind(parent) }
@@ -85,10 +110,12 @@ public struct Subagent: Codable, Equatable, Identifiable, Sendable {
         return true
     }
 
-    init(id: String, parent: String, target: String, name: String, status: Status,
-         sessionID: String?, replyTo: String, hops: Int, currentTask: String?, token: String?,
-         created: TimeInterval, started: TimeInterval?, level: Int = 1, requestedBy: String? = nil,
-         adoptedEpoch: Int = 0, lastResultPreview: String? = nil, path: String? = nil) {
+    public init(id: String, parent: String, target: String, name: String, status: Status,
+                sessionID: String?, replyTo: String, hops: Int, currentTask: String?, token: String?,
+                created: TimeInterval, started: TimeInterval?, level: Int = 1, requestedBy: String? = nil,
+                adoptedEpoch: Int = 0, lastResultPreview: String? = nil, path: String? = nil,
+                pinned: Bool = false, eligibleSince: TimeInterval? = nil,
+                latestOutcome: SubagentOutcome? = nil, lastSuccessfulOutcome: SubagentOutcome? = nil) {
         self.id = id
         self.parent = parent
         self.target = target
@@ -106,11 +133,16 @@ public struct Subagent: Codable, Equatable, Identifiable, Sendable {
         self.adoptedEpoch = adoptedEpoch
         self.lastResultPreview = lastResultPreview
         self.path = path ?? name
+        self.pinned = pinned
+        self.eligibleSince = eligibleSince
+        self.latestOutcome = latestOutcome
+        self.lastSuccessfulOutcome = lastSuccessfulOutcome
     }
 
     private enum CodingKeys: String, CodingKey {
         case id, parent, target, name, status, sessionID, replyTo, hops, currentTask, token
         case created, started, level, requestedBy, adoptedEpoch, lastResultPreview, path
+        case pinned, eligibleSince, latestOutcome, lastSuccessfulOutcome
     }
 
     /// Records from before the tree have no level, requester, epoch, preview or path.
@@ -133,6 +165,35 @@ public struct Subagent: Codable, Equatable, Identifiable, Sendable {
         adoptedEpoch = try c.decodeIfPresent(Int.self, forKey: .adoptedEpoch) ?? 0
         lastResultPreview = try c.decodeIfPresent(String.self, forKey: .lastResultPreview)
         path = try c.decodeIfPresent(String.self, forKey: .path) ?? name
+        pinned = try c.decodeIfPresent(Bool.self, forKey: .pinned) ?? false
+        eligibleSince = try c.decodeIfPresent(TimeInterval.self, forKey: .eligibleSince)
+        latestOutcome = try c.decodeIfPresent(SubagentOutcome.self, forKey: .latestOutcome)
+        lastSuccessfulOutcome = try c.decodeIfPresent(SubagentOutcome.self, forKey: .lastSuccessfulOutcome)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id)
+        try c.encode(parent, forKey: .parent)
+        try c.encode(target, forKey: .target)
+        try c.encode(name, forKey: .name)
+        try c.encode(status, forKey: .status)
+        try c.encodeIfPresent(sessionID, forKey: .sessionID)
+        try c.encode(replyTo, forKey: .replyTo)
+        try c.encode(hops, forKey: .hops)
+        try c.encodeIfPresent(currentTask, forKey: .currentTask)
+        try c.encodeIfPresent(token, forKey: .token)
+        try c.encode(created, forKey: .created)
+        try c.encodeIfPresent(started, forKey: .started)
+        try c.encode(level, forKey: .level)
+        try c.encode(requestedBy, forKey: .requestedBy)
+        try c.encode(adoptedEpoch, forKey: .adoptedEpoch)
+        try c.encodeIfPresent(lastResultPreview, forKey: .lastResultPreview)
+        try c.encode(path, forKey: .path)
+        try c.encode(pinned, forKey: .pinned)
+        try c.encodeIfPresent(eligibleSince, forKey: .eligibleSince)
+        try c.encodeIfPresent(latestOutcome, forKey: .latestOutcome)
+        try c.encodeIfPresent(lastSuccessfulOutcome, forKey: .lastSuccessfulOutcome)
     }
 }
 
@@ -309,6 +370,9 @@ public struct SubagentStore: Sendable {
     public static let folderName = "subagents"
     /// A result is given up after its reader fails to answer it this many times.
     public static let maxAttempts = 3
+    /// How long an eligible agent stays in the live crew. The clock starts when it becomes
+    /// eligible (idle, unpinned, no unfinished dependency), not when it was created.
+    public static let expiryGrace: TimeInterval = 60
     /// The pilot role's `parent` value and result queue.
     public static let pilotQueue = "pilot"
     /// A suborbital's `parent` is this prefix plus its orbital's id.
@@ -344,9 +408,12 @@ public struct SubagentStore: Sendable {
 
     private var folder: URL { root.appendingPathComponent(Self.folderName, isDirectory: true) }
     private var agentsFolder: URL { folder.appendingPathComponent("open", isDirectory: true) }
+    private var retiredFolder: URL { folder.appendingPathComponent("retired", isDirectory: true) }
     private var resultsRoot: URL { folder.appendingPathComponent("results", isDirectory: true) }
     private func recordFile(_ id: String) -> URL { agentsFolder.appendingPathComponent("\(id).json") }
     private func transcriptFile(_ id: String) -> URL { agentsFolder.appendingPathComponent("\(id).transcript.json") }
+    private func retiredRecordFile(_ id: String) -> URL { retiredFolder.appendingPathComponent("\(id).json") }
+    private func retiredTranscriptFile(_ id: String) -> URL { retiredFolder.appendingPathComponent("\(id).transcript.json") }
     private func resultsFolder(_ queue: String) -> URL {
         resultsRoot.appendingPathComponent(queue, isDirectory: true)
     }
@@ -354,7 +421,7 @@ public struct SubagentStore: Sendable {
         resultsFolder(queue).appendingPathComponent(".claimed", isDirectory: true)
     }
 
-    /// The folder a sub-agent works in. Removed when it closes.
+    /// The folder a sub-agent works in. Removed when it is closed. Expiry leaves it in place.
     public func workFolder(id: String) -> URL {
         root.appendingPathComponent("agents/subagent-runs", isDirectory: true).appendingPathComponent(id, isDirectory: true)
     }
@@ -380,13 +447,23 @@ public struct SubagentStore: Sendable {
         open(parent: parent).first { $0.name.lowercased() == name.lowercased() }
     }
 
+    /// The live record. Retired agents are not live, so this is nil after expiry or close.
     public func get(id: String) -> Subagent? {
         guard TurnTraceStore.isSafeNoteID(id), let data = try? Data(contentsOf: recordFile(id)) else { return nil }
         return try? JSONDecoder().decode(Subagent.self, from: data)
     }
 
+    /// The record kept after the agent left the live crew. Close does not write one.
+    public func retired(id: String) -> Subagent? {
+        guard TurnTraceStore.isSafeNoteID(id), let data = try? Data(contentsOf: retiredRecordFile(id)) else { return nil }
+        return try? JSONDecoder().decode(Subagent.self, from: data)
+    }
+
     public func transcript(id: String) -> [SubagentExchange] {
-        guard TurnTraceStore.isSafeNoteID(id), let data = try? Data(contentsOf: transcriptFile(id)) else { return [] }
+        guard TurnTraceStore.isSafeNoteID(id) else { return [] }
+        let open = transcriptFile(id)
+        let file = FileManager.default.fileExists(atPath: open.path) ? open : retiredTranscriptFile(id)
+        guard let data = try? Data(contentsOf: file) else { return [] }
         return (try? JSONDecoder().decode([SubagentExchange].self, from: data)) ?? []
     }
 
@@ -470,27 +547,33 @@ public struct SubagentStore: Sendable {
     func create(parent: String, target: String, name: String?, fallbackName: String, task: String,
                 replyTo: String, hops: Int, now: Date = Date()) -> Result<AcceptedTask, SubagentFailure> {
         Self.lock.lock(); defer { Self.lock.unlock() }
+        _ = retireExpired(now: now)
         let siblings = open(parent: parent)
         guard siblings.count < Subagents.maxOpen else {
             return .failure(SubagentFailure("Not started: \(Subagents.maxOpen) sub-agents are already open. Close one first."))
         }
-        return insert(parent: parent, level: 1, requestedBy: parent, pathPrefix: nil, siblings: siblings, noun: "a sub-agent",
-                      target: target, name: name, fallbackName: fallbackName,
-                      task: task, replyTo: replyTo, hops: hops, now: now)
+        let created = insert(parent: parent, level: 1, requestedBy: parent, pathPrefix: nil, siblings: siblings, noun: "a sub-agent",
+                             target: target, name: name, fallbackName: fallbackName,
+                             task: task, replyTo: replyTo, hops: hops, now: now)
+        stampEligibility(now: now)
+        return created
     }
 
     /// Creates an orbital for the pilot and accepts its first task, in one locked step.
     func createOrbital(pilotSeat: String, target: String, name: String?, fallbackName: String,
                        task: String, now: Date = Date()) -> Result<AcceptedTask, SubagentFailure> {
         Self.lock.lock(); defer { Self.lock.unlock() }
+        _ = retireExpired(now: now)
         let budget = self.budget
         let siblings = open(parent: Self.pilotQueue)
         guard siblings.count < budget.maxOrbitals else {
             return .failure(SubagentFailure("Not started: \(siblings.count) orbitals are open and the most is \(budget.maxOrbitals). Close one first."))
         }
-        return insert(parent: Self.pilotQueue, level: 1, requestedBy: pilotSeat, pathPrefix: nil, siblings: siblings,
-                      noun: "an orbital", target: target, name: name, fallbackName: fallbackName,
-                      task: task, replyTo: Seats.owner, hops: 0, now: now)
+        let created = insert(parent: Self.pilotQueue, level: 1, requestedBy: pilotSeat, pathPrefix: nil, siblings: siblings,
+                             noun: "an orbital", target: target, name: name, fallbackName: fallbackName,
+                             task: task, replyTo: Seats.owner, hops: 0, now: now)
+        stampEligibility(now: now)
+        return created
     }
 
     /// Creates a suborbital for an orbital and accepts its first task, in one locked step.
@@ -498,6 +581,7 @@ public struct SubagentStore: Sendable {
     func createSuborbital(orbitalID: String, target: String, name: String?, fallbackName: String,
                           task: String, now: Date = Date()) -> Result<AcceptedTask, SubagentFailure> {
         Self.lock.lock(); defer { Self.lock.unlock() }
+        _ = retireExpired(now: now)
         guard let orbital = get(id: orbitalID) else {
             return .failure(SubagentFailure("Not started: the orbital is closed."))
         }
@@ -514,10 +598,12 @@ public struct SubagentStore: Sendable {
         guard total < budget.maxSuborbitalsTotal else {
             return .failure(SubagentFailure("Not started: the crew already has \(total) suborbitals open, the most allowed. Close one first."))
         }
-        return insert(parent: Self.parentValue(forOrbital: orbitalID), level: 2, requestedBy: orbital.target,
-                      pathPrefix: orbital.name, siblings: siblings, noun: "a suborbital", target: target, name: name,
-                      fallbackName: fallbackName,
-                      task: task, replyTo: Seats.owner, hops: 0, now: now)
+        let created = insert(parent: Self.parentValue(forOrbital: orbitalID), level: 2, requestedBy: orbital.target,
+                             pathPrefix: orbital.name, siblings: siblings, noun: "a suborbital", target: target, name: name,
+                             fallbackName: fallbackName,
+                             task: task, replyTo: Seats.owner, hops: 0, now: now)
+        stampEligibility(now: now)
+        return created
     }
 
     /// Picks the name and writes the new record. Call inside the lock.
@@ -553,6 +639,7 @@ public struct SubagentStore: Sendable {
     func accept(parent: String, name: String, task: String?, replyTo: String, hops: Int,
                 requestedBy: String? = nil, now: Date = Date()) -> Result<AcceptedTask?, SubagentFailure> {
         Self.lock.lock(); defer { Self.lock.unlock() }
+        _ = retireExpired(now: now)
         guard var agent = find(parent: parent, name: name) else {
             let noun: String
             switch Subagent.parentKind(parent) {
@@ -585,7 +672,9 @@ public struct SubagentStore: Sendable {
         agent.hops = hops
         agent.token = token
         if let requestedBy { agent.requestedBy = requestedBy }
+        agent.eligibleSince = nil
         write(agent)
+        stampEligibility(now: now)
         return .success(AcceptedTask(agent: agent, task: fullTask, token: token, wokenBy: wokenBy))
     }
 
@@ -603,6 +692,7 @@ public struct SubagentStore: Sendable {
     /// records an interim result that does not wake the pilot; it will report again.
     func finish(_ accepted: AcceptedTask, outcome: Result<SubagentTurnOutput, SubagentFailure>, now: Date = Date()) {
         Self.lock.lock(); defer { Self.lock.unlock() }
+        _ = retireExpired(now: now)
         let id = accepted.agent.id
         guard var agent = get(id: id), agent.status == .working, agent.token == accepted.token else { return }
         let text: String
@@ -643,13 +733,19 @@ public struct SubagentStore: Sendable {
         agent.started = nil
         agent.token = nil
         agent.lastResultPreview = String(text.prefix(300))
+        let recorded = SubagentOutcome(text: text, succeeded: succeeded, time: now.timeIntervalSince1970)
+        agent.latestOutcome = recorded
+        if succeeded { agent.lastSuccessfulOutcome = recorded }
+        agent.eligibleSince = nil
         write(agent)
+        stampEligibility(now: now)
     }
 
     /// Wakes an orbital with its suborbitals' results, once it is free and none of them is
     /// still working. One locked step.
     func pump(orbitalID: String, now: Date = Date()) -> AcceptedTask? {
         Self.lock.lock(); defer { Self.lock.unlock() }
+        _ = retireExpired(now: now)
         guard var orbital = get(id: orbitalID), orbital.parentRef == .pilot, orbital.status != .working,
               !children(of: orbitalID).contains(where: { $0.status == .working }) else { return nil }
         let queue = Self.queueKey(forOrbital: orbitalID)
@@ -664,7 +760,9 @@ public struct SubagentStore: Sendable {
         orbital.currentTask = task
         orbital.started = now.timeIntervalSince1970
         orbital.token = token
+        orbital.eligibleSince = nil
         write(orbital)
+        stampEligibility(now: now)
         return AcceptedTask(agent: orbital, task: task, token: token, wokenBy: results.map(\.name))
     }
 
@@ -703,7 +801,7 @@ public struct SubagentStore: Sendable {
 
     /// Takes every result in `queue` (waking and interim) for `seat`'s turn by renaming it into
     /// `<queue>/.claimed/<seat>/`. A rename is atomic, so two claimants never share a file.
-    public func claimBatch(queue: String, by seat: String) -> SubagentResultBatch {
+    public func claimBatch(queue: String, by seat: String, now: Date = Date()) -> SubagentResultBatch {
         Self.lock.lock(); defer { Self.lock.unlock() }
         guard Self.isSafeQueueKey(seat) else { return SubagentResultBatch(parent: queue, results: [], files: [], claimedBy: seat) }
         let claimed = claimedFolder(queue).appendingPathComponent(seat, isDirectory: true)
@@ -717,11 +815,12 @@ public struct SubagentStore: Sendable {
             results.append(result)
             files.append(destination)
         }
+        stampEligibility(now: now)
         return SubagentResultBatch(parent: queue, results: results, files: files, claimedBy: seat)
     }
 
     /// Puts claimed results back in their queues: one seat's, or everyone's when nil (at launch).
-    public func releaseClaims(seat: String?) {
+    public func releaseClaims(seat: String?, now: Date = Date()) {
         Self.lock.lock(); defer { Self.lock.unlock() }
         let fm = FileManager.default
         let queues = (try? fm.contentsOfDirectory(at: resultsRoot, includingPropertiesForKeys: nil)) ?? []
@@ -738,16 +837,19 @@ public struct SubagentStore: Sendable {
                 }
             }
         }
+        stampEligibility(now: now)
     }
 
-    func acknowledge(_ batch: SubagentResultBatch) {
+    func acknowledge(_ batch: SubagentResultBatch, now: Date = Date()) {
         Self.lock.lock(); defer { Self.lock.unlock() }
+        _ = retireExpired(now: now)
         for file in batch.files { try? FileManager.default.removeItem(at: file) }
+        stampEligibility(now: now)
     }
 
     /// A turn answering the batch failed: each result counts one more try. Those that ran out
     /// are removed and returned. A claimed batch goes back to its queue for the next turn.
-    func recordFailure(_ batch: SubagentResultBatch) -> [SubagentResult] {
+    func recordFailure(_ batch: SubagentResultBatch, now: Date = Date()) -> [SubagentResult] {
         Self.lock.lock(); defer { Self.lock.unlock() }
         var dropped: [SubagentResult] = []
         for (file, result) in zip(batch.files, batch.results) {
@@ -767,6 +869,7 @@ public struct SubagentStore: Sendable {
                 try? JSONEncoder().encode(updated).write(to: file, options: .atomic)
             }
         }
+        stampEligibility(now: now)
         return dropped
     }
 
@@ -803,6 +906,7 @@ public struct SubagentStore: Sendable {
             try? FileManager.default.removeItem(at: resultsFolder(Self.queueKey(forOrbital: id)))
         }
         removeResults(ids: ids, queue: agent.resultQueue)
+        stampEligibility(now: Date())
         return (closed, kids.count)
     }
 
@@ -833,7 +937,7 @@ public struct SubagentStore: Sendable {
     /// that would have woken them go to the pilot instead (`.bubbled`). Legacy records are only
     /// marked failed, as before.
     public func recoverInterrupted(now: Date = Date()) {
-        releaseClaims(seat: nil)
+        releaseClaims(seat: nil, now: now)
         Self.lock.lock(); defer { Self.lock.unlock() }
         let everyone = all()
         for var agent in everyone where agent.status == .working {
@@ -865,18 +969,20 @@ public struct SubagentStore: Sendable {
                        now: now)
             }
         }
+        _ = retireExpired(now: now)
     }
 
     /// Marks every open node as adopted under `epoch` and returns the tree's size. For a new pilot.
     @discardableResult
-    public func adopt(epoch: Int) -> SubagentTreeCounts {
+    public func adopt(epoch: Int, now: Date = Date()) -> SubagentTreeCounts {
         Self.lock.lock(); defer { Self.lock.unlock() }
         let everyone = all()
         for var agent in everyone where agent.isInTree && agent.adoptedEpoch < epoch {
             agent.adoptedEpoch = epoch
             write(agent)
         }
-        return Self.counts(in: everyone)
+        stampEligibility(now: now)
+        return Self.counts(in: all())
     }
 
     /// Migration steps 1–2: open legacy sub-agents become orbitals (names that clash get a
@@ -944,7 +1050,128 @@ public struct SubagentStore: Sendable {
                 try? FileManager.default.removeItem(at: queueFolder)
             }
         }
+        stampEligibility(now: now)
         return SubagentMigrationReport(orbitals: migrated, renamed: renamed, resultsMoved: moved)
+    }
+
+    // MARK: Expiry and pinning
+
+    /// Idle, unpinned, and with no unfinished dependency.
+    ///
+    /// A report that is still queued or claimed is unfinished, including an interim result and a
+    /// child report that has not been folded into a turn or acknowledged. A live child blocks its
+    /// parent while that child is working, failed, pinned, or itself waiting on a dependency.
+    /// A child that is only inside its own grace period does not block the parent. Failed agents
+    /// stay until they are closed. The grace clock is not part of this decision.
+    public static func isExpiryEligible(
+        agent: Subagent,
+        liveChildren: [Subagent],
+        pendingReportIDs: Set<String>
+    ) -> Bool {
+        if agent.pinned || agent.status != .idle || pendingReportIDs.contains(agent.id) { return false }
+        return liveChildren.allSatisfy { child in
+            isExpiryEligible(agent: child, liveChildren: [], pendingReportIDs: pendingReportIDs)
+        }
+    }
+
+    /// Pins or unpins a live agent. Pinning cancels its clock. Unpinning starts the clock only
+    /// once the agent is otherwise eligible. Close still removes a pinned agent.
+    @discardableResult
+    public func setPinned(id: String, pinned: Bool, now: Date = Date()) -> Bool {
+        Self.lock.lock(); defer { Self.lock.unlock() }
+        guard var agent = get(id: id) else { return false }
+        agent.pinned = pinned
+        if pinned { agent.eligibleSince = nil }
+        write(agent)
+        _ = retireExpired(now: now)
+        return true
+    }
+
+    /// Moves every live agent whose grace has elapsed into `retired/`. Call under no other lock.
+    /// Work acceptance and result delivery run the same decision on `lock` before they commit.
+    @discardableResult
+    public func expire(now: Date = Date()) -> [Subagent] {
+        Self.lock.lock(); defer { Self.lock.unlock() }
+        return retireExpired(now: now)
+    }
+
+    /// Updates clocks, then retires agents whose grace has elapsed. Call inside the lock.
+    /// Children go first. A parent that becomes eligible only because a child just left
+    /// starts its clock at `now` and stays for this pass.
+    @discardableResult
+    private func retireExpired(now: Date) -> [Subagent] {
+        stampEligibility(now: now)
+        let due = all().filter { agent in
+            guard let since = agent.eligibleSince else { return false }
+            return now.timeIntervalSince1970 - since >= Self.expiryGrace
+        }.sorted { lhs, rhs in
+            if lhs.level != rhs.level { return lhs.level > rhs.level }
+            return lhs.id < rhs.id
+        }
+        for agent in due { retire(agent) }
+        if !due.isEmpty { stampEligibility(now: now) }
+        return due
+    }
+
+    /// Sets or clears `eligibleSince` without moving the clock of an agent that is still eligible.
+    /// Call inside the lock.
+    private func stampEligibility(now: Date) {
+        let agents = all()
+        let pending = pendingReportIDs()
+        let stamp = now.timeIntervalSince1970
+        for var agent in agents {
+            let children = agents.filter { $0.parentRef == .orbital(agent.id) }
+            let eligible = Self.isExpiryEligible(agent: agent, liveChildren: children, pendingReportIDs: pending)
+            if eligible {
+                if agent.eligibleSince == nil {
+                    agent.eligibleSince = stamp
+                    write(agent)
+                }
+            } else if agent.eligibleSince != nil {
+                agent.eligibleSince = nil
+                write(agent)
+            }
+        }
+    }
+
+    /// Authors of results still queued or claimed. Folding or acknowledging a result drops its id.
+    private func pendingReportIDs() -> Set<String> {
+        var ids = Set<String>()
+        let fm = FileManager.default
+        let queues = (try? fm.contentsOfDirectory(at: resultsRoot, includingPropertiesForKeys: nil)) ?? []
+        for queueFolder in queues {
+            let queue = queueFolder.lastPathComponent
+            guard !queue.hasPrefix("."), Self.isSafeQueueKey(queue) else { continue }
+            for file in resultFiles(queue) {
+                if let id = decodeResult(file)?.subagentID { ids.insert(id) }
+            }
+            let claimedRoot = queueFolder.appendingPathComponent(".claimed", isDirectory: true)
+            let seats = (try? fm.contentsOfDirectory(at: claimedRoot, includingPropertiesForKeys: nil)) ?? []
+            for seatFolder in seats {
+                let files = (try? fm.contentsOfDirectory(at: seatFolder, includingPropertiesForKeys: nil)) ?? []
+                for file in files where file.pathExtension == "json" {
+                    if let id = decodeResult(file)?.subagentID { ids.insert(id) }
+                }
+            }
+        }
+        return ids
+    }
+
+    /// Leaves the live crew. The record, transcript and work folder stay.
+    private func retire(_ agent: Subagent) {
+        guard TurnTraceStore.isSafeNoteID(agent.id) else { return }
+        let fm = FileManager.default
+        try? fm.createDirectory(at: retiredFolder, withIntermediateDirectories: true)
+        let recordDest = retiredRecordFile(agent.id)
+        if fm.fileExists(atPath: recordDest.path) { try? fm.removeItem(at: recordDest) }
+        try? JSONEncoder().encode(agent).write(to: recordDest, options: .atomic)
+        let transcriptSource = transcriptFile(agent.id)
+        let transcriptDest = retiredTranscriptFile(agent.id)
+        if fm.fileExists(atPath: transcriptSource.path) {
+            if fm.fileExists(atPath: transcriptDest.path) { try? fm.removeItem(at: transcriptDest) }
+            try? fm.moveItem(at: transcriptSource, to: transcriptDest)
+        }
+        try? fm.removeItem(at: recordFile(agent.id))
     }
 
     // MARK: Files

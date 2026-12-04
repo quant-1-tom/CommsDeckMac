@@ -68,7 +68,8 @@ final class AgentTurnModel: ObservableObject {
         if state.presence == .active {
             // The app closed in the middle of a turn, so nothing is working on it now.
             _ = try? mailbox.updateSeatState(for: seat, presence: .idle, statusText: .some("Interrupted when the app closed"))
-        } else if state.statusText?.contains("not receiving notes yet") == true {
+        } else if Seats.answeringAgents.contains(seat),
+                  state.statusText?.contains("not receiving notes yet") == true {
             _ = try? mailbox.updateSeatState(for: seat, statusText: .some("Ready for notes"))
         }
     }

@@ -180,6 +180,16 @@ public enum Seats {
     /// All agent seat identifiers. Every seat in this list receives notes sent to `all`.
     public static let agents: [String] = agentDescriptors.map(\.id)
 
+    /// Seats whose signed-in command-line tool answers notes. Vibe, Gravity, and Devin
+    /// can be connected from Accounts, and they are not in this set: connecting them
+    /// does not make them the pilot or take the notes waiting for them.
+    public static let answeringAgents: Set<String> = ["codex", "claude", "grok"]
+
+    /// The ready seats that may be pilot, in the order they were given.
+    public static func pilotSeats(among ready: [String]) -> [String] {
+        ready.filter { answeringAgents.contains($0) }
+    }
+
     /// Every seat a note may be addressed to by name (all agents, the owner, and the pilot role).
     public static var known: [String] {
         agents + [owner, pilot]

@@ -21,8 +21,8 @@ struct StartOverCard: View {
             Text("Start over")
                 .font(.headline)
             Text(rebuildsFromSource
-                 ? "Clears every message, the saved replies and reasoning, the agents\u{2019} switches and workspaces, rebuilds this app from the project folder, then restarts. Your Grok, Codex and GitHub sign-ins and installed tools are kept, and your project folders are not touched."
-                 : "Clears every message, the saved replies and reasoning, the agents\u{2019} switches and workspaces, then restarts Comms Deck. Your Grok, Codex and GitHub sign-ins and installed tools are kept, and your project folders are not touched.")
+                 ? "Clears every message, the saved replies and reasoning, the agents\u{2019} switches and workspaces, rebuilds this app from the project folder, then restarts. Your Grok, Codex, Claude, Vibe, Gravity, Devin and GitHub sign-ins and installed tools are kept, and your project folders are not touched."
+                 : "Clears every message, the saved replies and reasoning, the agents\u{2019} switches and workspaces, then restarts Comms Deck. Your Grok, Codex, Claude, Vibe, Gravity, Devin and GitHub sign-ins and installed tools are kept, and your project folders are not touched.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
             if isRebuilding {

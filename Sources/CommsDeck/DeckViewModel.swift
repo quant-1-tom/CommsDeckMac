@@ -165,8 +165,8 @@ final class DeckViewModel: ObservableObject {
         let question = NSAlert()
         question.messageText = "Reset Comms Deck?"
         question.informativeText = rebuilds
-            ? "This rebuilds Comms Deck from the project folder, clears every message, the saved replies and reasoning, the agents\u{2019} switches and workspaces, then restarts. Your Grok, Codex and GitHub sign-ins and installed tools are kept. Your project folders are not touched. This cannot be undone."
-            : "This clears every message, the saved replies and reasoning, the agents\u{2019} switches and workspaces, then restarts the app. Your Grok, Codex and GitHub sign-ins and installed tools are kept. Your project folders are not touched. This cannot be undone."
+            ? "This rebuilds Comms Deck from the project folder, clears every message, the saved replies and reasoning, the agents\u{2019} switches and workspaces, then restarts. Your Grok, Codex, Claude, Vibe, Gravity, Devin and GitHub sign-ins and installed tools are kept. Your project folders are not touched. This cannot be undone."
+            : "This clears every message, the saved replies and reasoning, the agents\u{2019} switches and workspaces, then restarts the app. Your Grok, Codex, Claude, Vibe, Gravity, Devin and GitHub sign-ins and installed tools are kept. Your project folders are not touched. This cannot be undone."
         question.alertStyle = .warning
         question.addButton(withTitle: rebuilds ? "Rebuild, Reset and Restart" : "Reset and Restart")
         question.addButton(withTitle: "Cancel")
@@ -471,6 +471,9 @@ final class DeckViewModel: ObservableObject {
         let grokCLI = GrokCLI.appOwned()
         let codexCLI = CodexCLI.appOwned()
         let claudeCLI = ClaudeCLI.appOwned(root: mailbox.root)
+        let vibeCLI = VibeCLI.appOwned()
+        let gravityCLI = GravityCLI.appOwned()
+        let devinCLI = DevinCLI.appOwned()
         self.githubAccounts = AccountsModel(cli: GitHubCLI.appOwned())
         self.github = GitHubModel(root: mailbox.root)
         self.github.start()
@@ -478,7 +481,10 @@ final class DeckViewModel: ObservableObject {
         let agents: [(cli: any AgentCLI, dispatcher: any SeatTurnDispatcher, usage: AccountUsageSource?)] = [
             (grokCLI, GrokDispatcher(mailbox: mailbox, cli: grokCLI), GrokUsageSource(cli: grokCLI)),
             (codexCLI, CodexDispatcher(mailbox: mailbox, cli: codexCLI), CodexUsageSource(cli: codexCLI)),
-            (claudeCLI, ClaudeDispatcher(mailbox: mailbox, cli: claudeCLI), ClaudeUsageSource(cli: claudeCLI))
+            (claudeCLI, ClaudeDispatcher(mailbox: mailbox, cli: claudeCLI), ClaudeUsageSource(cli: claudeCLI)),
+            (vibeCLI, SignInSeatDispatcher(seatID: "vibe"), nil),
+            (gravityCLI, SignInSeatDispatcher(seatID: "gravity"), nil),
+            (devinCLI, SignInSeatDispatcher(seatID: "devin"), nil)
         ]
 
         let hub = SubagentHub(root: mailbox.root)
@@ -614,10 +620,10 @@ final class DeckViewModel: ObservableObject {
     private func refreshPilotReadiness(configured: [String]) {
         // Wait for the launch checks so the first account to answer does not win by timing.
         guard runtimes.allSatisfy({ $0.accounts.status != nil }) else { return }
-        let ready = runtimes.compactMap { runtime -> String? in
+        let ready = Seats.pilotSeats(among: runtimes.compactMap { runtime -> String? in
             guard configured.contains(runtime.seat), case .signedIn = runtime.accounts.status else { return nil }
             return runtime.seat
-        }
+        })
         if ready != readyPilotSeats {
             let removed = Set(readyPilotSeats).subtracting(ready)
             for seat in removed {
@@ -728,6 +734,7 @@ final class DeckViewModel: ObservableObject {
         }
         ownerPendingCount = mailbox.pendingCount(for: Seats.owner)
 
+        expireLiveCrew()
         let runs = Dictionary(grouping: subagentHub.store.all(), by: \.parent)
         if runs != subagentsByParent {
             subagentsByParent = runs
@@ -754,8 +761,9 @@ final class DeckViewModel: ObservableObject {
 
         refreshPilotReadiness(configured: configured)
 
-        // A note waiting for an agent is answered here, once its account is signed in.
-        for runtime in runtimes {
+        // A note waiting for an answering agent is answered here, once its account is signed in.
+        // Vibe, Gravity, and Devin can be signed in and still do not take notes.
+        for runtime in runtimes where Seats.answeringAgents.contains(runtime.seat) {
             let isSignedIn: Bool
             if case .signedIn = runtime.accounts.status {
                 isSignedIn = true
@@ -1036,6 +1044,29 @@ final class DeckViewModel: ObservableObject {
         subagentHub.store.transcript(id: id)
     }
 
+    /// Drops idle agents whose grace has elapsed, then republishes the live crew.
+    /// Working, failed, pinned, and dependency-blocked agents stay.
+    func expireLiveCrew(now: Date = Date()) {
+        let retired = subagentHub.store.expire(now: now)
+        guard !retired.isEmpty else { return }
+        if let selected = selectedSubagentID, retired.contains(where: { $0.id == selected }) {
+            selectedSubagentID = nil
+        }
+        let runs = Dictionary(grouping: subagentHub.store.all(), by: \.parent)
+        if runs != subagentsByParent {
+            subagentsByParent = runs
+        }
+    }
+
+    /// Pins or unpins a live agent. Pinning survives restart and pilot handover.
+    func setSubagentPinned(id: String, pinned: Bool) {
+        guard subagentHub.setPinned(id: id, pinned: pinned) else { return }
+        let name = subagentHub.store.get(id: id)?.name ?? "The agent"
+        statusBanner = pinned ? "\(name) is pinned." : "\(name) can leave the crew when it is idle."
+        statusIsError = false
+        refresh()
+    }
+
     /// Closes a sub-agent: its conversation, folder and any result still waiting.
     func closeSubagent(id: String) {
         let name = subagentHub.store.get(id: id)?.name ?? "The sub-agent"
@@ -1240,7 +1271,7 @@ final class DeckViewModel: ObservableObject {
             try mailbox.updateSeatState(
                 for: seat,
                 presence: .idle,
-                statusText: .some("Ready for notes")
+                statusText: .some(Seats.answeringAgents.contains(seat) ? "Ready for notes" : "Signed in")
             )
             refresh()
         } catch {

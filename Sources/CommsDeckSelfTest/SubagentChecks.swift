@@ -7,7 +7,7 @@
 //  closing, results waking the creator, the briefing, and a whole Claude round trip
 //  against a fake CLI. Then the pilot's crew: orbitals and suborbitals, depth and caps,
 //  interim results and wakes, bubbling, cascade close, claims,
-//  interrupted work after a restart, and migrating legacy records.
+//  interrupted work after a restart, migrating legacy records, expiry, and pinning.
 //
 
 import CommsDeckCore
@@ -435,6 +435,8 @@ private final class TreeExecutor: SubagentExecutor, @unchecked Sendable {
     private let lock = NSLock()
     private(set) var requests: [SubagentTurnRequest] = []
     var answer: (SubagentTurnRequest) -> String
+    /// When set, the turn fails instead of answering.
+    var error: String?
     /// Runs during a turn, while the sub-agent is still working.
     var during: ((SubagentTurnRequest) -> Void)?
 
@@ -444,7 +446,8 @@ private final class TreeExecutor: SubagentExecutor, @unchecked Sendable {
     }
 
     func runSubagentTurn(_ request: SubagentTurnRequest) -> Result<SubagentTurnOutput, SubagentFailure> {
-        lock.lock(); requests.append(request); let count = requests.count; lock.unlock()
+        lock.lock(); requests.append(request); let count = requests.count; let failure = error; lock.unlock()
+        if let failure { return .failure(SubagentFailure(failure)) }
         during?(request)
         return .success(SubagentTurnOutput(text: answer(request), sessionID: "\(seatID)-session-\(count)"))
     }
@@ -476,6 +479,29 @@ private func makeCrew(root: URL, budget: OrbitBudget = OrbitBudget(), queue: Wor
 }
 
 private let asPilot = SubagentCaller.pilot(seat: "claude")
+
+private func instant(_ seconds: TimeInterval) -> Date {
+    Date(timeIntervalSince1970: seconds)
+}
+
+private func fixtureAgent(
+    id: String, name: String, status: Subagent.Status,
+    parent: String = SubagentStore.pilotQueue, pinned: Bool = false, path: String? = nil
+) -> Subagent {
+    Subagent(
+        id: id, parent: parent, target: "codex", name: name, status: status,
+        sessionID: nil, replyTo: Seats.owner, hops: 0, currentTask: nil, token: nil,
+        created: 0, started: nil, path: path ?? name, pinned: pinned
+    )
+}
+
+private func keepWorkMarker(_ store: SubagentStore, id: String) throws -> URL {
+    let folder = store.workFolder(id: id)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    let marker = folder.appendingPathComponent("kept.txt")
+    try "kept".write(to: marker, atomically: true, encoding: .utf8)
+    return marker
+}
 
 private func pilotResults(_ hub: SubagentHub) -> [SubagentResult] {
     hub.store.waitingResults(queue: SubagentStore.pilotQueue)
@@ -810,5 +836,295 @@ private let orbitChecks: [Check] = [
         try budgets.save(wild)
         try expectEqual(budgets.load().maxOrbitals, 20, "an orbital limit above the maximum is clamped")
         try expectEqual(budgets.load().maxSuborbitalsTotal, 0, "a negative open limit is clamped")
+    },
+
+    Check(name: "expiry: eligibility is idle, unpinned, and free of unfinished dependencies") {
+        let audit = fixtureAgent(id: "audit", name: "Audit", status: .idle)
+        let working = fixtureAgent(id: "audit", name: "Audit", status: .working)
+        let failed = fixtureAgent(id: "audit", name: "Audit", status: .failed)
+        let pinned = fixtureAgent(id: "audit", name: "Audit", status: .idle, pinned: true)
+        try expect(SubagentStore.isExpiryEligible(agent: audit, liveChildren: [], pendingReportIDs: []), "an idle agent with nothing waiting")
+        try expect(!SubagentStore.isExpiryEligible(agent: working, liveChildren: [], pendingReportIDs: []), "working stays")
+        try expect(!SubagentStore.isExpiryEligible(agent: failed, liveChildren: [], pendingReportIDs: []), "a failure stays until it is closed")
+        try expect(!SubagentStore.isExpiryEligible(agent: pinned, liveChildren: [], pendingReportIDs: []), "pinned stays")
+        try expect(!SubagentStore.isExpiryEligible(agent: audit, liveChildren: [], pendingReportIDs: ["audit"]),
+                   "a queued or claimed report, including an interim one, is unfinished")
+
+        let childParent = SubagentStore.parentValue(forOrbital: "audit")
+        let liveChild = fixtureAgent(id: "lint", name: "Lint", status: .working, parent: childParent, path: "Audit/Lint")
+        let failedChild = fixtureAgent(id: "lint", name: "Lint", status: .failed, parent: childParent, path: "Audit/Lint")
+        let pinnedChild = fixtureAgent(id: "lint", name: "Lint", status: .idle, parent: childParent, pinned: true, path: "Audit/Lint")
+        let waitingChild = fixtureAgent(id: "lint", name: "Lint", status: .idle, parent: childParent, path: "Audit/Lint")
+        let clearChild = fixtureAgent(id: "lint", name: "Lint", status: .idle, parent: childParent, path: "Audit/Lint")
+        try expect(!SubagentStore.isExpiryEligible(agent: audit, liveChildren: [liveChild], pendingReportIDs: []), "a working child blocks its parent")
+        try expect(!SubagentStore.isExpiryEligible(agent: audit, liveChildren: [failedChild], pendingReportIDs: []), "a failed child is still live")
+        try expect(!SubagentStore.isExpiryEligible(agent: audit, liveChildren: [pinnedChild], pendingReportIDs: []), "a pinned child keeps its parent")
+        try expect(!SubagentStore.isExpiryEligible(agent: audit, liveChildren: [waitingChild], pendingReportIDs: ["lint"]),
+                   "an idle child with its own report still blocks its parent")
+        try expect(SubagentStore.isExpiryEligible(agent: waitingChild, liveChildren: [], pendingReportIDs: []) ,
+                   "that child is eligible once its own report is gone")
+        try expect(SubagentStore.isExpiryEligible(agent: audit, liveChildren: [clearChild], pendingReportIDs: []),
+                   "a child that is only waiting out its grace does not block the parent")
+        let foldedParent = fixtureAgent(id: "audit", name: "Audit", status: .working)
+        try expect(!SubagentStore.isExpiryEligible(agent: foldedParent, liveChildren: [clearChild], pendingReportIDs: []),
+                   "a parent working on a folded child report stays")
+        try expect(SubagentStore.isExpiryEligible(agent: clearChild, liveChildren: [], pendingReportIDs: []),
+                   "the child is eligible once that report has been folded in")
+    },
+
+    Check(name: "expiry: the clock starts when the agent becomes eligible, then history is kept and the name can be reused") {
+        let root = subagentTempRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        var budget = OrbitBudget()
+        budget.maxOrbitals = 1
+        let crew = try makeCrew(root: root, budget: budget, codex: { _ in "Audited." })
+        _ = crew.hub.handle(reply: "[[subagent: codex as Audit]]\nReview.", caller: asPilot, callerPolicy: subagentsOn)
+        let audit = try expectNotNilSub(crew.hub.store.node(path: "Audit"), "Audit")
+        let marker = try keepWorkMarker(crew.hub.store, id: audit.id)
+        let far = instant(9_000_000_000)
+        _ = crew.hub.store.expire(now: far)
+        try expect(crew.hub.store.get(id: audit.id)?.eligibleSince == nil, "a queued report does not start the clock")
+        _ = crew.hub.claimBatch(by: "claude")
+        _ = crew.hub.store.expire(now: far)
+        try expect(crew.hub.store.get(id: audit.id)?.eligibleSince == nil, "a claimed report does not start the clock")
+        try expect(!crew.hub.store.hasResults(for: SubagentStore.pilotQueue), "the queue is empty while the claim is held")
+        crew.hub.releaseClaims(seat: "claude")
+        _ = crew.hub.store.expire(now: far)
+        try expect(crew.hub.store.get(id: audit.id)?.eligibleSince == nil, "putting the claim back keeps it unfinished")
+        try expect(crew.hub.store.hasResults(for: SubagentStore.pilotQueue), "the report is waiting again")
+
+        let batch = crew.hub.claimBatch(by: "claude")
+        let eligible = instant(10_000)
+        crew.hub.acknowledge(batch, now: eligible)
+        let live = try expectNotNilSub(crew.hub.store.get(id: audit.id), "still live just after delivery")
+        try expectEqual(live.eligibleSince, eligible.timeIntervalSince1970, "the clock starts when the report is delivered")
+        try expect(live.created != live.eligibleSince, "not when the agent was created")
+        try expectEqual(live.latestOutcome?.text, "Audited.", "the latest outcome")
+        try expectEqual(live.latestOutcome, live.lastSuccessfulOutcome, "the success is also the last success")
+        _ = crew.hub.store.expire(now: instant(10_059))
+        try expect(crew.hub.store.get(id: audit.id) != nil, "59 seconds is still inside the grace")
+        let retiredAgents = crew.hub.store.expire(now: instant(10_060))
+        try expectEqual(retiredAgents.map(\.id), [audit.id], "60 seconds removes it")
+        try expect(crew.hub.store.get(id: audit.id) == nil, "gone from the live crew")
+        try expect(crew.hub.store.node(path: "Audit") == nil, "the tree no longer has it")
+        try expectEqual(crew.hub.store.counts(), SubagentTreeCounts(orbitals: 0, suborbitals: 0), "the slot is free")
+        let retired = try expectNotNilSub(crew.hub.store.retired(id: audit.id), "the retired record")
+        try expectEqual(retired.latestOutcome?.text, "Audited.", "latest outcome kept")
+        try expectEqual(retired.lastSuccessfulOutcome?.text, "Audited.", "last success kept")
+        try expect(crew.hub.store.transcript(id: audit.id).contains { $0.result == "Audited." }, "the transcript stayed")
+        try expectEqual(try String(contentsOf: marker), "kept", "the work folder stayed")
+        let late = crew.hub.handle(reply: "[[subagent: Audit]]\nMore.", caller: asPilot, callerPolicy: subagentsOn)
+        try expect(late.notices.contains { $0.contains("no open orbital") }, "a late follow-up does not revive it")
+        let restarted = SubagentStore(root: root)
+        try expectEqual(restarted.retired(id: audit.id)?.path, "Audit", "a new store still sees the retired record")
+        let replacement = crew.hub.handle(reply: "[[subagent: codex as Audit]]\nAgain.", caller: asPilot, callerPolicy: subagentsOn)
+        try expectEqual(replacement.notices, [], "the name can be used again")
+        let again = try expectNotNilSub(crew.hub.store.node(path: "Audit"), "the new Audit")
+        try expect(again.id != audit.id, "it is a new run")
+        try expect(restarted.retired(id: audit.id) != nil, "the old run is still retired")
+    },
+
+    Check(name: "expiry: a failure keeps the last success, and close deletes a pinned agent instead of retiring it") {
+        let root = subagentTempRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let crew = try makeCrew(root: root, codex: { request in
+            request.task == "Again." ? "unused" : "Audited."
+        })
+        _ = crew.hub.handle(reply: "[[subagent: codex as Audit]]\nReview.", caller: asPilot, callerPolicy: subagentsOn)
+        crew.codex.error = "broke"
+        _ = crew.hub.handle(reply: "[[subagent: Audit]]\nAgain.", caller: asPilot, callerPolicy: subagentsOn)
+        let failed = try expectNotNilSub(crew.hub.store.node(path: "Audit"), "Audit")
+        try expectEqual(failed.status, .failed, "the follow-up failed")
+        try expectEqual(failed.latestOutcome?.succeeded, false, "the latest outcome is the failure")
+        try expect(failed.latestOutcome?.text.contains("broke") == true, "it records the failure")
+        try expectEqual(failed.lastSuccessfulOutcome?.text, "Audited.", "the last success is kept")
+        let batch = crew.hub.claimBatch(by: "claude")
+        crew.hub.acknowledge(batch, now: instant(3_000))
+        _ = crew.hub.store.expire(now: instant(9_000_000_000))
+        try expectEqual(crew.hub.store.get(id: failed.id)?.status, .failed, "a failure is not expired")
+        try expect(crew.hub.store.get(id: failed.id)?.eligibleSince == nil, "a failure never starts the clock")
+
+        crew.codex.error = nil
+        _ = crew.hub.handle(reply: "[[subagent: codex as PinMe]]\nStay.", caller: asPilot, callerPolicy: subagentsOn)
+        let pinMe = try expectNotNilSub(crew.hub.store.node(path: "PinMe"), "PinMe")
+        let marker = try keepWorkMarker(crew.hub.store, id: pinMe.id)
+        try expect(crew.hub.setPinned(id: pinMe.id, pinned: true, now: instant(4_000)), "pinning a live agent")
+        crew.hub.close(id: pinMe.id)
+        try expect(crew.hub.store.get(id: pinMe.id) == nil, "close removes it from the crew")
+        try expect(crew.hub.store.retired(id: pinMe.id) == nil, "close does not retire it")
+        try expect(crew.hub.store.transcript(id: pinMe.id).isEmpty, "close removes the transcript")
+        try expect(!FileManager.default.fileExists(atPath: marker.path), "close removes the work folder")
+    },
+
+    Check(name: "expiry: pinning, a pinned child, and pilot handover keep agents and do not move the clock") {
+        let root = subagentTempRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let crew = try makeCrew(root: root, codex: { request in
+            if request.name == "PinMe" { return "Here." }
+            return request.task.hasPrefix("Your suborbitals finished") ? "Combined."
+                : "Split.\n[[subagent: grok as Lint]]\nlint"
+        }, grok: { _ in "Linted." })
+        _ = crew.hub.handle(reply: "[[subagent: codex as Audit]]\nReview.", caller: asPilot, callerPolicy: subagentsOn)
+        _ = crew.hub.handle(reply: "[[subagent: codex as PinMe]]\nStay.", caller: asPilot, callerPolicy: subagentsOn)
+        let audit = try expectNotNilSub(crew.hub.store.node(path: "Audit"), "Audit")
+        let lint = try expectNotNilSub(crew.hub.store.node(path: "Audit/Lint"), "Lint")
+        let pinMe = try expectNotNilSub(crew.hub.store.node(path: "PinMe"), "PinMe")
+        let auditMarker = try keepWorkMarker(crew.hub.store, id: audit.id)
+        let lintMarker = try keepWorkMarker(crew.hub.store, id: lint.id)
+        let pinMarker = try keepWorkMarker(crew.hub.store, id: pinMe.id)
+        try expect(crew.hub.setPinned(id: lint.id, pinned: true), "pin the child")
+        try expect(crew.hub.setPinned(id: pinMe.id, pinned: true), "pin the other orbital")
+        crew.hub.close(id: pinMe.id)
+        try expect(!FileManager.default.fileExists(atPath: pinMarker.path), "closing a pinned agent deletes its folder")
+        try expect(crew.hub.store.retired(id: pinMe.id) == nil, "and does not leave a retired record")
+
+        let batch = crew.hub.claimBatch(by: "claude")
+        crew.hub.acknowledge(batch, now: instant(5_000))
+        try expect(crew.hub.store.get(id: audit.id)?.eligibleSince == nil, "a pinned child blocks the parent after delivery")
+        try expect(crew.hub.store.get(id: lint.id)?.pinned == true && crew.hub.store.get(id: lint.id)?.eligibleSince == nil,
+                   "the pinned child has no clock")
+        _ = crew.hub.store.expire(now: instant(20_000))
+        try expect(crew.hub.store.tree().map(\.agent.name) == ["Audit"], "both stay through a late sweep")
+        try expectEqual(crew.hub.store.tree().first?.children.map(\.agent.name), ["Lint"], "the child stays under its parent")
+
+        let unpinned = instant(21_000)
+        try expect(crew.hub.setPinned(id: lint.id, pinned: false, now: unpinned), "unpin")
+        try expectEqual(crew.hub.store.get(id: audit.id)?.eligibleSince, unpinned.timeIntervalSince1970, "the parent clock starts at unpin")
+        try expectEqual(crew.hub.store.get(id: lint.id)?.eligibleSince, unpinned.timeIntervalSince1970, "the child clock starts at unpin")
+        _ = crew.hub.store.adopt(epoch: 6, now: instant(80_000))
+        let restarted = SubagentStore(root: root)
+        try expectEqual(restarted.get(id: lint.id)?.pinned, false, "the pin change survived the new store")
+        try expectEqual(restarted.get(id: audit.id)?.adoptedEpoch, 6, "handover adopts the live crew")
+        try expectEqual(restarted.get(id: lint.id)?.eligibleSince, unpinned.timeIntervalSince1970, "handover does not move the clock")
+        _ = restarted.expire(now: instant(21_059))
+        try expect(restarted.get(id: audit.id) != nil && restarted.get(id: lint.id) != nil, "still inside the new grace")
+        _ = restarted.expire(now: instant(21_060))
+        try expect(restarted.tree().isEmpty, "both leave together once the grace ends")
+        try expect(restarted.transcript(id: audit.id).contains { $0.result == "Combined." }, "the parent's transcript stayed")
+        try expect(restarted.transcript(id: lint.id).contains { $0.result == "Linted." }, "the child's transcript stayed")
+        try expect(FileManager.default.fileExists(atPath: auditMarker.path) && FileManager.default.fileExists(atPath: lintMarker.path),
+                   "both work folders stayed")
+    },
+
+    Check(name: "expiry: interim parents, live children, and folded or claimed child reports stay until the dependency clears") {
+        let root = subagentTempRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let queue = WorkQueue()
+        let crew = try makeCrew(root: root, queue: queue, codex: { request in
+            if request.task.hasPrefix("Next") { return "Did next." }
+            return "Split.\n[[subagent: grok as Lint]]\nlint\n[[subagent: grok as Fmt]]\nformat"
+        }, grok: { _ in "Linted clean." })
+        _ = crew.hub.handle(reply: "[[subagent: codex as Audit]]\nReview.", caller: asPilot, callerPolicy: subagentsOn)
+        queue.runNext()
+        let audit = try expectNotNilSub(crew.hub.store.node(path: "Audit"), "Audit")
+        try expectEqual(pilotResults(crew.hub).map(\.kind), [.interim], "Audit's own report is interim")
+        _ = crew.hub.store.expire(now: instant(9_000_000_000))
+        try expect(crew.hub.store.all().allSatisfy { $0.eligibleSince == nil }, "an interim parent with working children has no clock")
+        try expectEqual(crew.hub.store.all().count, 3, "nobody left")
+
+        queue.runNext()
+        let lint = try expectNotNilSub(crew.hub.store.node(path: "Audit/Lint"), "Lint")
+        try expectEqual(lint.status, .idle, "Lint has finished")
+        try expectEqual(crew.hub.store.node(path: "Audit/Fmt")?.status, .working, "Fmt is still working")
+        let childQueue = SubagentStore.queueKey(forOrbital: audit.id)
+        let claimed = crew.hub.store.claimBatch(queue: childQueue, by: "codex")
+        try expectEqual(claimed.results.map(\.name), ["Lint"], "Lint's report was claimed")
+        _ = crew.hub.store.expire(now: instant(9_000_000_000))
+        try expect(crew.hub.store.get(id: lint.id)?.eligibleSince == nil, "a claimed child report blocks the child")
+        try expect(crew.hub.store.get(id: audit.id)?.eligibleSince == nil, "and the parent")
+        crew.hub.store.releaseClaims(seat: "codex")
+        let folded = crew.hub.handle(reply: "[[subagent: Audit]]\nNext task.", caller: asPilot, callerPolicy: subagentsOn)
+        try expectEqual(folded.notices, [], "Audit accepts the follow-up")
+        let parent = try expectNotNilSub(crew.hub.store.get(id: audit.id), "Audit is working")
+        try expectEqual(parent.status, .working, "the folded report is in the accepted turn")
+        try expect(parent.currentTask?.contains("Linted clean.") == true, "the child report was folded in")
+        try expect(parent.eligibleSince == nil, "the working parent has no clock")
+        let delivered = try expectNotNilSub(crew.hub.store.get(id: lint.id), "Lint stays for its grace")
+        try expect(delivered.eligibleSince != nil, "folding the report starts Lint's clock")
+        try expect(crew.hub.store.waitingResults(queue: childQueue).isEmpty, "Lint's report is no longer queued")
+        _ = crew.hub.store.expire(now: Date(timeInterval: 120, since: Date(timeIntervalSince1970: delivered.eligibleSince ?? 0)))
+        try expect(crew.hub.store.get(id: lint.id) == nil, "Lint leaves once its own grace ends")
+        try expectEqual(crew.hub.store.get(id: audit.id)?.status, .working, "Audit stays while that turn is open")
+        try expectEqual(crew.hub.store.node(path: "Audit/Fmt")?.status, .working, "Fmt is still a live dependency")
+        try expect(crew.hub.store.transcript(id: lint.id).contains { $0.result == "Linted clean." }, "Lint's transcript stayed")
+        try expect(crew.hub.store.retired(id: lint.id)?.latestOutcome?.text == "Linted clean.", "Lint's outcome stayed")
+        try expect(FileManager.default.fileExists(atPath: crew.hub.store.workFolder(id: lint.id).path), "Lint's work folder stayed")
+    },
+
+    Check(name: "expiry: restart retires only an eligible crew, and handover does not bring it back") {
+        let root = subagentTempRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let queue = WorkQueue()
+        let crew = try makeCrew(root: root, queue: queue, codex: { _ in "Parked." })
+        _ = crew.hub.handle(reply: "[[subagent: codex as Note]]\nNote it.", caller: asPilot, callerPolicy: subagentsOn)
+        _ = crew.hub.handle(reply: "[[subagent: codex as Hold]]\nHold.", caller: asPilot, callerPolicy: subagentsOn)
+        _ = crew.hub.handle(reply: "[[subagent: codex as Solo]]\nWork.", caller: asPilot, callerPolicy: subagentsOn)
+        queue.runNext()
+        queue.runNext()
+        let note = try expectNotNilSub(crew.hub.store.node(path: "Note"), "Note")
+        let hold = try expectNotNilSub(crew.hub.store.node(path: "Hold"), "Hold")
+        let solo = try expectNotNilSub(crew.hub.store.node(path: "Solo"), "Solo")
+        try expectEqual(solo.status, .working, "Solo is still working at quit")
+        let marker = try keepWorkMarker(crew.hub.store, id: note.id)
+        let batch = crew.hub.claimBatch(by: "claude")
+        crew.hub.acknowledge(batch, now: instant(1_000))
+        try expectEqual(crew.hub.store.get(id: note.id)?.eligibleSince, 1_000, "Note's clock started")
+        try expect(crew.hub.setPinned(id: hold.id, pinned: true, now: instant(1_000)), "Hold is pinned")
+        try expect(crew.hub.store.get(id: hold.id)?.eligibleSince == nil, "pinning clears Hold's clock")
+
+        let restarted = SubagentStore(root: root)
+        restarted.recoverInterrupted(now: instant(1_060))
+        try expect(restarted.get(id: note.id) == nil, "Note's grace elapsed while the app was down")
+        try expectEqual(restarted.retired(id: note.id)?.latestOutcome?.text, "Parked.", "Note's outcome survived recovery")
+        try expect(restarted.transcript(id: note.id).contains { $0.result == "Parked." }, "Note's transcript survived recovery")
+        try expectEqual(try String(contentsOf: marker), "kept", "Note's work folder survived recovery")
+        try expectEqual(restarted.get(id: hold.id)?.pinned, true, "the pin survived restart")
+        try expectEqual(restarted.get(id: solo.id)?.status, .failed, "interrupted work stays failed")
+        try expect(restarted.get(id: solo.id)?.eligibleSince == nil, "a failure still has no clock")
+        _ = restarted.adopt(epoch: 9, now: instant(50_000))
+        try expectEqual(restarted.get(id: hold.id)?.adoptedEpoch, 9, "the pinned agent is adopted")
+        try expect(restarted.retired(id: note.id) != nil, "handover does not restore an expired agent")
+        try expect(restarted.tree().map(\.agent.name).sorted() == ["Hold", "Solo"], "only the live crew is handed over")
+        _ = restarted.expire(now: instant(99_000))
+        try expect(restarted.get(id: hold.id)?.pinned == true, "a pinned agent still does not expire")
+        try expectEqual(restarted.get(id: solo.id)?.status, .failed, "a failed agent still does not expire")
+    },
+
+    Check(name: "expiry: accepting work and expiring the same agent cannot interleave") {
+        let root = subagentTempRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let queue = WorkQueue()
+        let crew = try makeCrew(root: root, queue: queue, codex: { _ in "Done." })
+        _ = crew.hub.handle(reply: "[[subagent: codex as Audit]]\nReview.", caller: asPilot, callerPolicy: subagentsOn)
+        queue.runNext()
+        let audit = try expectNotNilSub(crew.hub.store.node(path: "Audit"), "Audit")
+        let batch = crew.hub.claimBatch(by: "claude")
+        let started = Date().addingTimeInterval(-30)
+        crew.hub.acknowledge(batch, now: started)
+        try expectEqual(crew.hub.store.get(id: audit.id)?.eligibleSince, started.timeIntervalSince1970, "thirty seconds into the grace")
+
+        let notes = NSLock()
+        var notices: [String] = []
+        DispatchQueue.concurrentPerform(iterations: 2) { index in
+            if index == 0 {
+                _ = crew.hub.store.expire(now: Date().addingTimeInterval(120))
+            } else {
+                let reply = crew.hub.handle(reply: "[[subagent: Audit]]\nMore.", caller: asPilot, callerPolicy: subagentsOn)
+                notes.lock(); notices = reply.notices; notes.unlock()
+            }
+        }
+        let live = crew.hub.store.get(id: audit.id)
+        let retired = crew.hub.store.retired(id: audit.id)
+        try expect((live == nil) != (retired == nil), "it is either still live or retired, never both")
+        if let live {
+            try expectEqual(live.status, .working, "the follow-up won the lock")
+            try expect(live.eligibleSince == nil, "working cleared the clock")
+            try expect(notices.isEmpty, "the follow-up was accepted")
+            try expect(queue.count == 1, "the new turn is waiting to run")
+        } else {
+            try expect(notices.contains { $0.contains("no open orbital") }, "expiry won the lock, so the follow-up was refused")
+            try expectEqual(retired?.latestOutcome?.text, "Done.", "expiry still kept the outcome")
+            try expect(crew.hub.store.transcript(id: audit.id).contains { $0.result == "Done." }, "and the transcript")
+        }
     },
 ]

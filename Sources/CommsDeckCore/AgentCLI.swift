@@ -25,6 +25,14 @@ public protocol AgentCLI: Sendable {
     /// The arguments that start a browser sign-in.
     var loginArguments: [String] { get }
 
+    /// True when sign-in is a terminal wizard. The app gives it a terminal and
+    /// can type `loginKeystrokes`; it still never reads a token.
+    var loginNeedsTerminal: Bool { get }
+
+    /// Keystrokes for a terminal sign-in, such as the enters that accept the
+    /// wizard's defaults. Nil when the tool needs none.
+    var loginKeystrokes: String? { get }
+
     /// Builds a configured, not yet started, `Process` for `arguments`.
     func makeProcess(arguments: [String], extraEnvironment: [String: String]) -> Process
 
@@ -40,6 +48,10 @@ public extension AgentCLI {
 
     /// Grok and Codex both sign in with `login --device-auth`.
     var loginArguments: [String] { ["login", "--device-auth"] }
+
+    var loginNeedsTerminal: Bool { false }
+
+    var loginKeystrokes: String? { nil }
 
     /// A process for `arguments` with no extra environment.
     func makeProcess(arguments: [String]) -> Process {
@@ -63,7 +75,8 @@ public extension AgentCLI {
         input: String? = nil,
         workingDirectory: URL? = nil,
         cancellation: TurnCancellation? = nil,
-        onStdoutLines: (([String]) -> Void)? = nil
+        onStdoutLines: (([String]) -> Void)? = nil,
+        stopWhenStdoutContains marker: String? = nil
     ) -> CommandOutput {
         if cancellation?.isCancelled == true {
             return CommandOutput(status: -1, stdout: "", stderr: "", cancelled: true)
@@ -135,6 +148,10 @@ public extension AgentCLI {
                 let lines = tailer.newLines()
                 if !lines.isEmpty { onStdoutLines(lines) }
             }
+            if let marker, let sofar = try? String(contentsOf: outURL, encoding: .utf8), sofar.contains(marker) {
+                status = stopAgent(pid)
+                break
+            }
             cancelled = cancellation?.isCancelled == true
             timedOut = !cancelled && ProcessInfo.processInfo.systemUptime >= deadline
             if cancelled || timedOut {
@@ -174,6 +191,31 @@ public extension AgentCLI {
                   let modified = values.contentModificationDate, modified < cutoff else { continue }
             try? files.removeItem(at: entry)
         }
+    }
+}
+
+/// Finds a command the owner installed, and the app's private folder for its files.
+enum CLIInstall {
+
+    static func supportFolder(_ name: String) -> URL {
+        let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        return support.appendingPathComponent("CommsDeck/\(name)", isDirectory: true)
+    }
+
+    /// The first executable `name` on the usual paths. The returned path may not exist;
+    /// the caller uses that to say where it was expected.
+    static func executable(named name: String) -> URL {
+        let user = FileManager.default.homeDirectoryForCurrentUser
+        let standard = [
+            user.appendingPathComponent(".local/bin/\(name)"),
+            URL(fileURLWithPath: "/opt/homebrew/bin/\(name)"),
+            URL(fileURLWithPath: "/usr/local/bin/\(name)"),
+        ]
+        let path = ProcessInfo.processInfo.environment["PATH"] ?? ""
+        let candidates = standard + path.split(separator: ":").filter { $0.hasPrefix("/") }.map {
+            URL(fileURLWithPath: String($0), isDirectory: true).appendingPathComponent(name)
+        }
+        return candidates.first { FileManager.default.isExecutableFile(atPath: $0.path) } ?? standard[0]
     }
 }
 
