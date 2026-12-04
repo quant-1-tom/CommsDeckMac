@@ -42,6 +42,9 @@ public struct AgentBriefing: Sendable {
     /// This agent's open sub-agents, listed in the status block with their turns left.
     public var subagents: [Subagent] = []
 
+    /// Seats that can run sub-agent turns.
+    public var subagentKinds: [String]
+
     public init(
         seat: String,
         otherAgents: [String],
@@ -51,7 +54,8 @@ public struct AgentBriefing: Sendable {
         repositories: [RepositoryContext] = [],
         nextVersionChange: VersionChange = .fix,
         toolsConfigurable: Bool = true,
-        attachmentRoot: URL? = nil
+        attachmentRoot: URL? = nil,
+        subagentKinds: [String] = Subagents.kinds
     ) {
         self.seat = seat
         self.otherAgents = otherAgents
@@ -62,6 +66,7 @@ public struct AgentBriefing: Sendable {
         self.repositories = repositories
         self.nextVersionChange = nextVersionChange
         self.attachmentRoot = attachmentRoot
+        self.subagentKinds = subagentKinds
     }
 
     /// Text appended to the agent's system prompt (`--rules`).
@@ -110,12 +115,32 @@ public struct AgentBriefing: Sendable {
     /// so it does not assume it may only start one particular kind.
     func subagentKindsLine() -> String {
         let own = Seats.descriptor(for: seat).displayName
-        let others = Subagents.kinds.filter { $0 != seat }
+        let others = subagentKinds.filter { $0 != seat }
         let otherList = others.map { "\(Seats.descriptor(for: $0).displayName) (`\($0)`)" }.joined(separator: ", ")
-        let ownLine = Subagents.kinds.contains(seat)
-            ? "another \(own) like you (`\(seat)`), which is good for splitting your own work into parallel pieces, or "
-            : ""
-        return "Any kind can be your sub-agent: \(ownLine)\(otherList), which are good for a second opinion or a different strength. Mix kinds freely."
+        let ownLine = "another \(own) like you (`\(seat)`), which is good for splitting your own work into parallel pieces"
+        if subagentKinds.contains(seat), others.isEmpty {
+            return "Your sub-agent can be \(ownLine)."
+        }
+        let kinds = subagentKinds.contains(seat) ? "\(ownLine), or \(otherList)" : otherList
+        return "Any kind can be your sub-agent: \(kinds), which are good for a second opinion or a different strength. Mix kinds freely."
+    }
+
+    /// The agent that does the work when one request goes to several agents: the first agent
+    /// it was addressed to, so every recipient works out the same one. Empty for FYI notes and
+    /// notes to one agent.
+    public static func lead(for note: Note) -> String? {
+        guard !note.quiet else { return nil }
+        let agents = note.recipientSeats.filter { $0 != Seats.owner && $0 != note.from }
+        return agents.count > 1 ? agents.first : nil
+    }
+
+    /// Who leads a request sent to several agents, for the note header.
+    static func leadLine(for note: Note, reader: String) -> String {
+        guard let lead = lead(for: note) else { return "" }
+        if lead == reader {
+            return "; you lead it: do the work (through sub-agents where you can) and keep the others informed"
+        }
+        return "; \(Seats.descriptor(for: lead).displayName) leads it: do not start the work yourself. Answer only what is asked of you in particular (an opinion, a part named for you), or say in a line that you are leaving it to \(Seats.descriptor(for: lead).displayName)"
     }
 
     func accessLines() -> [String] {
@@ -123,13 +148,16 @@ public struct AgentBriefing: Sendable {
         lines.append("Your tools right now:")
         for line in policy.summaryLines() { lines.append("- \(line)") }
         lines.append("- Everything else is OFF: the CLI's own sub-agent tools, image and video generation, other MCP tools.")
-        if policy.isEnabled(.subagents) {
+        if policy.isEnabled(.subagents),
+           let exampleSeat = subagentKinds.contains("codex") ? "codex" : subagentKinds.first {
+            let exampleName = Seats.descriptor(for: exampleSeat).displayName
             lines.append("Sub-agents: you can start sub-agents that work in the background while you stay free, and stay open until closed. Write tags on a line of their own (not inside a sentence or code), at the end of your reply:")
-            lines.append("- [[subagent: codex as Audit turns 8]] with the task under it starts Codex as a sub-agent named Audit with 8 turns. Give each a unique one-word name that says what it does. Without turns it gets \(Subagents.defaultTurns); at most \(Subagents.maxTurns). It starts knowing only the task, so include what it needs.")
+            lines.append("- [[subagent: \(exampleSeat) as Audit turns 8]] with the task under it starts \(exampleName) as a sub-agent named Audit with 8 turns. Give each a unique one-word name that says what it does. Without turns it gets \(Subagents.defaultTurns); at most \(Subagents.maxTurns). It starts knowing only the task, so include what it needs.")
             lines.append("- " + subagentKindsLine())
             lines.append("- [[subagent: Audit]] with a task under it gives Audit more work; it remembers its earlier tasks. [[subagent: Audit turns 12]] changes its budget, with or without a task. Each task uses one turn.")
             lines.append("- [[close: Audit]] closes it. Close sub-agents you no longer need. At most \(Subagents.maxOpen) can be open.")
             lines.append("When a sub-agent finishes, its result comes to you in a later message and you answer whoever asked for the work. A sub-agent gets only the tools you both have on and cannot start sub-agents.")
+            lines.append("Delegate by default: when a request needs real work (building or changing code, research, reviews, anything longer than a quick answer), start one or more sub-agents to do it rather than doing it yourself, and reply at once with who is doing what. You stay free to coordinate, review their results and check them (build, test, read the diff) before reporting. Do it yourself only for quick answers and small edits, or when a sub-agent cannot (it lacks a tool it needs, or the work depends on this conversation), and then say why in a few words. Give parallel sub-agents separate files so they do not edit the same ones.")
             if subagents.isEmpty {
                 lines.append("Your open sub-agents: none.")
             } else {
@@ -200,7 +228,7 @@ public struct AgentBriefing: Sendable {
         }
         var budget = AttachmentStore.inlineTurnBudget
         if !notes.isEmpty {
-            lines.append(Self.notesSection(notes) { note in self.attachmentLines(for: note, budget: &budget) })
+            lines.append(Self.notesSection(notes, reader: seat) { note in self.attachmentLines(for: note, budget: &budget) })
         }
         if !results.isEmpty {
             lines.append(Self.resultsSection(results))
@@ -300,7 +328,7 @@ public struct AgentBriefing: Sendable {
 
     /// The notes alone, oldest first.
     public static func notesSection(
-        _ notes: [Note], header: String? = nil, attachmentLines: (Note) -> [String] = { note in
+        _ notes: [Note], header: String? = nil, reader: String? = nil, attachmentLines: (Note) -> [String] = { note in
             note.attachments.isEmpty ? [] : ["Attached files: " + note.attachments.map(\.name).joined(separator: ", ")]
         }
     ) -> String {
@@ -314,7 +342,7 @@ public struct AgentBriefing: Sendable {
         for note in notes {
             let sender = Seats.descriptor(for: note.from).displayName
             let fyi = note.quiet ? " [FYI, no reply needed]" : ""
-            let audience = note.recipientSeats.count > 1 ? " (also sent to \(note.recipientSeats.joined(separator: ", ")))" : ""
+            let audience = note.recipientSeats.count > 1 ? " (also sent to \(note.recipientSeats.joined(separator: ", "))\(reader.map { leadLine(for: note, reader: $0) } ?? ""))" : ""
             lines.append("[\(note.time)] from \(sender)\(audience)\(fyi):")
             if !note.text.isEmpty { lines.append(note.text) }
             lines += attachmentLines(note)

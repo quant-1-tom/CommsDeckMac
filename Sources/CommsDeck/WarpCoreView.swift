@@ -9,10 +9,11 @@
 import CommsDeckCore
 import SwiftUI
 
-/// Shows crew readiness above the Comms feed. Account usage is in the right-hand inspector.
+/// Shows crew readiness above the Comms feed. The feed sets this strip's height.
+/// Account usage is in the right-hand inspector.
 struct WarpCoreStrip: View {
     @ObservedObject var model: DeckViewModel
-    @AppStorage("warpStripCollapsed") private var isCollapsed = false
+    @Binding var isCollapsed: Bool
 
     var body: some View {
         VStack(spacing: 0) {
@@ -42,8 +43,8 @@ struct WarpCoreStrip: View {
             .frame(height: 28)
 
             if !isCollapsed {
-                WarpCoreReactor(model: model, height: 240)
-                    .frame(maxWidth: .infinity)
+                WarpCoreReactor(model: model)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .padding(.bottom, 8)
             }
         }
@@ -54,20 +55,8 @@ struct WarpCoreStrip: View {
 /// Draws the reactor and lets the user focus a seat by clicking its planet.
 struct WarpCoreReactor: View {
     @ObservedObject var model: DeckViewModel
-    let height: CGFloat
 
-    @ObservedObject private var grok: AgentTurnModel
-    @ObservedObject private var codex: AgentTurnModel
-    @ObservedObject private var claude: AgentTurnModel
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    init(model: DeckViewModel, height: CGFloat) {
-        self.model = model
-        self.height = height
-        self.grok = model.grok
-        self.codex = model.codex
-        self.claude = model.claude
-    }
 
     private var scene: WarpCoreScene {
         let seats = model.seatSnapshots.map {
@@ -109,7 +98,6 @@ struct WarpCoreReactor: View {
                 }
             }
         }
-        .frame(height: height)
         .background(
             RoundedRectangle(cornerRadius: 12, style: .continuous)
                 .fill(DeckTheme.canvasBackground)
@@ -201,14 +189,13 @@ struct WarpCoreReactor: View {
     }
 
     private func drawPlanets(in context: GraphicsContext, layout: ReactorLayout, time: TimeInterval) {
-        let workingSeats = Set([grok, codex, claude].filter(\.isWorking).map(\.seat))
         for planet in scene.planets {
             guard let center = layout.planets.first(where: { $0.id == planet.id })?.center else { continue }
             let color = DeckTheme.seatColor(planet.id).opacity(0.35 + 0.65 * planet.brightness)
             let radius = 15 * layout.scale
             let body = CGRect(x: center.x - radius, y: center.y - radius, width: radius * 2, height: radius * 2)
             context.fill(Path(ellipseIn: body), with: .color(color))
-            if workingSeats.contains(planet.id) || planet.showsWorkingRing {
+            if model.workingSeats.contains(planet.id) || planet.showsWorkingRing {
                 let progress = reduceMotion ? 0 : time.truncatingRemainder(dividingBy: 1.4) / 1.4
                 let expansion = (6 + 12 * progress) * layout.scale
                 context.stroke(

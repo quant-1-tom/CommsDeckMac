@@ -2,7 +2,7 @@
 //  AccountsScreen.swift
 //  CommsDeck
 //
-//  The Accounts screen: one card per agent that answers notes (Grok and Codex). Each
+//  The Accounts screen: one card per agent that answers notes. Each
 //  card shows install state, sign-in and sign-out, the switches for what the agent may
 //  do, and a preview of what it is told. The sign-in page opens in your own browser;
 //  the app never sees your password or token.
@@ -21,12 +21,7 @@ struct AgentFolder {
 
 struct AccountsView: View {
 
-    @ObservedObject var accounts: AccountsModel
-    @ObservedObject var grok: AgentTurnModel
-    @ObservedObject var codexAccounts: AccountsModel
-    @ObservedObject var codex: AgentTurnModel
-    @ObservedObject var claudeAccounts: AccountsModel
-    @ObservedObject var claude: AgentTurnModel
+    let runtimes: [AgentRuntime]
     @ObservedObject var githubAccounts: AccountsModel
     /// Where Grok works. Shown on its card.
     let grokFolder: AgentFolder
@@ -42,44 +37,42 @@ struct AccountsView: View {
                         .foregroundStyle(.secondary)
                 }
 
-                AgentAccountCard(
-                    name: "Grok",
-                    seat: "grok",
-                    accounts: accounts,
-                    agent: grok,
-                    signInNote: "Notes you send to Grok in the Comms feed are answered here. Each answer is posted back as a note from Grok.",
-                    toolsFootnote: "Grok runs without a file sandbox, because its sign-in file must stay readable. If you turn on \u{201C}Administrator Mode\u{201D}, Grok can reach any file your Mac account can, including this app\u{2019}s messages and Grok\u{2019}s sign-in.",
-                    workingFolder: grokFolder
-                )
-
-                AgentAccountCard(
-                    name: "Codex",
-                    seat: "codex",
-                    accounts: codexAccounts,
-                    agent: codex,
-                    signInNote: "Notes you send to Codex in the Comms feed are answered here. Each answer is posted back as a note from Codex.",
-                    toolsFootnote: "Codex reads and edits through its shell, so \u{201C}Administrator Mode\u{201D} runs commands inside its sandbox, which can write only to its workspace and your Desktop, with network access."
-                )
-
-                AgentAccountCard(
-                    name: "Claude",
-                    seat: "claude",
-                    accounts: claudeAccounts,
-                    agent: claude,
-                    signInNote: "Notes you send to Claude in the Comms feed are answered here. Each answer is posted back as a note from Claude.",
-                    toolsFootnote: "A switch that is on is allowed on the next note, with no prompt, because a headless turn cannot ask. Claude Code is not in the app\u{2019}s file sandbox, so file and shell tools can reach more of this Mac than Grok or Codex. Claude Code\u{2019}s own sub-agent tool and other connected tools stay off; the Sub-agents switch goes through the app instead.",
-                    detail: Self.claudeCapabilityDetail
-                )
+                ForEach(runtimes, id: \.seat) { runtime in
+                    let name = Seats.descriptor(for: runtime.seat).displayName
+                    AgentAccountCard(
+                        name: name,
+                        seat: runtime.seat,
+                        accounts: runtime.accounts,
+                        agent: runtime.turn,
+                        signInNote: "Notes you send to \(name) in the Comms feed are answered here. Each answer is posted back as a note from \(name).",
+                        toolsFootnote: Self.toolsFootnote(for: runtime.seat),
+                        workingFolder: runtime.seat == "grok" ? grokFolder : nil,
+                        detail: runtime.seat == "claude" ? Self.claudeCapabilityDetail : { $0.detail }
+                    )
+                }
 
                 GitHubAccountCard(accounts: githubAccounts)
             }
             .padding(.bottom, 16)
         }
         .onAppear {
-            accounts.refresh()
-            codexAccounts.refresh()
-            claudeAccounts.refresh()
+            for runtime in runtimes {
+                runtime.accounts.refresh()
+            }
             githubAccounts.refresh()
+        }
+    }
+
+    private static func toolsFootnote(for seat: String) -> String? {
+        switch seat {
+        case "grok":
+            return "Grok runs without a file sandbox, because its sign-in file must stay readable. If you turn on \u{201C}Administrator Mode\u{201D}, Grok can reach any file your Mac account can, including this app\u{2019}s messages and Grok\u{2019}s sign-in."
+        case "codex":
+            return "Codex reads and edits through its shell, so \u{201C}Administrator Mode\u{201D} runs commands inside its sandbox, which can write only to its workspace and your Desktop, with network access."
+        case "claude":
+            return "A switch that is on is allowed on the next note, with no prompt, because a headless turn cannot ask. Claude Code is not in the app\u{2019}s file sandbox, so file and shell tools can reach more of this Mac than Grok or Codex. Claude Code\u{2019}s own sub-agent tool and other connected tools stay off; the Sub-agents switch goes through the app instead."
+        default:
+            return nil
         }
     }
 

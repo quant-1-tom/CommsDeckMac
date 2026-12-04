@@ -246,6 +246,7 @@ let subagentChecks: [Check] = [
         let status = briefing.statusBlock()
         try expect(status.contains("- Audit (Codex): idle, 3 of 4 turns left"), "turns left per sub-agent")
         try expect(status.contains("[[subagent: codex as Audit turns 8]]") && status.contains("[[close: Audit]]"), "how to use them")
+        try expect(status.contains("Delegate by default"), "agents are told to hand real work to sub-agents")
         try expect(status.contains("another Claude like you (`claude`)") && status.contains("Codex (`codex`)") && status.contains("Grok (`grok`)"), "every kind, its own included")
         let grokStatus = AgentBriefing(seat: "grok", otherAgents: [], policy: subagentsOn, workspacePath: "/w").statusBlock()
         try expect(grokStatus.contains("another Grok like you (`grok`)") && grokStatus.contains("Claude (`claude`)"), "named for each agent")
@@ -369,6 +370,12 @@ let subagentChecks: [Check] = [
         hub.register(dispatcher)
         dispatcher.subagentHub = hub
 
+        try expectEqual(hub.registeredSeats, ["claude"], "only seats with executors are registered")
+        let preview = dispatcher.currentBriefing()
+        try expect(preview.contains("another Claude like you"), "the briefing names the registered kind")
+        try expect(!preview.contains("Codex (`codex`)") && !preview.contains("Grok (`grok`)"),
+                   "the briefing skips unregistered kinds")
+
         _ = try mailbox.send(from: Seats.owner, to: "claude", text: "How many files?")
         try expectEqual(dispatcher.processInbox(), .replied(recipient: Seats.owner), "first reply")
         try expectEqual(mailbox.timeline().last?.text, "Started a counter.", "posted at once, without the tag")
@@ -384,6 +391,19 @@ let subagentChecks: [Check] = [
         try expect(calls[2].contains("SUB_RESULT 42") && calls[2].contains("Counter (Claude), 1 of 2 turns left"), "Claude sees the result and the turns left")
         let counter = hub.store.find(parent: "claude", name: "Counter")
         try expectEqual(counter?.sessionID, session, "the sub-agent's conversation is kept for follow-ups")
+    },
+
+    Check(name: "sub-agents: a request sent to several agents names one lead, the same for each of them") {
+        let note = Note(id: "1", from: "owner", to: "codex+claude+grok", time: "2026-12-04 00:50:54", machine: "m", quiet: false, isPrivate: false, text: "Make the Warp Core resizable.")
+        let lead = AgentBriefing.lead(for: note)
+        try expect(lead != nil, "there is a lead")
+        let prompts = ["claude", "codex", "grok"].map {
+            AgentBriefing(seat: $0, otherAgents: [], policy: .allOff, workspacePath: "/w").turnPrompt(notes: [note])
+        }
+        try expectEqual(prompts.filter { $0.contains("you lead it") }.count, 1, "exactly one agent leads")
+        try expectEqual(prompts.filter { $0.contains("do not start the work yourself") }.count, 2, "the others stand back")
+        let single = Note(id: "2", from: "owner", to: "claude", time: "2026-12-04 00:50:54", machine: "m", quiet: false, isPrivate: false, text: "x")
+        try expect(AgentBriefing.lead(for: single) == nil, "no lead for a note to one agent")
     },
 ]
 

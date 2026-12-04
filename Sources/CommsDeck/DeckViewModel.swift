@@ -12,6 +12,7 @@
 //
 
 import AppKit
+import Combine
 import CommsDeckCore
 import SwiftUI
 
@@ -95,6 +96,22 @@ struct TimelineEntry: Identifiable, Equatable {
 
     var id: String { note.id }
 }
+
+/// The account and turn model for one built-in agent.
+struct AgentRuntime {
+    let seat: String
+    let turn: AgentTurnModel
+    let accounts: AccountsModel
+    let usage: AccountUsageSource?
+}
+
+private protocol DeckSubagentDispatcher: SubagentExecutor {
+    var subagentHub: SubagentHub? { get set }
+}
+
+extension GrokDispatcher: DeckSubagentDispatcher {}
+extension CodexDispatcher: DeckSubagentDispatcher {}
+extension ClaudeDispatcher: DeckSubagentDispatcher {}
 
 /// Coordinates disk polling, Comms filtering, message composition, and delivery inspection.
 @MainActor
@@ -380,15 +397,6 @@ final class DeckViewModel: ObservableObject {
     /// Held here so the history survives switching between sections.
     let system = SystemMonitorModel()
 
-    /// Sign-in state for Grok.
-    let accounts: AccountsModel
-
-    /// Sign-in state for Codex.
-    let codexAccounts: AccountsModel
-
-    /// Sign-in state for Claude Code.
-    let claudeAccounts: AccountsModel
-
     /// Checks GitHub for a newer Comms Deck and installs it.
     let updates = AppUpdateModel()
 
@@ -413,14 +421,12 @@ final class DeckViewModel: ObservableObject {
     /// The GitHub screen: repositories, changes, history, branches and pull requests.
     let github: GitHubModel
 
-    /// Answers notes sent to Grok, and holds its tool switches.
-    let grok: AgentTurnModel
+    /// Built-in agents in display order.
+    let runtimes: [AgentRuntime]
 
-    /// Answers notes sent to Codex, and holds its tool switches.
-    let codex: AgentTurnModel
-
-    /// Answers notes addressed to Claude.
-    let claude: AgentTurnModel
+    /// Seats currently answering notes.
+    @Published private(set) var workingSeats: Set<String> = []
+    private var workingSeatObservation: AnyCancellable?
 
     private let mailbox: Mailbox
     private let traces: TurnTraceStore
@@ -453,52 +459,63 @@ final class DeckViewModel: ObservableObject {
         let grokCLI = GrokCLI.appOwned()
         let codexCLI = CodexCLI.appOwned()
         let claudeCLI = ClaudeCLI.appOwned(root: mailbox.root)
-        self.accounts = AccountsModel(cli: grokCLI)
-        self.codexAccounts = AccountsModel(cli: codexCLI)
-        self.claudeAccounts = AccountsModel(cli: claudeCLI)
         self.githubAccounts = AccountsModel(cli: GitHubCLI.appOwned())
         self.github = GitHubModel(root: mailbox.root)
         self.github.start()
-        // Every agent can be a sub-agent of any other, through one hub.
+
+        let agents: [(cli: any AgentCLI, dispatcher: any SeatTurnDispatcher, usage: AccountUsageSource?)] = [
+            (grokCLI, GrokDispatcher(mailbox: mailbox, cli: grokCLI), GrokUsageSource(cli: grokCLI)),
+            (codexCLI, CodexDispatcher(mailbox: mailbox, cli: codexCLI), CodexUsageSource(cli: codexCLI)),
+            (claudeCLI, ClaudeDispatcher(mailbox: mailbox, cli: claudeCLI), ClaudeUsageSource(cli: claudeCLI))
+        ]
+
         let hub = SubagentHub(root: mailbox.root)
-        let grokDispatcher = GrokDispatcher(mailbox: mailbox, cli: grokCLI)
-        let codexDispatcher = CodexDispatcher(mailbox: mailbox, cli: codexCLI)
-        let claudeDispatcher = ClaudeDispatcher(mailbox: mailbox, cli: claudeCLI)
-        grokDispatcher.subagentHub = hub
-        codexDispatcher.subagentHub = hub
-        claudeDispatcher.subagentHub = hub
-        hub.register(grokDispatcher)
-        hub.register(codexDispatcher)
-        hub.register(claudeDispatcher)
+        for agent in agents {
+            if let executor = agent.dispatcher as? any DeckSubagentDispatcher {
+                executor.subagentHub = hub
+                hub.register(executor)
+            }
+        }
         hub.store.recoverInterrupted()
         self.subagentHub = hub
-        self.usageSources = [ClaudeUsageSource(cli: claudeCLI), GrokUsageSource(cli: grokCLI), CodexUsageSource(cli: codexCLI)]
-        self.grok = AgentTurnModel(mailbox: mailbox, dispatcher: grokDispatcher)
-        self.codex = AgentTurnModel(mailbox: mailbox, dispatcher: codexDispatcher)
-        self.claude = AgentTurnModel(mailbox: mailbox, dispatcher: claudeDispatcher)
+        self.runtimes = agents.map { agent in
+            AgentRuntime(
+                seat: agent.dispatcher.seatID,
+                turn: AgentTurnModel(mailbox: mailbox, dispatcher: agent.dispatcher),
+                accounts: AccountsModel(cli: agent.cli),
+                usage: agent.usage
+            )
+        }
         let taskStore = CommsTaskStore(root: mailbox.root)
         self.taskStore = taskStore
         self.tasks = taskStore.load()
         self.replyTimeLimit = ReplyTimeLimit.minutes(root: mailbox.root)
-        refresh()
-        grok.start()
-        codex.start()
-        claude.start()
-        grok.onTurnFinished = { [weak self] in self?.refresh() }
-        codex.onTurnFinished = { [weak self] in self?.refresh() }
-        claude.onTurnFinished = { [weak self] in self?.refresh() }
+        workingSeatObservation = Publishers.MergeMany(runtimes.map { runtime in
+            runtime.turn.$isWorking.removeDuplicates().map { (runtime.seat, $0) }
+        }).sink { [weak self] seat, isWorking in
+            guard let self else { return }
+            if isWorking {
+                self.workingSeats.insert(seat)
+            } else if self.workingSeats.contains(seat) {
+                self.workingSeats.remove(seat)
+            }
+        }
 
-        // Signing in to an agent sets up its seat; signing out removes it.
-        accounts.onSignedIn = { [weak self] in self?.connectSeat("grok", displayName: "Grok") }
-        accounts.onSignedOut = { [weak self] in self?.disconnectSeat("grok", displayName: "Grok") }
-        codexAccounts.onSignedIn = { [weak self] in self?.connectSeat("codex", displayName: "Codex") }
-        codexAccounts.onSignedOut = { [weak self] in self?.disconnectSeat("codex", displayName: "Codex") }
-        claudeAccounts.onSignedIn = { [weak self] in self?.connectSeat("claude", displayName: "Claude") }
-        claudeAccounts.onSignedOut = { [weak self] in self?.disconnectSeat("claude", displayName: "Claude") }
+        refresh()
+        for runtime in runtimes {
+            runtime.turn.start()
+            runtime.turn.onTurnFinished = { [weak self] in self?.refresh() }
+
+            // Signing in to an agent sets up its seat; signing out removes it.
+            let seat = runtime.seat
+            let name = Seats.descriptor(for: seat).displayName
+            runtime.accounts.onSignedIn = { [weak self] in self?.connectSeat(seat, displayName: name) }
+            runtime.accounts.onSignedOut = { [weak self] in self?.disconnectSeat(seat, displayName: name) }
+        }
         // Catch accounts that were already signed in before this launch.
-        accounts.refresh()
-        codexAccounts.refresh()
-        claudeAccounts.refresh()
+        for runtime in runtimes {
+            runtime.accounts.refresh()
+        }
         githubAccounts.refresh()
 
         timer = Timer.scheduledTimer(withTimeInterval: DeckViewModel.refreshInterval, repeats: true) { [weak self] _ in
@@ -570,7 +587,7 @@ final class DeckViewModel: ObservableObject {
 
     @Published var accountUsage: [String: AccountUsage] = [:]
     @Published var isRefreshingUsage = false
-    var usageSources: [AccountUsageSource] = []
+    var usageSources: [AccountUsageSource] { runtimes.compactMap(\.usage) }
     private(set) var usageRefreshFinishedAt: Date?
 
     /// Fetches account usage without blocking the main thread.
@@ -657,17 +674,15 @@ final class DeckViewModel: ObservableObject {
         }
 
         // A note waiting for an agent is answered here, once its account is signed in.
-        var grokSignedIn = false
-        if case .signedIn = accounts.status { grokSignedIn = true }
-        grok.tick(isSignedIn: grokSignedIn)
-
-        var codexSignedIn = false
-        if case .signedIn = codexAccounts.status { codexSignedIn = true }
-        codex.tick(isSignedIn: codexSignedIn)
-
-        var claudeSignedIn = false
-        if case .signedIn = claudeAccounts.status { claudeSignedIn = true }
-        claude.tick(isSignedIn: claudeSignedIn)
+        for runtime in runtimes {
+            let isSignedIn: Bool
+            if case .signedIn = runtime.accounts.status {
+                isSignedIn = true
+            } else {
+                isSignedIn = false
+            }
+            runtime.turn.tick(isSignedIn: isSignedIn)
+        }
 
         let notes = mailbox.timeline()
         let reports = mailbox.deliveryReports(for: notes)
@@ -1139,12 +1154,7 @@ final class DeckViewModel: ObservableObject {
     }
 
     func turnModel(for seat: String) -> AgentTurnModel? {
-        switch seat {
-        case "grok": return grok
-        case "codex": return codex
-        case "claude": return claude
-        default: return nil
-        }
+        runtimes.first { $0.seat == seat }?.turn
     }
 
     /// Sets up an agent's seat once its CLI is signed in. An existing record is left alone,

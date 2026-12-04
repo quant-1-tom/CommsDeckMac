@@ -64,12 +64,7 @@ struct SecondarySurfaceCenterView: View {
                         SystemResourcesView(monitor: model.system)
                     case .accounts:
                         AccountsView(
-                            accounts: model.accounts,
-                            grok: model.grok,
-                            codexAccounts: model.codexAccounts,
-                            codex: model.codex,
-                            claudeAccounts: model.claudeAccounts,
-                            claude: model.claude,
+                            runtimes: model.runtimes,
                             githubAccounts: model.githubAccounts,
                             grokFolder: model.grokFolderState()
                         )

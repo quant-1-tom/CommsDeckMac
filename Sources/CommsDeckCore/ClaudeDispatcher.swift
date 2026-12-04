@@ -41,7 +41,8 @@ public final class ClaudeDispatcher: SeatTurnDispatcher, SubagentExecutor, @unch
             workspacePath: workspace.path,
             repositories: RepositoryContext.load(root: mailbox.root),
             nextVersionChange: VersionChangeStore(root: mailbox.root).load(),
-            attachmentRoot: mailbox.root
+            attachmentRoot: mailbox.root,
+            subagentKinds: subagentHub?.registeredSeats ?? Subagents.kinds
         )
         briefing.subagents = subagentHub?.store.open(parent: seatID) ?? []
         return briefing

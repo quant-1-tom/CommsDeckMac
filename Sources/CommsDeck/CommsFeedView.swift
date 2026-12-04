@@ -16,22 +16,49 @@ import SwiftUI
 struct CommsFeedView: View {
 
     @ObservedObject var model: DeckViewModel
+    @AppStorage("warpStripCollapsed") private var isWarpCoreCollapsed = false
+    /// Height of the open Warp Core, including its title row. Remembered across launches.
+    @AppStorage("warpCoreHeight") private var warpCoreHeight = WarpCoreSplit.standard
+    @GestureState private var warpResizeOffset: CGFloat = 0
 
     /// A marker after the last note, so the feed can open at the bottom.
     static let feedEndID = "comms-feed-end"
 
     var body: some View {
-        VStack(spacing: 0) {
-            feedHeader
-            Divider().overlay(DeckTheme.subtleBorder)
-            WarpCoreStrip(model: model)
-            Divider().overlay(DeckTheme.subtleBorder)
-            timelineBody
-                .frame(minHeight: 48)
-            Divider().overlay(DeckTheme.subtleBorder)
-            composerPanel
+        GeometryReader { proxy in
+            let restingHeight = WarpCoreSplit.shownHeight(stored: warpCoreHeight, in: proxy.size.height)
+            let shown = WarpCoreSplit.shownHeight(stored: restingHeight + warpResizeOffset, in: proxy.size.height)
+            VStack(spacing: 0) {
+                feedHeader
+                Divider().overlay(DeckTheme.subtleBorder)
+                WarpCoreStrip(model: model, isCollapsed: $isWarpCoreCollapsed)
+                    .frame(maxWidth: .infinity, maxHeight: isWarpCoreCollapsed ? nil : shown, alignment: .top)
+                    .frame(height: isWarpCoreCollapsed ? nil : shown)
+                if isWarpCoreCollapsed {
+                    Divider().overlay(DeckTheme.subtleBorder)
+                } else {
+                    WarpCoreSplitter()
+                        .gesture(
+                            DragGesture(minimumDistance: 1, coordinateSpace: .global)
+                                .updating($warpResizeOffset) { value, offset, _ in
+                                    offset = value.translation.height
+                                }
+                                .onEnded { value in
+                                    warpCoreHeight = WarpCoreSplit.shownHeight(
+                                        stored: restingHeight + value.translation.height,
+                                        in: proxy.size.height
+                                    )
+                                }
+                        )
+                }
+                timelineBody
+                    .frame(minHeight: WarpCoreSplit.minimumFeed, maxHeight: .infinity)
+                Divider().overlay(DeckTheme.subtleBorder)
+                composerPanel
+            }
+            .frame(width: proxy.size.width, height: proxy.size.height, alignment: .top)
+            .background(DeckTheme.canvasBackground)
         }
-        .background(DeckTheme.canvasBackground)
     }
 
     // MARK: - Top Filter Bar
@@ -129,7 +156,7 @@ struct CommsFeedView: View {
                             noteCard(entry)
                                 .id(entry.id)
                         }
-                        ForEach([model.grok, model.codex, model.claude], id: \.seat) { turn in
+                        ForEach(model.runtimes.map(\.turn), id: \.seat) { turn in
                             GrokTurnRow(
                                 grok: turn,
                                 scrollProxy: proxy,
@@ -669,6 +696,44 @@ struct CommsFeedView: View {
         .background(DeckTheme.canvasBackground)
         .onDrop(of: ["public.file-url"], isTargeted: nil) { providers in
             acceptDroppedFiles(providers)
+        }
+    }
+}
+
+/// How tall the open Warp Core may be, so a drag always leaves room for the notes and the composer.
+private enum WarpCoreSplit {
+    static let minimum: CGFloat = 120
+    static let standard: CGFloat = 276
+    static let minimumFeed: CGFloat = 48
+    /// Header, composer, and the notes' smallest height, kept outside the Warp Core.
+    static let reserved: CGFloat = 260
+
+    static func shownHeight(stored: CGFloat, in available: CGFloat) -> CGFloat {
+        let upper = max(minimum, available - reserved)
+        return min(max(stored, minimum), upper)
+    }
+}
+
+/// The line under the Warp Core. Drag it to resize the core and the notes.
+private struct WarpCoreSplitter: View {
+    var body: some View {
+        ZStack {
+            Color.clear
+                .frame(height: 7)
+            Rectangle()
+                .fill(DeckTheme.subtleBorder)
+                .frame(height: 1)
+        }
+        .frame(maxWidth: .infinity)
+        .contentShape(Rectangle())
+        .help("Drag to resize the Warp Core")
+        .accessibilityLabel("Resize Warp Core")
+        .onHover { hovering in
+            if hovering {
+                NSCursor.resizeUpDown.set()
+            } else {
+                NSCursor.arrow.set()
+            }
         }
     }
 }

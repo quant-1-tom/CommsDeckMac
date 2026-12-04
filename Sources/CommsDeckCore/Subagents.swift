@@ -231,6 +231,12 @@ public final class SubagentHub: @unchecked Sendable {
         executors[executor.seatID] = executor
     }
 
+    /// Seats with a registered executor, in alphabetical order.
+    public var registeredSeats: [String] {
+        lock.lock(); defer { lock.unlock() }
+        return executors.keys.sorted()
+    }
+
     private func executor(for seat: String) -> SubagentExecutor? {
         lock.lock(); defer { lock.unlock() }
         return executors[seat]
