@@ -70,17 +70,28 @@ scripts/
   link are left alone. A copy that cannot be removed stays recorded; Start over then keeps the attachment store
   so it can be retried. Records are changed under one lock in the app process. A narrow race remains between
   the check and the removal, since macOS has no unlink-by-file-number.
-- `CommsDeckCore/Subagents.swift`: sub-agents. A reply may end with `[[subagent: seat]]` blocks (any of
-  claude, codex, grok, its own kind included). `SubagentHub` runs them at the same time, each as a fresh,
-  one-off turn of that agent (`runSubagentTurn` on each dispatcher) in its own empty folder,
-  `agents/subagent-runs/<runID>/`, removed afterwards; never the target's workspace. Claude Code runs it with
-  `--no-session-persistence` and Codex with `exec --ephemeral`; the Grok CLI has no such option, so Grok
-  keeps its own record (the app never resumes it). The caller is then resumed by the id of the conversation
-  that just answered (never a saved one; with no id it is not asked again) and writes the real reply. Nothing a sub-agent says is posted. Rules: both
-  agents need the Sub-agents switch; the sub-agent gets the intersection of both agents' tools, without
-  memory or sub-agents (one level); at most 3 per reply across rounds. Runs are recorded in `subagents/`
-  (blocked for agents, cleared by Start over) and listed under the caller in the sidebar for 10 minutes
-  after they finish. The CLIs' own sub-agent tools stay removed, so every sub-agent goes through the app.
+- `CommsDeckCore/Subagents.swift`, `CommsDeck/SubagentDetailView.swift`: sub-agents that work in the
+  background and stay open until closed. Tags, on a line of their own and outside ``` blocks (the same rule
+  now applies to `[[to: …]]`): `[[subagent: codex as Audit turns 8]]` + task starts one;
+  `[[subagent: Audit]]` + task gives it more work in the same conversation; `[[subagent: Audit turns 12]]`
+  changes its budget; `[[close: Audit]]` closes it. The creator's turn ends at once. `SubagentHub` runs the
+  task in the background in `agents/subagent-runs/<id>/`; the result is stored for the creator
+  (`subagents/results/<seat>/`), which makes `hasWork()` true, so the creator wakes, sees the result with the
+  turns left, and answers whoever the work was for (`replyTo`). Rules: both agents need the Sub-agents
+  switch, checked before every turn; tools are the intersection of both, without memory or sub-agents;
+  budget 5 turns by default, the creator may set 1–30; at most 5 open per agent; names are one word, unique
+  per creator, never a seat id (one is made from the task if missing). Every open sub-agent is listed in its
+  creator's status block with its turns left, and under it in the sidebar; clicking opens its transcript
+  and a Close button. Closing removes the record, transcript, folder and waiting results, and a result that
+  lands after closing is dropped (all under one lock). The CLI may keep its own log of the conversation.
+  Results are answered in batches per recipient (`SubagentHub.turn`): a note being answered decides who,
+  and only results for that recipient join it; others wait for their own turn, with the hop count of the
+  note that asked for them. A result is deleted only after the reply is posted (`acknowledge`); a failed
+  turn keeps it, and after 3 failed tries it is dropped and the recipient told. Accepting a task (name,
+  open limit, budget, status) is one locked step in the store, and each task carries a token: a run that
+  was closed or replaced before it starts never runs, and a stale result is never recorded.
+  On launch, a sub-agent left working is marked failed. Records live in `subagents/` (blocked for agents,
+  cleared by Start over). The CLIs' own sub-agent tools stay removed.
 - `CommsDeckCore/AgentWorkspace.swift`: the folder Grok works in (default or the owner's choice).
 - `CommsDeck/DeckViewModel.swift`: owns the mailbox, both turn models, and the accounts.
 - `CommsDeck/AccountsScreen.swift`: one collapsible card per agent (sign-in, tools, folder, reasoning).
@@ -125,7 +136,7 @@ reaches agents on their next message. Folder paths are included only for agents 
 
 ```sh
 swift build --disable-sandbox                       # add --disable-sandbox when run inside another sandbox
-.build/debug/CommsDeckSelfTest                      # expect "N passed, 0 failed" (218 at last count)
+.build/debug/CommsDeckSelfTest                      # expect "N passed, 0 failed" (224 at last count)
 SWIFTPM_FLAGS="--disable-sandbox" scripts/make-app.sh
 SWIFTPM_FLAGS="--disable-sandbox" scripts/build-release.sh
 ```
@@ -199,9 +210,10 @@ Overrides used by the self-checks: `COMMS_DECK_HOME`, `COMMS_DECK_GROK_HOME`, `C
     read the keychain. The self-checks cover the arguments, the profile file and PATH. Nobody has checked
     that gh can read its keychain token inside Codex's sandbox, or that Grok runs `gh` through Bash.
     Check both by turning the switch on and asking each agent for `gh auth status`.
-15. **Sub-agents not run against the real CLIs.** Checked with a fake Claude Code end to end and fake
-    executors for the hub. A real Codex or Grok sub-agent turn, and a real caller resuming, have not run.
-    A sub-agent's reasoning is not kept in the caller's trace; the sidebar row's tooltip shows its first line.
+15. **Background sub-agents not run against the real CLIs.** Checked end to end with a fake Claude Code and
+    with fake executors. Still to try live: a Codex and a Grok sub-agent's follow-up resuming its own
+    conversation, a Claude sub-agent resuming in its folder, and the sidebar rows and detail sheet on screen
+    (the rows sit inside the agent row's drag gesture and claim clicks with a high-priority tap).
 16. **Agents' workspaces are not walled off from each other.** Codex's sandbox blocks the app's message
     folders and other CLIs' sign-ins, not `agents/<other seat>/`, and Claude Code and Grok have no file
     sandbox. An agent with Read files can open another agent's workspace, including attachments delivered

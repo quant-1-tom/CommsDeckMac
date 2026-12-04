@@ -39,6 +39,14 @@ struct SidebarView: View {
             .padding(14)
         }
         .background(DeckTheme.canvasBackground)
+        .sheet(isPresented: Binding(
+            get: { model.selectedSubagentID != nil },
+            set: { if !$0 { model.selectedSubagentID = nil } }
+        )) {
+            if let id = model.selectedSubagentID {
+                SubagentDetailView(model: model, id: id)
+            }
+        }
     }
 
     // MARK: - Header
@@ -179,39 +187,54 @@ struct SidebarView: View {
         }
     }
 
-    /// One sub-agent, indented under the agent that started it.
-    private func subagentRow(_ run: SubagentRun) -> some View {
-        let target = Seats.descriptor(for: run.target)
-        let color = DeckTheme.color(for: target.accent)
+    /// One open sub-agent, indented under the agent that started it. Click to see its work.
+    private func subagentRow(_ agent: Subagent) -> some View {
+        let kind = Seats.descriptor(for: agent.target)
+        let color = DeckTheme.color(for: kind.accent)
         let state: (symbol: String, tint: Color, label: String) = {
-            switch run.status {
-            case .running: return ("circle.dotted", color, "Working")
-            case .succeeded: return ("checkmark.circle", .green, "Done")
-            case .failed: return ("xmark.circle", .red, "Failed")
+            switch agent.status {
+            case .working: return ("circle.dotted", color, "Working")
+            case .idle: return ("pause.circle", .secondary, "Idle")
+            case .failed: return ("xmark.circle", .red, "Last task failed")
             }
         }()
+        let isSelected = model.selectedSubagentID == agent.id
+        // Inside the agent's row, whose own gesture handles clicks and drags, so this row
+        // claims its click with a higher-priority gesture.
         return HStack(spacing: 6) {
-            Image(systemName: "arrow.turn.down.right")
-                .font(.system(size: 9, weight: .semibold))
-                .foregroundStyle(.tertiary)
-            Image(systemName: target.symbolName)
-                .font(.system(size: 10, weight: .semibold))
-                .foregroundStyle(color)
-            Text(target.displayName)
-                .font(.caption.weight(.medium))
-            Text(run.task)
-                .font(.caption2)
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-                .truncationMode(.tail)
-            Spacer(minLength: 2)
-            Image(systemName: state.symbol)
-                .font(.system(size: 10, weight: .semibold))
-                .foregroundStyle(state.tint)
+                Image(systemName: "arrow.turn.down.right")
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(.tertiary)
+                Image(systemName: kind.symbolName)
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(color)
+                Text(agent.name)
+                    .font(.caption.weight(.medium))
+                    .lineLimit(1)
+                Spacer(minLength: 2)
+                Text("\(agent.turnsLeft)/\(agent.turnLimit)")
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                Image(systemName: state.symbol)
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(state.tint)
         }
         .padding(.leading, 20)
-        .padding(.top, 2)
-        .help("Sub-agent of \(Seats.descriptor(for: run.parent).displayName): \(target.displayName). \(state.label).\nTask: \(run.task)" + (run.summary.map { "\n\($0)" } ?? ""))
+        .padding(.vertical, 2)
+        .background(
+            RoundedRectangle(cornerRadius: 5, style: .continuous)
+                .fill(isSelected ? color.opacity(0.16) : Color.clear)
+        )
+        .contentShape(Rectangle())
+        .highPriorityGesture(TapGesture().onEnded { model.selectedSubagentID = agent.id })
+        .accessibilityAddTraits(.isButton)
+        .accessibilityAction { model.selectedSubagentID = agent.id }
+        .help("\(agent.name), a \(kind.displayName) sub-agent of \(Seats.descriptor(for: agent.parent).displayName). \(state.label). \(agent.turnsLeft) of \(agent.turnLimit) turns left.")
+        .accessibilityLabel("\(agent.name), \(kind.displayName) sub-agent, \(state.label), \(agent.turnsLeft) of \(agent.turnLimit) turns left")
+        .contextMenu {
+            Button("Show Details") { model.selectedSubagentID = agent.id }
+            Button("Close \(agent.name)", role: .destructive) { model.closeSubagent(id: agent.id) }
+        }
     }
 
     private func seatRow(_ snapshot: SeatSnapshot) -> some View {
@@ -272,8 +295,8 @@ struct SidebarView: View {
                     .padding(.leading, 24)
             }
 
-            ForEach(model.subagentsByParent[snapshot.id] ?? []) { run in
-                subagentRow(run)
+            ForEach(model.subagentsByParent[snapshot.id] ?? []) { agent in
+                subagentRow(agent)
             }
         }
         .padding(.horizontal, 8)

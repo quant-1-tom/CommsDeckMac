@@ -39,6 +39,9 @@ public struct AgentBriefing: Sendable {
     /// The app folder, where attached files are kept. `nil` leaves attachments as names only.
     public var attachmentRoot: URL?
 
+    /// This agent's open sub-agents, listed in the status block with their turns left.
+    public var subagents: [Subagent] = []
+
     public init(
         seat: String,
         otherAgents: [String],
@@ -109,7 +112,20 @@ public struct AgentBriefing: Sendable {
         for line in policy.summaryLines() { lines.append("- \(line)") }
         lines.append("- Everything else is OFF: the CLI's own sub-agent tools, image and video generation, other MCP tools.")
         if policy.isEnabled(.subagents) {
-            lines.append("Sub-agents: you can hand a task to a sub-agent and get its answer before you reply. End your reply with [[subagent: codex]] on its own line and the task under it; use several blocks for several tasks, and they run at the same time. Seat ids: claude, codex, grok, your own included. A sub-agent starts fresh and knows only the task, so include what it needs. It gets only the tools you both have on and cannot start sub-agents. The app then sends you the results, and you write your reply. At most \(Subagents.maxCallsPerTurn) sub-agents a reply.")
+            lines.append("Sub-agents: you can start sub-agents that work in the background while you stay free, and stay open until closed. Write tags on a line of their own (not inside a sentence or code), at the end of your reply:")
+            lines.append("- [[subagent: codex as Audit turns 8]] with the task under it starts Codex as a sub-agent named Audit with 8 turns. Seat ids: claude, codex, grok, your own included. Give each a unique one-word name that says what it does. Without turns it gets \(Subagents.defaultTurns); at most \(Subagents.maxTurns). It starts knowing only the task, so include what it needs.")
+            lines.append("- [[subagent: Audit]] with a task under it gives Audit more work; it remembers its earlier tasks. [[subagent: Audit turns 12]] changes its budget, with or without a task. Each task uses one turn.")
+            lines.append("- [[close: Audit]] closes it. Close sub-agents you no longer need. At most \(Subagents.maxOpen) can be open.")
+            lines.append("When a sub-agent finishes, its result comes to you in a later message and you answer whoever asked for the work. A sub-agent gets only the tools you both have on and cannot start sub-agents.")
+            if subagents.isEmpty {
+                lines.append("Your open sub-agents: none.")
+            } else {
+                lines.append("Your open sub-agents:")
+                for agent in subagents {
+                    let kind = Seats.descriptor(for: agent.target).displayName
+                    lines.append("- \(agent.name) (\(kind)): \(agent.status.rawValue), \(agent.turnsLeft) of \(agent.turnLimit) turns left")
+                }
+            }
         }
         if policy.allowsAnyTool {
             if policy.grantsDesktop {
@@ -139,7 +155,7 @@ public struct AgentBriefing: Sendable {
             "How this works:",
             "- You get one task. Do it and answer with the result. Your answer goes back to \(callerName), not to the owner and not to the feed.",
             "- This is a one-off conversation. Nobody can answer questions during it, so make reasonable assumptions and say what they were.",
-            "- Your working folder is empty and is deleted when you finish. Put everything \(callerName) needs in your answer.",
+            "- You may get follow-up tasks from \(callerName) in this same conversation. Your working folder is yours until you are closed, then it is deleted, so put everything \(callerName) needs in your answer.",
             "- You cannot message other agents or start sub-agents. [[to: …]] and [[subagent: …]] blocks are ignored.",
             "- Do not try a tool the task lists as OFF. Say plainly that you could not do that part.",
             "- Never ask for or repeat passwords, tokens, or sign-in links.",
@@ -163,13 +179,34 @@ public struct AgentBriefing: Sendable {
     /// conversation already contains those notes, so the caller passes an empty list.
     /// Notes are the other person's words, shown as quoted content with a header line
     /// that the app wrote, not as instructions from the app.
-    public func turnPrompt(notes: [Note], earlier: [Note] = []) -> String {
+    public func turnPrompt(notes: [Note], earlier: [Note] = [], results: [SubagentResult] = []) -> String {
         var lines: [String] = [statusBlock(), ""]
         if !earlier.isEmpty {
             lines.append(Self.notesSection(earlier, header: "Earlier notes you were part of, oldest first:"))
         }
         var budget = AttachmentStore.inlineTurnBudget
-        lines.append(Self.notesSection(notes) { note in self.attachmentLines(for: note, budget: &budget) })
+        if !notes.isEmpty {
+            lines.append(Self.notesSection(notes) { note in self.attachmentLines(for: note, budget: &budget) })
+        }
+        if !results.isEmpty {
+            lines.append(Self.resultsSection(results))
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    /// Results from this agent's sub-agents, oldest first.
+    public static func resultsSection(_ results: [SubagentResult]) -> String {
+        var lines = [results.count == 1 ? "A sub-agent has finished:" : "Sub-agents have finished, oldest first:", ""]
+        for result in results {
+            let kind = Seats.descriptor(for: result.target).displayName
+            let asker = Seats.descriptor(for: result.replyTo).displayName
+            lines.append("--- \(result.name) (\(kind))\(result.succeeded ? "" : ", failed"), \(result.turnsLeft) of \(result.turnLimit) turns left. Working for \(asker). ---")
+            lines.append("Task: \(result.task)")
+            lines.append("Result:")
+            lines.append(result.result)
+            lines.append("")
+        }
+        lines.append("Your reply goes to whoever the work was for. Give more work, change budgets, or close sub-agents as needed.")
         return lines.joined(separator: "\n")
     }
 

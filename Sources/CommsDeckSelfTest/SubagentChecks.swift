@@ -2,8 +2,10 @@
 //  SubagentChecks.swift
 //  CommsDeckSelfTest
 //
-//  Sub-agents: parsing the blocks, the tool limits, the per-reply limit, the switch on
-//  both sides, the run records for the sidebar, and a whole Claude turn against a fake CLI.
+//  Sub-agents that work in the background and stay open: reading the tags (only at the
+//  start of a line, never in code), names, turn budgets, the open limit, the switches,
+//  closing, results waking the creator, the briefing, and a whole Claude round trip
+//  against a fake CLI.
 //
 
 import CommsDeckCore
@@ -14,48 +16,94 @@ private func subagentTempRoot() -> URL {
         .appendingPathComponent("comms-deck-subagent-\(UUID().uuidString)", isDirectory: true)
 }
 
-/// Answers every task with a fixed text, and remembers what it was given.
+/// Answers every task at once, and remembers what it was given.
 private final class FakeExecutor: SubagentExecutor, @unchecked Sendable {
     let seatID: String
     private let lock = NSLock()
-    private(set) var tasks: [(task: String, caller: String, policy: AgentToolPolicy)] = []
-    private(set) var workspaces: [(path: URL, existed: Bool, empty: Bool)] = []
+    private(set) var calls: [(task: String, caller: String, policy: AgentToolPolicy, workspace: URL, sessionID: String?)] = []
     var fails = false
+    /// Runs during a turn, to act while the sub-agent is working.
+    var during: (() -> Void)?
 
     init(seat: String) { self.seatID = seat }
 
-    func runSubagentTurn(task: String, caller: String, policy: AgentToolPolicy, workspace: URL) -> Result<String, SubagentFailure> {
-        var isDirectory: ObjCBool = false
-        let existed = FileManager.default.fileExists(atPath: workspace.path, isDirectory: &isDirectory) && isDirectory.boolValue
-        let empty = ((try? FileManager.default.contentsOfDirectory(atPath: workspace.path)) ?? ["x"]).isEmpty
-        lock.lock(); tasks.append((task, caller, policy)); workspaces.append((workspace, existed, empty)); lock.unlock()
-        try? "scratch".write(to: workspace.appendingPathComponent("made.txt"), atomically: true, encoding: .utf8)
-        return fails ? .failure(SubagentFailure("broke")) : .success("\(seatID) did: \(task)")
+    func runSubagentTurn(task: String, caller: String, policy: AgentToolPolicy, workspace: URL,
+                         sessionID: String?) -> Result<SubagentTurnOutput, SubagentFailure> {
+        lock.lock(); calls.append((task, caller, policy, workspace, sessionID)); let count = calls.count; lock.unlock()
+        during?()
+        return fails ? .failure(SubagentFailure("broke")) : .success(SubagentTurnOutput(text: "\(seatID) did: \(task)", sessionID: "session-\(count)"))
     }
+}
+
+/// A hub that runs work immediately, with Sub-agents on for the given seats.
+private func makeHub(root: URL, on seats: [String]) throws -> SubagentHub {
+    var on = AgentToolPolicy.allOff
+    on.set(AgentCapability.subagents, to: true)
+    for seat in seats { try AgentToolStore(root: root).save(on, seat: seat) }
+    return SubagentHub(root: root, schedule: { $0() })
+}
+
+/// Takes the next batch of Claude's results and marks it answered.
+private func takeAll(_ hub: SubagentHub, answering recipient: String? = nil) -> [SubagentResult] {
+    let batch = hub.batch(for: "claude", answering: recipient)
+    hub.acknowledge(batch)
+    return batch.results
+}
+
+private var subagentsOn: AgentToolPolicy {
+    var on = AgentToolPolicy.allOff
+    on.set(AgentCapability.subagents, to: true)
+    return on
 }
 
 let subagentChecks: [Check] = [
 
-    Check(name: "sub-agents: blocks are taken out of the reply, and notes to agents stay") {
+    Check(name: "sub-agents: tags are read only at the start of a line and outside code, with names and budgets") {
         let text = """
-        Working on it.
-        [[subagent: Codex]]
+        Starting two. A tag in a sentence like [[subagent: codex]] is not run.
+        ```
+        [[subagent: grok]]
+        not this one either
+        ```
+        [[subagent: Codex as Audit turns 8]]
         Review the diff.
         [[to: grok]]
         FYI the build is green.
-        [[subagent: claude]]
-        Count the files.
+        [[subagent: Audit turns 12]]
+        [[subagent: Scout]]
+        Look again.
+        [[close: Old]]
+        [[subagent: codex as]]
         """
         let extracted = Subagents.extract(from: text)
-        try expectEqual(extracted.calls, [
-            SubagentCall(target: "codex", task: "Review the diff."),
-            SubagentCall(target: "claude", task: "Count the files."),
-        ], "two calls, in order, seat ids lowercased")
-        try expect(extracted.text.contains("Working on it."), "reply kept")
-        try expect(extracted.text.contains("[[to: grok]]\nFYI the build is green."), "note to Grok kept whole")
-        try expect(!extracted.text.contains("subagent"), "no sub-agent tags left")
-        try expectEqual(Subagents.extract(from: "plain").calls, [], "no blocks, no calls")
-        try expectEqual(Subagents.extract(from: "x\n[[subagent: codex]]\n   ").calls, [], "an empty task is dropped")
+        try expectEqual(extracted.commands, [
+            .start(target: "codex", name: "Audit", turns: 8, task: "Review the diff."),
+            .message(name: "Audit", turns: 12, task: nil),
+            .message(name: "Scout", turns: nil, task: "Look again."),
+            .close(name: "Old"),
+        ], "four commands, in order")
+        try expectEqual(extracted.problems.count, 1, "the broken tag is reported")
+        try expect(extracted.text.contains("A tag in a sentence like [[subagent: codex]] is not run."), "the sentence is kept")
+        try expect(extracted.text.contains("[[subagent: grok]]\nnot this one either"), "the code block is kept")
+        try expect(extracted.text.contains("[[to: grok]]\nFYI the build is green."), "the note to Grok is kept")
+        try expectEqual(Subagents.extract(from: "[[subagent: codex]]\n  ").commands, [], "a start needs a task")
+    },
+
+    Check(name: "notes to agents: a tag counts only at the start of a line and outside code") {
+        let plan = AgentNotes.plan(
+            text: "Tell them with [[to: codex]] inline.\n```\n[[to: grok]]\ncode\n```\n[[to: codex]]\nReal note.",
+            sender: "claude", replyTarget: "owner", incomingHops: 0
+        )
+        try expectEqual(plan.notes.map(\.recipient), ["codex"], "only the line-start tag")
+        try expectEqual(plan.notes.first?.text, "Real note.", "with its body")
+        try expect(plan.reply.contains("[[to: codex]] inline") && plan.reply.contains("[[to: grok]]\ncode"), "the others stay in the reply")
+    },
+
+    Check(name: "sub-agents: names are one word, unique, and never a seat id") {
+        try expect(Subagents.isValidName("Audit") && Subagents.isValidName("Scout2"), "plain words")
+        try expect(!Subagents.isValidName("two words") && !Subagents.isValidName("2fast") && !Subagents.isValidName("a-b"), "not words")
+        try expect(!Subagents.isValidName("codex") && !Subagents.isValidName("Owner"), "not seat ids")
+        try expect(!Subagents.isValidName(String(repeating: "a", count: 21)), "not too long")
     },
 
     Check(name: "sub-agents: a sub-agent gets only the tools both have, never memory or sub-agents") {
@@ -70,132 +118,216 @@ let subagentChecks: [Check] = [
         target.set(AgentCapability.subagents, to: true)
         let both = Subagents.policy(caller: caller, target: target)
         try expect(both.isEnabled(.useWeb), "web, which both have")
-        try expect(!both.isEnabled(.readFiles), "no files: the target has them off")
-        try expect(!both.grantsShell, "no shell")
-        try expect(!both.isEnabled(.remember), "never memory")
-        try expect(!both.isEnabled(.subagents), "never sub-agents: one level only")
-
+        try expect(!both.isEnabled(.readFiles) && !both.grantsShell, "no files or shell: the target has them off")
+        try expect(!both.isEnabled(.remember) && !both.isEnabled(.subagents), "never memory or sub-agents")
         target.set(.administrator, to: true)
         try expect(Subagents.policy(caller: caller, target: target).isOn(.administrator), "files when both have them")
-        try expect(!Subagents.policy(caller: .allOff, target: target).allowsAnyTool, "a caller with nothing lends nothing")
     },
 
-    Check(name: "sub-agents: results go back to the caller, the target's switch counts, and three a reply is the limit") {
+    Check(name: "sub-agents: a sub-agent runs in its own folder, keeps its conversation, and its result waits for its creator") {
         let root = subagentTempRoot()
         defer { try? FileManager.default.removeItem(at: root) }
-        let tools = AgentToolStore(root: root)
-        var on = AgentToolPolicy.allOff
-        on.set(AgentCapability.subagents, to: true)
-        try tools.save(on, seat: "codex")
-        try tools.save(on, seat: "claude")
-        let hub = SubagentHub(root: root)
-        let codex = FakeExecutor(seat: "codex")
-        let grok = FakeExecutor(seat: "grok")
-        hub.register(codex)
-        hub.register(grok)
-
-        var asked: [String] = []
-        let first = """
-        Let me check.
-        [[subagent: codex]]
-        one
-        [[subagent: grok]]
-        two
-        """
-        let final = Subagents.resolve(reply: first, caller: "claude", callerPolicy: on, hub: hub) { message in
-            asked.append(message)
-            return asked.count == 1 ? "[[subagent: codex]]\nthree\n[[subagent: codex]]\nfour" : "All done."
-        }
-        try expectEqual(final, "All done.", "the caller's last answer is the reply")
-        try expectEqual(codex.tasks.map(\.task), ["one", "three"], "Codex ran its tasks; the fourth was over the limit")
-        try expectEqual(codex.tasks.first?.caller, "claude", "the caller is passed on")
-        try expectEqual(grok.tasks.count, 0, "Grok has the switch off, so it never ran")
-        try expect(asked[0].contains("codex did: one"), "Codex's result reached the caller")
-        try expect(asked[0].contains("Grok has the Sub-agents switch off"), "the caller hears why Grok did not run")
-        try expect(asked[0].contains("1 more sub-agent"), "one call left after two")
-        try expect(asked[1].contains("Not run: the limit is 3"), "the fourth is refused")
-        try expect(asked[1].contains("cannot start more sub-agents"), "and none are left")
-
-        for workspace in codex.workspaces {
-            try expect(workspace.existed && workspace.empty, "each sub-agent starts in an empty folder of its own")
-            try expect(workspace.path.path.hasPrefix(root.appendingPathComponent("agents/subagent-runs").path), "under agents/subagent-runs")
-            try expect(!FileManager.default.fileExists(atPath: workspace.path.path), "removed when the run ends")
-        }
-        try expect(Set(codex.workspaces.map(\.path)).count == 2, "a different folder for each run")
-
-        let runs = SubagentRunStore(root: root).visibleRuns()
-        try expectEqual(runs.map(\.target), ["codex", "codex"], "both Codex runs recorded")
-        try expect(runs.allSatisfy { $0.parent == "claude" && $0.status == .succeeded }, "under Claude, finished")
-    },
-
-    Check(name: "sub-agents: nothing runs with the caller's switch off, and a failed caller still posts the results") {
-        let root = subagentTempRoot()
-        defer { try? FileManager.default.removeItem(at: root) }
-        let hub = SubagentHub(root: root)
+        let hub = try makeHub(root: root, on: ["claude", "codex"])
         let codex = FakeExecutor(seat: "codex")
         hub.register(codex)
-        var on = AgentToolPolicy.allOff
-        on.set(AgentCapability.subagents, to: true)
-        try AgentToolStore(root: root).save(on, seat: "codex")
 
-        let text = "Hi\n[[subagent: codex]]\ntask"
-        let off = Subagents.resolve(reply: text, caller: "grok", callerPolicy: .allOff, hub: hub) { _ in "never" }
-        try expectEqual(off, text, "the reply is left as it was")
-        try expectEqual(codex.tasks.count, 0, "nothing ran")
+        let first = hub.handle(reply: "On it.\n[[subagent: codex as Audit turns 3]]\nReview.", caller: "claude", callerPolicy: subagentsOn, replyTo: "owner")
+        try expectEqual(first.text, "On it.", "the reply without the tag")
+        try expectEqual(first.notices, [], "no problems")
+        try expect(hub.store.hasResults(for: "claude"), "a result is waiting, which wakes Claude")
+        let results = takeAll(hub)
+        try expectEqual(results.map(\.name), ["Audit"], "Audit's result")
+        try expectEqual(results.first?.result, "codex did: Review.", "its answer")
+        try expectEqual(results.first?.turnsLeft, 2, "2 of 3 turns left")
+        try expectEqual(results.first?.replyTo, "owner", "for the owner")
+        try expect(!hub.store.hasResults(for: "claude"), "taken once")
+        try expect(codex.calls[0].workspace.path.hasSuffix("agents/subagent-runs/\(hub.store.open(parent: "claude")[0].id)"), "its own folder")
+        try expectEqual(codex.calls[0].sessionID, nil, "a new conversation")
 
-        codex.fails = true
-        let fallback = Subagents.resolve(reply: text, caller: "grok", callerPolicy: on, hub: hub) { _ in nil }
-        try expect(fallback.hasPrefix("Hi"), "the caller's words are kept")
-        try expect(fallback.contains("Failed: broke"), "with the failed result")
-        try expectEqual(SubagentRunStore(root: root).visibleRuns().first?.status, .failed, "recorded as failed")
+        _ = hub.handle(reply: "[[subagent: audit]]\nAnd again.", caller: "claude", callerPolicy: subagentsOn, replyTo: "grok")
+        try expectEqual(codex.calls[1].sessionID, "session-1", "the follow-up continues its conversation (names ignore case)")
+        try expectEqual(takeAll(hub).first?.replyTo, "grok", "for whoever asked this time")
+        let agent = try expectNotNilSub(hub.store.find(parent: "claude", name: "Audit"), "still open")
+        try expectEqual(agent.status, .idle, "idle between tasks")
+        try expectEqual(hub.store.transcript(id: agent.id).map(\.task), ["Review.", "And again."], "both tasks in its transcript")
     },
 
-    Check(name: "sub-agents: finished runs leave the sidebar after a while, and a stuck run shows as failed") {
+    Check(name: "sub-agents: turn budgets are kept, and the creator can change them") {
         let root = subagentTempRoot()
         defer { try? FileManager.default.removeItem(at: root) }
-        let store = SubagentRunStore(root: root)
-        let start = Date(timeIntervalSince1970: 1_000_000)
-        var done = store.start(parent: "claude", target: "codex", task: "first line\nsecond line", now: start)
-        try expectEqual(done.task, "first line", "only the first line of the task")
-        var finished = done
-        finished.status = .succeeded
-        finished.finished = start.timeIntervalSince1970 + 5
-        store.save(finished)
-        done = finished
-        _ = store.start(parent: "codex", target: "grok", task: "stuck", now: start)
-
-        let soon = store.visibleRuns(now: start.addingTimeInterval(60))
-        try expectEqual(soon.count, 2, "both shown a minute later")
-        let later = store.visibleRuns(now: start.addingTimeInterval(3 * 60 * 60))
-        try expectEqual(later.map(\.target), ["grok"], "the finished run is pruned; the stuck one is now failed")
-        try expectEqual(later.first?.status, .failed, "marked failed")
-        try expect(AgentSandbox.protectedAppFolders.contains(SubagentRunStore.folderName), "blocked for agents")
-        try expect(AppReset.removedItems.contains(SubagentRunStore.folderName), "cleared by Start over")
+        let hub = try makeHub(root: root, on: ["claude", "codex"])
+        hub.register(FakeExecutor(seat: "codex"))
+        _ = hub.handle(reply: "[[subagent: codex as Solo turns 1]]\nOne.", caller: "claude", callerPolicy: subagentsOn, replyTo: "owner")
+        let refused = hub.handle(reply: "[[subagent: Solo]]\nTwo.", caller: "claude", callerPolicy: subagentsOn, replyTo: "owner")
+        try expect(refused.notices.first?.contains("used all 1 turns") == true, "out of turns")
+        _ = hub.handle(reply: "[[subagent: Solo turns 3]]\nTwo.", caller: "claude", callerPolicy: subagentsOn, replyTo: "owner")
+        let solo = try expectNotNilSub(hub.store.find(parent: "claude", name: "Solo"), "open")
+        try expectEqual(solo.turnsUsed, 2, "the raised budget let it run")
+        try expectEqual(solo.turnLimit, 3, "3 turns now")
+        _ = hub.handle(reply: "[[subagent: Solo turns 99]]", caller: "claude", callerPolicy: subagentsOn, replyTo: "owner")
+        try expectEqual(hub.store.find(parent: "claude", name: "Solo")?.turnLimit, Subagents.maxTurns, "capped at the most")
+        _ = hub.handle(reply: "[[subagent: Solo turns 1]]", caller: "claude", callerPolicy: subagentsOn, replyTo: "owner")
+        try expectEqual(hub.store.find(parent: "claude", name: "Solo")?.turnLimit, 2, "never below what it has used")
+        _ = hub.handle(reply: "[[subagent: codex as Fresh]]\nGo.", caller: "claude", callerPolicy: subagentsOn, replyTo: "owner")
+        try expectEqual(hub.store.find(parent: "claude", name: "Fresh")?.turnLimit, Subagents.defaultTurns, "the default")
     },
 
-    Check(name: "sub-agents: the briefing explains them only when the switch is on, and a sub-agent is told its limits") {
-        var on = AgentToolPolicy.allOff
-        on.set(AgentCapability.subagents, to: true)
-        let with = AgentBriefing(seat: "claude", otherAgents: [], policy: on, workspacePath: "/w").statusBlock()
-        try expect(with.contains("[[subagent: codex]]"), "how to start one")
-        try expect(with.contains("Start sub-agents: ON"), "the switch is listed")
+    Check(name: "sub-agents: names must be unique and valid, a missing name is made up, and at most five are open") {
+        let root = subagentTempRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let hub = try makeHub(root: root, on: ["claude", "codex"])
+        hub.register(FakeExecutor(seat: "codex"))
+        _ = hub.handle(reply: "[[subagent: codex as Audit]]\nA.", caller: "claude", callerPolicy: subagentsOn, replyTo: "owner")
+        let twice = hub.handle(reply: "[[subagent: codex as audit]]\nB.", caller: "claude", callerPolicy: subagentsOn, replyTo: "owner")
+        try expect(twice.notices.first?.contains("already have a sub-agent called audit") == true, "duplicate refused")
+        let bad = hub.handle(reply: "[[subagent: codex as grok]]\nB.", caller: "claude", callerPolicy: subagentsOn, replyTo: "owner")
+        try expect(bad.notices.first?.contains("not a one-word name") == true, "a seat id is not a name")
+        _ = hub.handle(reply: "[[subagent: codex]]\nreview the parser\n[[subagent: codex]]\nreview the parser too", caller: "claude", callerPolicy: subagentsOn, replyTo: "owner")
+        try expectEqual(hub.store.open(parent: "claude").map(\.name), ["Audit", "Review", "Review2"], "names made from the task, kept unique")
+        _ = hub.handle(reply: "[[subagent: codex as Four]]\nx\n[[subagent: codex as Five]]\nx", caller: "claude", callerPolicy: subagentsOn, replyTo: "owner")
+        let full = hub.handle(reply: "[[subagent: codex as Six]]\nx", caller: "claude", callerPolicy: subagentsOn, replyTo: "owner")
+        try expect(full.notices.first?.contains("\(Subagents.maxOpen) sub-agents are already open") == true, "five at most")
+        try expectEqual(hub.store.open(parent: "codex").count, 0, "another agent's count is separate")
+    },
+
+    Check(name: "sub-agents: switches are checked on both sides before every turn") {
+        let root = subagentTempRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let hub = try makeHub(root: root, on: ["claude"])
+        let codex = FakeExecutor(seat: "codex")
+        hub.register(codex)
+        let off = hub.handle(reply: "Hi\n[[subagent: codex as Audit]]\nx", caller: "grok", callerPolicy: .allOff, replyTo: "owner")
+        try expectEqual(off.text, "Hi", "the tag is removed")
+        try expect(off.notices.first?.contains("Sub-agents are off for Grok") == true, "and the caller is told")
+        _ = hub.handle(reply: "[[subagent: codex as Audit]]\nx", caller: "claude", callerPolicy: subagentsOn, replyTo: "owner")
+        try expectEqual(codex.calls.count, 0, "Codex has the switch off, so it never ran")
+        let result = takeAll(hub).first
+        try expect(result?.succeeded == false && result?.result.contains("Codex has the Sub-agents switch off") == true, "Claude hears why")
+        try expectEqual(hub.store.find(parent: "claude", name: "Audit")?.status, .failed, "shown as failed")
+    },
+
+    Check(name: "sub-agents: closing removes everything, and a result that arrives after closing is dropped") {
+        let root = subagentTempRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let hub = try makeHub(root: root, on: ["claude", "codex"])
+        let codex = FakeExecutor(seat: "codex")
+        hub.register(codex)
+        _ = hub.handle(reply: "[[subagent: codex as Audit]]\nx", caller: "claude", callerPolicy: subagentsOn, replyTo: "owner")
+        let audit = try expectNotNilSub(hub.store.find(parent: "claude", name: "Audit"), "open")
+        try expect(FileManager.default.fileExists(atPath: hub.store.workFolder(id: audit.id).path), "its folder exists")
+        _ = hub.handle(reply: "[[close: Audit]]", caller: "claude", callerPolicy: subagentsOn, replyTo: "owner")
+        try expect(hub.store.find(parent: "claude", name: "Audit") == nil, "closed")
+        try expect(!hub.store.hasResults(for: "claude"), "its waiting result is gone")
+        try expect(!FileManager.default.fileExists(atPath: hub.store.workFolder(id: audit.id).path), "its folder is gone")
+        try expectEqual(hub.store.transcript(id: audit.id), [], "its transcript is gone")
+
+        // The owner closes it while it works: the result must not bring it back.
+        _ = hub.handle(reply: "[[subagent: codex as Late]]\nx", caller: "claude", callerPolicy: subagentsOn, replyTo: "owner")
+        _ = takeAll(hub)
+        codex.during = {
+            if let late = hub.store.find(parent: "claude", name: "Late") { hub.close(id: late.id) }
+        }
+        _ = hub.handle(reply: "[[subagent: Late]]\nmore", caller: "claude", callerPolicy: subagentsOn, replyTo: "owner")
+        try expect(hub.store.find(parent: "claude", name: "Late") == nil, "still closed")
+        try expect(!hub.store.hasResults(for: "claude"), "the late result was dropped")
+
+        let missing = hub.handle(reply: "[[close: Nobody]]", caller: "claude", callerPolicy: subagentsOn, replyTo: "owner")
+        try expect(missing.notices.first?.contains("no open sub-agent called Nobody") == true, "an unknown name is reported")
+    },
+
+    Check(name: "sub-agents: the briefing lists open sub-agents with turns left, and results name who they are for") {
+        let root = subagentTempRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let hub = try makeHub(root: root, on: ["claude", "codex"])
+        hub.register(FakeExecutor(seat: "codex"))
+        _ = hub.handle(reply: "[[subagent: codex as Audit turns 4]]\nx", caller: "claude", callerPolicy: subagentsOn, replyTo: "owner")
+        var briefing = AgentBriefing(seat: "claude", otherAgents: [], policy: subagentsOn, workspacePath: "/w")
+        briefing.subagents = hub.store.open(parent: "claude")
+        let status = briefing.statusBlock()
+        try expect(status.contains("- Audit (Codex): idle, 3 of 4 turns left"), "turns left per sub-agent")
+        try expect(status.contains("[[subagent: codex as Audit turns 8]]") && status.contains("[[close: Audit]]"), "how to use them")
         let without = AgentBriefing(seat: "claude", otherAgents: [], policy: .allOff, workspacePath: "/w").statusBlock()
         try expect(!without.contains("[[subagent:"), "nothing about it when off")
 
-        let briefing = AgentBriefing(seat: "codex", otherAgents: [], policy: .allOff, workspacePath: "/w")
-        let rules = briefing.subagentRules(caller: "claude")
-        try expect(rules.contains("sub-agent for Claude"), "who it works for")
-        try expect(rules.contains("cannot message other agents or start sub-agents"), "its limits")
-        let prompt = briefing.subagentPrompt(task: "TASK_MARKER", caller: "claude")
-        try expect(prompt.contains("Your tools right now:") && prompt.contains("TASK_MARKER"), "tools, then the task")
+        let prompt = briefing.turnPrompt(notes: [], results: takeAll(hub))
+        try expect(prompt.contains("A sub-agent has finished:"), "results section")
+        try expect(prompt.contains("--- Audit (Codex), 3 of 4 turns left. Working for You. ---"), "name, turns, and who it is for")
+        try expect(!prompt.contains("New note for you"), "no empty notes section")
+
+        let rules = AgentBriefing(seat: "codex", otherAgents: [], policy: .allOff, workspacePath: "/w").subagentRules(caller: "claude")
+        try expect(rules.contains("sub-agent for Claude") && rules.contains("follow-up tasks"), "a sub-agent knows its role")
     },
 
-    Check(name: "sub-agents: a Claude turn runs a Claude sub-agent fresh, then resumes itself with the result") {
+    Check(name: "sub-agents: results go only to whoever asked for them, with that note's hop count") {
+        let root = subagentTempRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let hub = try makeHub(root: root, on: ["claude", "codex"])
+        hub.register(FakeExecutor(seat: "codex"))
+        _ = hub.handle(reply: "[[subagent: codex as Owners]]\nx", caller: "claude", callerPolicy: subagentsOn, replyTo: "owner")
+        _ = hub.handle(reply: "[[subagent: codex as Groks]]\nx", caller: "claude", callerPolicy: subagentsOn, replyTo: "grok", hops: 2)
+
+        let mailbox = Mailbox(root: root)
+        _ = try mailbox.send(from: "grok", to: "claude", text: "Anything?")
+        let notes = try mailbox.take(for: "claude", where: { _ in true })
+        let fromGrok = try expectNotNilSub(SubagentHub.turn(notes: notes, seat: "claude", hub: hub), "a turn for Grok's note")
+        try expectEqual(fromGrok.target, "grok", "answering Grok")
+        try expectEqual(fromGrok.results.map(\.name), ["Groks"], "only Grok's result joins it")
+        try expect(fromGrok.hops >= 2, "with the hop count of Grok's original note")
+        hub.acknowledge(fromGrok.batch)
+
+        let alone = try expectNotNilSub(SubagentHub.turn(notes: [], seat: "claude", hub: hub), "the owner's result still waits")
+        try expectEqual(alone.target, "owner", "answered to the owner, in its own turn")
+        try expectEqual(alone.results.map(\.name), ["Owners"], "the owner's result")
+        try expectEqual(alone.hops, 0, "the owner's hop count")
+    },
+
+    Check(name: "sub-agents: a result stays until the reply is posted, and is dropped after repeated failures") {
+        let root = subagentTempRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let hub = try makeHub(root: root, on: ["claude", "codex"])
+        hub.register(FakeExecutor(seat: "codex"))
+        _ = hub.handle(reply: "[[subagent: codex as Audit]]\nx", caller: "claude", callerPolicy: subagentsOn, replyTo: "owner")
+        for attempt in 1..<SubagentStore.maxAttempts {
+            let turn = try expectNotNilSub(SubagentHub.turn(notes: [], seat: "claude", hub: hub), "a turn")
+            let notice = SubagentHub.failureNotice(agentName: "Claude", message: "broke", notes: [], turn: turn, hub: hub)
+            try expectEqual(notice, nil, "nothing to say yet (attempt \(attempt))")
+            try expect(hub.store.hasResults(for: "claude"), "the result survives a failed turn")
+        }
+        let last = try expectNotNilSub(SubagentHub.turn(notes: [], seat: "claude", hub: hub), "a last turn")
+        let notice = SubagentHub.failureNotice(agentName: "Claude", message: "broke", notes: [], turn: last, hub: hub)
+        try expect(notice?.contains("(Audit) were dropped") == true, "the owner is told it was lost")
+        try expect(!hub.store.hasResults(for: "claude"), "and it is gone, so it cannot loop")
+    },
+
+    Check(name: "sub-agents: a task closed or replaced before it runs never runs, and records nothing") {
+        let root = subagentTempRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        var on = AgentToolPolicy.allOff
+        on.set(AgentCapability.subagents, to: true)
+        for seat in ["claude", "codex"] { try AgentToolStore(root: root).save(on, seat: seat) }
+        var queued: [() -> Void] = []
+        let hub = SubagentHub(root: root, schedule: { queued.append($0) })
+        let codex = FakeExecutor(seat: "codex")
+        hub.register(codex)
+
+        _ = hub.handle(reply: "[[subagent: codex as Audit]]\nold", caller: "claude", callerPolicy: subagentsOn, replyTo: "owner")
+        let old = try expectNotNilSub(hub.store.find(parent: "claude", name: "Audit"), "accepted")
+        try expectEqual(old.status, .working, "working as soon as it is accepted")
+        hub.close(id: old.id)
+        _ = hub.handle(reply: "[[subagent: codex as Audit]]\nnew", caller: "claude", callerPolicy: subagentsOn, replyTo: "owner")
+        for work in queued { work() }
+        try expectEqual(codex.calls.map(\.task), ["new"], "only the new Audit ran")
+        let results = takeAll(hub)
+        try expectEqual(results.map(\.task), ["new"], "only its result was recorded")
+        try expectEqual(hub.store.find(parent: "claude", name: "Audit")?.status, .idle, "and the new one is idle")
+    },
+
+    Check(name: "sub-agents: Claude starts one and replies at once; the result wakes it, and it answers the owner") {
         let root = subagentTempRoot()
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
         let executable = root.appendingPathComponent("claude")
-        let session = "22222222-2222-2222-2222-222222222222"
+        let session = "33333333-3333-3333-3333-333333333333"
         let script = """
         #!/bin/sh
         dir=$(dirname "$0")
@@ -203,8 +335,8 @@ let subagentChecks: [Check] = [
         { printf 'CALL\\n'; for arg in "$@"; do printf '%s\\n' "$arg"; done; printf 'PROMPT\\n%s\\nEND\\n' "$input"; } >> "$dir/calls.log"
         case "$input" in
           *"[Comms Deck sub-agent task]"*) answer="SUB_RESULT 42" ;;
-          *"Your sub-agents have finished"*) answer="FINAL_REPLY" ;;
-          *) answer="Asking a helper.\\n[[subagent: claude]]\\nCount the files." ;;
+          *"A sub-agent has finished"*) answer="FINAL_REPLY" ;;
+          *) answer="Started a counter.\\n[[subagent: claude as Counter turns 2]]\\nCount the files." ;;
         esac
         printf '{"type":"result","subtype":"success","is_error":false,"result":"%s","session_id":"\(session)"}\\n' "$answer"
         """
@@ -213,47 +345,33 @@ let subagentChecks: [Check] = [
         ), "create the fake Claude Code executable")
 
         let mailbox = Mailbox(root: root)
-        var on = AgentToolPolicy.allOff
-        on.set(AgentCapability.subagents, to: true)
-        try AgentToolStore(root: root).save(on, seat: "claude")
+        let hub = try makeHub(root: root, on: ["claude"])
         let dispatcher = ClaudeDispatcher(
             mailbox: mailbox,
             cli: ClaudeCLI(home: root.appendingPathComponent("config/claude"), executableURL: executable)
         )
-        let hub = SubagentHub(root: root)
         hub.register(dispatcher)
         dispatcher.subagentHub = hub
 
         _ = try mailbox.send(from: Seats.owner, to: "claude", text: "How many files?")
-        try expectEqual(dispatcher.processInbox(), .replied(recipient: Seats.owner), "replied")
-        let reply = mailbox.timeline().last(where: { $0.from == "claude" })
-        try expectEqual(reply?.text, "FINAL_REPLY", "the reply written after the results")
+        try expectEqual(dispatcher.processInbox(), .replied(recipient: Seats.owner), "first reply")
+        try expectEqual(mailbox.timeline().last?.text, "Started a counter.", "posted at once, without the tag")
+        try expect(dispatcher.hasWork(), "the sub-agent's result wakes Claude")
+        try expectEqual(dispatcher.processInbox(), .replied(recipient: Seats.owner), "second reply")
+        try expectEqual(mailbox.timeline().last?.text, "FINAL_REPLY", "the answer after the result, to the owner")
+        try expect(!dispatcher.hasWork(), "nothing left")
 
         let calls = try String(contentsOf: root.appendingPathComponent("calls.log"), encoding: .utf8)
             .components(separatedBy: "CALL\n").filter { !$0.isEmpty }
-        try expectEqual(calls.count, 3, "the turn, the sub-agent, then the caller again")
-        try expect(calls[1].contains("[Comms Deck sub-agent task]") && !calls[1].contains("--resume"), "the sub-agent starts fresh")
-        try expect(calls[1].contains("--no-session-persistence"), "and Claude Code keeps no session for it")
-        try expect(!calls[0].contains("--no-session-persistence") && !calls[2].contains("--no-session-persistence"), "the caller's own turns are kept")
-        try expect(calls[1].contains("sub-agent for Claude"), "with sub-agent rules")
-        try expect(calls[2].contains("--resume\n\(session)"), "the caller resumes its conversation")
-        try expect(calls[2].contains("SUB_RESULT 42"), "with the sub-agent's result")
-        try expectEqual(ClaudeSessionStore(root: root).load() ?? "", session, "the caller's conversation is saved")
-        let runs = SubagentRunStore(root: root).visibleRuns()
-        try expectEqual(runs.count, 1, "one run recorded")
-        try expect(runs.first?.parent == "claude" && runs.first?.target == "claude" && runs.first?.status == .succeeded,
-                   "a Claude sub-agent of Claude, finished")
-    },
-
-    Check(name: "sub-agents: a Codex sub-agent turn is ephemeral; a normal Codex turn is not") {
-        let base = CodexTurnRequest(prompt: "p", rules: "r", threadID: nil, workspace: URL(fileURLWithPath: "/w"), policy: .allOff)
-        try expect(!base.cliArguments().contains("--ephemeral"), "normal turn saved")
-        var sub = base
-        sub.ephemeral = true
-        let arguments = sub.cliArguments()
-        try expect(arguments.contains("--ephemeral"), "sub-agent turn not saved")
-        let flag = arguments.firstIndex(of: "--ephemeral") ?? Int.max
-        try expect(arguments.first == "exec" && flag < (arguments.firstIndex(of: "-c") ?? Int.max), "an option of exec, before the overrides")
-        try expectEqual(arguments.last, "p", "the prompt stays last")
+        try expectEqual(calls.count, 3, "Claude, the sub-agent, then Claude again")
+        try expect(calls[1].contains("[Comms Deck sub-agent task]") && calls[1].contains("sub-agent for Claude"), "the sub-agent's turn")
+        try expect(calls[2].contains("SUB_RESULT 42") && calls[2].contains("Counter (Claude), 1 of 2 turns left"), "Claude sees the result and the turns left")
+        let counter = hub.store.find(parent: "claude", name: "Counter")
+        try expectEqual(counter?.sessionID, session, "the sub-agent's conversation is kept for follow-ups")
     },
 ]
+
+private func expectNotNilSub<T>(_ value: T?, _ message: String, file: String = #fileID, line: Int = #line) throws -> T {
+    guard let value else { throw CheckFailure(message: "\(message): was nil (\(file):\(line))") }
+    return value
+}

@@ -50,6 +50,7 @@ public final class CodexDispatcher: @unchecked Sendable, SeatTurnDispatcher, Sub
     /// Whether a turn should start: a live (not FYI, not private) note is waiting.
     public func hasWork() -> Bool {
         mailbox.pending(for: Self.seat).contains { !$0.isPrivate && !$0.quiet }
+            || (subagentHub?.store.hasResults(for: Self.seat) ?? false)
     }
 
     /// Everything Codex would be told right now (standing rules, then the status block).
@@ -59,7 +60,7 @@ public final class CodexDispatcher: @unchecked Sendable, SeatTurnDispatcher, Sub
     }
 
     private func makeBriefing() -> AgentBriefing {
-        AgentBriefing(
+        var briefing = AgentBriefing(
             seat: Self.seat,
             otherAgents: mailbox.configuredSeatIDs().filter { $0 != Self.seat },
             policy: tools.load(seat: Self.seat),
@@ -68,6 +69,8 @@ public final class CodexDispatcher: @unchecked Sendable, SeatTurnDispatcher, Sub
             nextVersionChange: VersionChangeStore(root: mailbox.root).load(),
             attachmentRoot: mailbox.root
         )
+        briefing.subagents = subagentHub?.store.open(parent: Self.seat) ?? []
+        return briefing
     }
 
     /// Answers whatever is waiting. Blocks for the length of the turn, so call it off the main thread.
@@ -82,19 +85,22 @@ public final class CodexDispatcher: @unchecked Sendable, SeatTurnDispatcher, Sub
 
         let waiting = mailbox.pending(for: Self.seat)
         let heldPrivate = waiting.filter(\.isPrivate).count
-        guard waiting.contains(where: { !$0.isPrivate && !$0.quiet }) else {
+        let hasLive = waiting.contains(where: { !$0.isPrivate && !$0.quiet })
+        guard hasLive || (subagentHub?.store.hasResults(for: Self.seat) ?? false) else {
             return .nothingToDo(heldPrivate: heldPrivate)
         }
 
         let notes: [Note]
         do {
-            notes = try mailbox.take(for: Self.seat, where: { !$0.isPrivate })
+            notes = hasLive ? try mailbox.take(for: Self.seat, where: { !$0.isPrivate }) : []
         } catch {
             return .failed("Could not take notes from Codex's inbox: \(error.localizedDescription)")
         }
-        guard let target = AgentBriefing.replyTarget(for: notes, excluding: Self.seat) else {
+        guard let turn = SubagentHub.turn(notes: notes, seat: Self.seat, hub: subagentHub) else {
             return .nothingToDo(heldPrivate: heldPrivate)
         }
+        let target = turn.target
+        let results = turn.results
 
         let senderName = Seats.descriptor(for: target).displayName
         _ = try? mailbox.updateSeatState(for: Self.seat, presence: .active, statusText: .some("Answering \(senderName)"))
@@ -105,14 +111,16 @@ public final class CodexDispatcher: @unchecked Sendable, SeatTurnDispatcher, Sub
             try CodexSandbox.install(appRoot: mailbox.root, codexHome: cli.home)
         } catch {
             let message = "Could not set up Codex's sandbox (\(error.localizedDescription)), so nothing was run."
-            _ = try? mailbox.send(from: Self.seat, to: target, text: "[Comms Deck] Your note reached Codex, but Codex could not answer it. \(message)")
+            if let notice = SubagentHub.failureNotice(agentName: "Codex", message: message, notes: notes, turn: turn, hub: subagentHub) {
+                _ = try? mailbox.send(from: Self.seat, to: target, text: notice)
+            }
             _ = try? mailbox.updateSeatState(for: Self.seat, presence: .idle, statusText: .some("Last turn failed"))
             return .failed(message)
         }
 
         let briefing = makeBriefing()
         briefing.deliverAttachments(notes)
-        let prompt = briefing.turnPrompt(notes: notes)
+        let prompt = briefing.turnPrompt(notes: notes, results: results)
 
         let turnStarted = Date()
         var result = attempt(prompt: prompt, briefing: briefing, resume: true, onProgress: onProgress)
@@ -125,23 +133,7 @@ public final class CodexDispatcher: @unchecked Sendable, SeatTurnDispatcher, Sub
         switch result {
         case .reply(let rawText, let threadID, var trace):
             if let threadID { try? sessions.save(threadID: threadID) }
-            // Continue the thread that just answered, by its id. With no id, the caller is not
-            // asked again (a saved thread could be another conversation), and the results are posted.
-            let active = threadID
-            let finalText = Subagents.resolve(
-                reply: rawText, caller: Self.seat, callerPolicy: briefing.policy, hub: subagentHub
-            ) { message in
-                guard let active else { return nil }
-                let request = CodexTurnRequest(
-                    prompt: message, rules: briefing.rules(), threadID: active,
-                    workspace: self.workspace, policy: briefing.policy
-                )
-                let timeout = self.turnTimeout ?? ReplyTimeLimit.seconds(root: self.mailbox.root)
-                if case .reply(let text, _, _) = self.cli.runTurn(request, timeout: timeout, onProgress: onProgress) {
-                    return text
-                }
-                return nil
-            }
+            let finalText = SubagentHub.reply(rawText, hub: subagentHub, caller: Self.seat, callerPolicy: briefing.policy, replyTo: target, hops: turn.hops)
             let extracted = VersionChange.extractTag(from: finalText)
             if let suggested = extracted.change { try? VersionChangeStore(root: mailbox.root).save(suggested) }
             trace.seconds = Date().timeIntervalSince(turnStarted)
@@ -149,14 +141,22 @@ public final class CodexDispatcher: @unchecked Sendable, SeatTurnDispatcher, Sub
                 text: extracted.text,
                 sender: Self.seat,
                 replyTarget: target,
-                incomingHops: AgentNotes.incomingHops(in: notes, excluding: Self.seat)
+                incomingHops: turn.hops
             ).truncated(to: Self.maxReplyCharacters)
+            // A reply that only started or closed sub-agents has nothing to post.
+            if plan.reply.isEmpty && plan.notes.isEmpty {
+                subagentHub?.acknowledge(turn.batch)
+                _ = try? mailbox.updateSeatState(for: Self.seat, presence: .idle, statusText: .some("Ready for notes"))
+                return .replied(recipient: target)
+            }
             do {
                 let posted = try AgentReplyPoster.post(plan, from: Self.seat, replyTarget: target, mailbox: mailbox)
                 if let traceID = posted.traceNoteID {
                     try? TurnTraceStore(root: mailbox.root).save(trace, noteID: traceID)
                 }
+                subagentHub?.acknowledge(turn.batch)
             } catch {
+                subagentHub?.turnFailed(turn.batch)
                 _ = try? mailbox.updateSeatState(for: Self.seat, presence: .idle, statusText: .some("Could not post the reply"))
                 return .failed("Codex answered, but the reply could not be posted: \(error.localizedDescription)")
             }
@@ -164,16 +164,18 @@ public final class CodexDispatcher: @unchecked Sendable, SeatTurnDispatcher, Sub
             return .replied(recipient: target)
 
         case .failed(let message, _):
-            let notice = "[Comms Deck] Your note reached Codex, but Codex could not answer it. \(message)"
-            _ = try? mailbox.send(from: Self.seat, to: target, text: notice)
+            if let notice = SubagentHub.failureNotice(agentName: "Codex", message: message, notes: notes, turn: turn, hub: subagentHub) {
+                _ = try? mailbox.send(from: Self.seat, to: target, text: notice)
+            }
             _ = try? mailbox.updateSeatState(for: Self.seat, presence: .idle, statusText: .some("Last turn failed"))
             return .failed(message)
         }
     }
 
-    /// One fresh Codex turn for another agent, in its own empty folder, with `--ephemeral`
-    /// so Codex keeps no session for it.
-    public func runSubagentTurn(task: String, caller: String, policy: AgentToolPolicy, workspace scratch: URL) -> Result<String, SubagentFailure> {
+    /// One Codex turn for another agent, in the sub-agent's own folder, continuing its thread
+    /// when there is one. Codex's own saved thread is not used or changed.
+    public func runSubagentTurn(task: String, caller: String, policy: AgentToolPolicy, workspace scratch: URL,
+                                sessionID: String?) -> Result<SubagentTurnOutput, SubagentFailure> {
         var briefing = makeBriefing()
         briefing.policy = policy
         briefing.workspacePath = scratch.path
@@ -185,13 +187,12 @@ public final class CodexDispatcher: @unchecked Sendable, SeatTurnDispatcher, Sub
         let request = CodexTurnRequest(
             prompt: briefing.subagentPrompt(task: task, caller: caller),
             rules: briefing.subagentRules(caller: caller),
-            threadID: nil,
+            threadID: sessionID,
             workspace: scratch,
-            policy: policy,
-            ephemeral: true
+            policy: policy
         )
         switch cli.runTurn(request, timeout: turnTimeout ?? ReplyTimeLimit.seconds(root: mailbox.root), onProgress: nil) {
-        case .reply(let text, _, _): return .success(text)
+        case .reply(let text, let thread, _): return .success(SubagentTurnOutput(text: text, sessionID: thread ?? sessionID))
         case .failed(let message, _): return .failure(SubagentFailure(message))
         }
     }

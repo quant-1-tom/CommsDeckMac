@@ -332,9 +332,12 @@ final class DeckViewModel: ObservableObject {
     @Published private(set) var seatSnapshots: [SeatSnapshot] = []
 
     /// Sub-agent runs to list under the agent that started them, by that agent's seat id.
-    @Published private(set) var subagentsByParent: [String: [SubagentRun]] = [:]
+    @Published private(set) var subagentsByParent: [String: [Subagent]] = [:]
 
-    private let subagentRuns: SubagentRunStore
+    /// The sub-agent whose details are open, if any.
+    @Published var selectedSubagentID: String?
+
+    private let subagentHub: SubagentHub
 
     /// Pending notes addressed to `owner`.
     @Published private(set) var ownerPendingCount: Int = 0
@@ -474,7 +477,8 @@ final class DeckViewModel: ObservableObject {
         hub.register(grokDispatcher)
         hub.register(codexDispatcher)
         hub.register(claudeDispatcher)
-        self.subagentRuns = SubagentRunStore(root: mailbox.root)
+        hub.store.recoverInterrupted()
+        self.subagentHub = hub
         self.grok = AgentTurnModel(mailbox: mailbox, dispatcher: grokDispatcher)
         self.codex = AgentTurnModel(mailbox: mailbox, dispatcher: codexDispatcher)
         self.claude = AgentTurnModel(mailbox: mailbox, dispatcher: claudeDispatcher)
@@ -592,7 +596,7 @@ final class DeckViewModel: ObservableObject {
         }
         ownerPendingCount = mailbox.pendingCount(for: Seats.owner)
 
-        let runs = Dictionary(grouping: subagentRuns.visibleRuns(), by: \.parent)
+        let runs = Dictionary(grouping: subagentHub.store.all(), by: \.parent)
         if runs != subagentsByParent {
             subagentsByParent = runs
         }
@@ -899,6 +903,28 @@ final class DeckViewModel: ObservableObject {
             statusBanner = error.localizedDescription
             statusIsError = true
         }
+    }
+
+    // MARK: - Sub-agents
+
+    /// The open sub-agent with `id`, read fresh from disk.
+    func subagent(id: String) -> Subagent? {
+        subagentHub.store.get(id: id)
+    }
+
+    /// Everything a sub-agent was asked and answered, oldest first.
+    func subagentTranscript(id: String) -> [SubagentExchange] {
+        subagentHub.store.transcript(id: id)
+    }
+
+    /// Closes a sub-agent: its conversation, folder and any result still waiting.
+    func closeSubagent(id: String) {
+        let name = subagentHub.store.get(id: id)?.name ?? "The sub-agent"
+        subagentHub.close(id: id)
+        if selectedSubagentID == id { selectedSubagentID = nil }
+        statusBanner = "\(name) was closed."
+        statusIsError = false
+        refresh()
     }
 
     // MARK: - Draft Attachments

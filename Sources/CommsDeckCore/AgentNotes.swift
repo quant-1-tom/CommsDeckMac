@@ -119,7 +119,10 @@ public enum AgentNotes {
         }
         let ns = text as NSString
         let whole = NSRange(location: 0, length: ns.length)
-        let matches = regex.matches(in: text, range: whole)
+        // Only a tag at the start of a line and outside ``` blocks counts, so a tag quoted in a
+        // sentence or a code sample is never sent.
+        _ = whole
+        let matches = Subagents.tagMatches(regex, in: text)
         guard let first = matches.first else {
             return (text.trimmingCharacters(in: .whitespacesAndNewlines), [])
         }

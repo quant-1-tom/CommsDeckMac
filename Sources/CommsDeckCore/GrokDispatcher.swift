@@ -96,6 +96,7 @@ public final class GrokDispatcher: SubagentExecutor, @unchecked Sendable {
     /// Whether a turn should start: a live (not FYI, not private) note is waiting.
     public func hasWork() -> Bool {
         mailbox.pending(for: Self.seat).contains { !$0.isPrivate && !$0.quiet }
+            || (subagentHub?.store.hasResults(for: Self.seat) ?? false)
     }
 
     /// Everything Grok would be told right now (standing rules, then the status block), for the app's preview.
@@ -105,7 +106,7 @@ public final class GrokDispatcher: SubagentExecutor, @unchecked Sendable {
     }
 
     private func makeBriefing() -> AgentBriefing {
-        AgentBriefing(
+        var briefing = AgentBriefing(
             seat: Self.seat,
             otherAgents: mailbox.configuredSeatIDs().filter { $0 != Self.seat },
             policy: tools.load(seat: Self.seat),
@@ -114,6 +115,8 @@ public final class GrokDispatcher: SubagentExecutor, @unchecked Sendable {
             nextVersionChange: VersionChangeStore(root: mailbox.root).load(),
             attachmentRoot: mailbox.root
         )
+        briefing.subagents = subagentHub?.store.open(parent: Self.seat) ?? []
+        return briefing
     }
 
     /// Answers whatever is waiting. Blocks for the length of the turn, so call it off the main thread.
@@ -128,19 +131,22 @@ public final class GrokDispatcher: SubagentExecutor, @unchecked Sendable {
 
         let waiting = mailbox.pending(for: Self.seat)
         let heldPrivate = waiting.filter(\.isPrivate).count
-        guard waiting.contains(where: { !$0.isPrivate && !$0.quiet }) else {
+        let hasLive = waiting.contains(where: { !$0.isPrivate && !$0.quiet })
+        guard hasLive || (subagentHub?.store.hasResults(for: Self.seat) ?? false) else {
             return .nothingToDo(heldPrivate: heldPrivate)
         }
 
         let notes: [Note]
         do {
-            notes = try mailbox.take(for: Self.seat, where: { !$0.isPrivate })
+            notes = hasLive ? try mailbox.take(for: Self.seat, where: { !$0.isPrivate }) : []
         } catch {
             return .failed("Could not take notes from Grok's inbox: \(error.localizedDescription)")
         }
-        guard let target = AgentBriefing.replyTarget(for: notes, excluding: Self.seat) else {
+        guard let turn = SubagentHub.turn(notes: notes, seat: Self.seat, hub: subagentHub) else {
             return .nothingToDo(heldPrivate: heldPrivate)
         }
+        let target = turn.target
+        let results = turn.results
 
         let senderName = Seats.descriptor(for: target).displayName
         _ = try? mailbox.updateSeatState(for: Self.seat, presence: .active, statusText: .some("Answering \(senderName)"))
@@ -148,7 +154,7 @@ public final class GrokDispatcher: SubagentExecutor, @unchecked Sendable {
 
         let briefing = makeBriefing()
         briefing.deliverAttachments(notes)
-        let prompt = briefing.turnPrompt(notes: notes)
+        let prompt = briefing.turnPrompt(notes: notes, results: results)
 
         let turnStarted = Date()
         var result = attempt(prompt: prompt, briefing: briefing, resume: true, onProgress: onProgress)
@@ -161,23 +167,7 @@ public final class GrokDispatcher: SubagentExecutor, @unchecked Sendable {
         switch result {
         case .reply(let rawText, let sessionID, var trace):
             try? sessions.save(sessionID: sessionID, seat: Self.seat)
-            // Continue the conversation that just answered, by its id, never a saved one.
-            var active = sessionID
-            let finalText = Subagents.resolve(
-                reply: rawText, caller: Self.seat, callerPolicy: briefing.policy, hub: subagentHub
-            ) { message in
-                let request = GrokTurnRequest(
-                    prompt: message, rules: briefing.rules(), sessionID: active, isNewSession: false,
-                    workspace: self.workspace, policy: briefing.policy
-                )
-                let timeout = self.turnTimeout ?? ReplyTimeLimit.seconds(root: self.mailbox.root)
-                if case .reply(let text, let next, _) = self.cli.runTurn(request, timeout: timeout, onProgress: onProgress) {
-                    active = next
-                    try? self.sessions.save(sessionID: next, seat: Self.seat)
-                    return text
-                }
-                return nil
-            }
+            let finalText = SubagentHub.reply(rawText, hub: subagentHub, caller: Self.seat, callerPolicy: briefing.policy, replyTo: target, hops: turn.hops)
             let extracted = VersionChange.extractTag(from: finalText)
             if let suggested = extracted.change { try? VersionChangeStore(root: mailbox.root).save(suggested) }
             trace.seconds = Date().timeIntervalSince(turnStarted)
@@ -185,15 +175,23 @@ public final class GrokDispatcher: SubagentExecutor, @unchecked Sendable {
                 text: extracted.text,
                 sender: Self.seat,
                 replyTarget: target,
-                incomingHops: AgentNotes.incomingHops(in: notes, excluding: Self.seat)
+                incomingHops: turn.hops
             ).truncated(to: Self.maxReplyCharacters)
+            // A reply that only started or closed sub-agents has nothing to post.
+            if plan.reply.isEmpty && plan.notes.isEmpty {
+                subagentHub?.acknowledge(turn.batch)
+                _ = try? mailbox.updateSeatState(for: Self.seat, presence: .idle, statusText: .some("Ready for notes"))
+                return .replied(recipient: target)
+            }
             do {
                 let posted = try AgentReplyPoster.post(plan, from: Self.seat, replyTarget: target, mailbox: mailbox)
                 // Keep how it got there, so the reply can be opened to show it.
                 if let traceID = posted.traceNoteID {
                     try? TurnTraceStore(root: mailbox.root).save(trace, noteID: traceID)
                 }
+                subagentHub?.acknowledge(turn.batch)
             } catch {
+                subagentHub?.turnFailed(turn.batch)
                 _ = try? mailbox.updateSeatState(for: Self.seat, presence: .idle, statusText: .some("Could not post the reply"))
                 return .failed("Grok answered, but the reply could not be posted: \(error.localizedDescription)")
             }
@@ -201,29 +199,31 @@ public final class GrokDispatcher: SubagentExecutor, @unchecked Sendable {
             return .replied(recipient: target)
 
         case .failed(let message, _):
-            let notice = "[Comms Deck] Your note reached Grok, but Grok could not answer it. \(message)"
-            _ = try? mailbox.send(from: Self.seat, to: target, text: notice)
+            if let notice = SubagentHub.failureNotice(agentName: "Grok", message: message, notes: notes, turn: turn, hub: subagentHub) {
+                _ = try? mailbox.send(from: Self.seat, to: target, text: notice)
+            }
             _ = try? mailbox.updateSeatState(for: Self.seat, presence: .idle, statusText: .some("Last turn failed"))
             return .failed(message)
         }
     }
 
-    /// One fresh Grok turn for another agent, in its own empty folder. Grok's saved
-    /// conversation is not used or changed; the Grok CLI keeps its own record of the turn.
-    public func runSubagentTurn(task: String, caller: String, policy: AgentToolPolicy, workspace scratch: URL) -> Result<String, SubagentFailure> {
+    /// One Grok turn for another agent, in the sub-agent's own folder, continuing its
+    /// conversation when there is one. Grok's own saved conversation is not used or changed.
+    public func runSubagentTurn(task: String, caller: String, policy: AgentToolPolicy, workspace scratch: URL,
+                                sessionID: String?) -> Result<SubagentTurnOutput, SubagentFailure> {
         var briefing = makeBriefing()
         briefing.policy = policy
         briefing.workspacePath = scratch.path
         let request = GrokTurnRequest(
             prompt: briefing.subagentPrompt(task: task, caller: caller),
             rules: briefing.subagentRules(caller: caller),
-            sessionID: UUID().uuidString.lowercased(),
-            isNewSession: true,
+            sessionID: sessionID ?? UUID().uuidString.lowercased(),
+            isNewSession: sessionID == nil,
             workspace: scratch,
             policy: policy
         )
         switch cli.runTurn(request, timeout: turnTimeout ?? ReplyTimeLimit.seconds(root: mailbox.root), onProgress: nil) {
-        case .reply(let text, _, _): return .success(text)
+        case .reply(let text, let session, _): return .success(SubagentTurnOutput(text: text, sessionID: session))
         case .failed(let message, _): return .failure(SubagentFailure(message))
         }
     }

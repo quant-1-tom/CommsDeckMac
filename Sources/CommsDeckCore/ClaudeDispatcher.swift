@@ -25,6 +25,7 @@ public final class ClaudeDispatcher: SeatTurnDispatcher, SubagentExecutor, @unch
 
     public func hasWork() -> Bool {
         mailbox.pending(for: seatID).contains { !$0.isPrivate && !$0.quiet }
+            || (subagentHub?.store.hasResults(for: seatID) ?? false)
     }
 
     public func currentBriefing() -> String {
@@ -33,7 +34,7 @@ public final class ClaudeDispatcher: SeatTurnDispatcher, SubagentExecutor, @unch
     }
 
     private func makeBriefing() -> AgentBriefing {
-        AgentBriefing(
+        var briefing = AgentBriefing(
             seat: seatID,
             otherAgents: mailbox.configuredSeatIDs().filter { $0 != seatID },
             policy: tools.load(seat: seatID),
@@ -42,6 +43,8 @@ public final class ClaudeDispatcher: SeatTurnDispatcher, SubagentExecutor, @unch
             nextVersionChange: VersionChangeStore(root: mailbox.root).load(),
             attachmentRoot: mailbox.root
         )
+        briefing.subagents = subagentHub?.store.open(parent: seatID) ?? []
+        return briefing
     }
 
     @discardableResult
@@ -51,18 +54,21 @@ public final class ClaudeDispatcher: SeatTurnDispatcher, SubagentExecutor, @unch
 
         let waiting = mailbox.pending(for: seatID)
         let heldPrivate = waiting.filter(\.isPrivate).count
-        guard waiting.contains(where: { !$0.isPrivate && !$0.quiet }) else {
+        let hasLive = waiting.contains(where: { !$0.isPrivate && !$0.quiet })
+        guard hasLive || (subagentHub?.store.hasResults(for: seatID) ?? false) else {
             return .nothingToDo(heldPrivate: heldPrivate)
         }
         let notes: [Note]
         do {
-            notes = try mailbox.take(for: seatID, where: { !$0.isPrivate })
+            notes = hasLive ? try mailbox.take(for: seatID, where: { !$0.isPrivate }) : []
         } catch {
             return .failed("Could not take notes from Claude’s inbox.")
         }
-        guard let target = AgentBriefing.replyTarget(for: notes, excluding: seatID) else {
+        guard let turn = SubagentHub.turn(notes: notes, seat: seatID, hub: subagentHub) else {
             return .nothingToDo(heldPrivate: heldPrivate)
         }
+        let target = turn.target
+        let results = turn.results
 
         let senderName = Seats.descriptor(for: target).displayName
         _ = try? mailbox.updateSeatState(for: seatID, presence: .active, statusText: .some("Answering \(senderName)"))
@@ -77,7 +83,7 @@ public final class ClaudeDispatcher: SeatTurnDispatcher, SubagentExecutor, @unch
         let timeout = ReplyTimeLimit.seconds(root: mailbox.root)
         let started = Date()
         var (outcome, activity) = runTurn(
-            prompt: briefing.turnPrompt(notes: notes, earlier: saved == nil ? earlier : []),
+            prompt: briefing.turnPrompt(notes: notes, earlier: saved == nil ? earlier : [], results: results),
             briefing: briefing,
             sessionID: saved,
             timeout: timeout,
@@ -87,7 +93,7 @@ public final class ClaudeDispatcher: SeatTurnDispatcher, SubagentExecutor, @unch
             sessions.clear()
             onProgress?(GrokTurnProgress())
             (outcome, activity) = runTurn(
-                prompt: briefing.turnPrompt(notes: notes, earlier: earlier),
+                prompt: briefing.turnPrompt(notes: notes, earlier: earlier, results: results),
                 briefing: briefing,
                 sessionID: nil,
                 timeout: timeout,
@@ -96,38 +102,37 @@ public final class ClaudeDispatcher: SeatTurnDispatcher, SubagentExecutor, @unch
         }
         guard let reply = outcome.text else {
             let reason = outcome.timedOut ? "The reply timed out." : "Claude Code did not return an answer. Check the Claude account in Accounts."
-            _ = try? mailbox.send(
-                from: seatID, to: target, text: "[Comms Deck] Your note reached Claude. " + reason,
-                quiet: target != Seats.owner
-            )
+            if let notice = SubagentHub.failureNotice(agentName: "Claude", message: reason, notes: notes, turn: turn, hub: subagentHub) {
+                _ = try? mailbox.send(from: seatID, to: target, text: notice, quiet: target != Seats.owner)
+            }
             _ = try? mailbox.updateSeatState(for: seatID, presence: .idle, statusText: .some("Last turn failed"))
             return .failed(reason)
         }
 
-        var currentSession = outcome.sessionID
-        let finalReply = Subagents.resolve(
-            reply: reply, caller: seatID, callerPolicy: briefing.policy, hub: subagentHub
-        ) { message in
-            guard let session = currentSession else { return nil }
-            let (next, _) = self.runTurn(prompt: message, briefing: briefing, sessionID: session, timeout: timeout, onProgress: onProgress)
-            if let id = next.sessionID { currentSession = id }
-            return next.text
-        }
-        if let sessionID = currentSession { try? sessions.save(sessionID: sessionID) }
+        if let sessionID = outcome.sessionID { try? sessions.save(sessionID: sessionID) }
+        let finalReply = SubagentHub.reply(reply, hub: subagentHub, caller: seatID, callerPolicy: briefing.policy, replyTo: target, hops: turn.hops)
         let extracted = VersionChange.extractTag(from: finalReply)
         if let suggested = extracted.change { try? VersionChangeStore(root: mailbox.root).save(suggested) }
         let plan = AgentNotes.plan(
             text: extracted.text,
             sender: seatID,
             replyTarget: target,
-            incomingHops: AgentNotes.incomingHops(in: notes, excluding: seatID)
+            incomingHops: turn.hops
         ).truncated(to: CodexDispatcher.maxReplyCharacters)
+        // A reply that only started or closed sub-agents has nothing to post.
+        if plan.reply.isEmpty && plan.notes.isEmpty {
+            subagentHub?.acknowledge(turn.batch)
+            _ = try? mailbox.updateSeatState(for: seatID, presence: .idle, statusText: .some("Ready for notes"))
+            return .replied(recipient: target)
+        }
         do {
             let posted = try AgentReplyPoster.post(plan, from: seatID, replyTarget: target, mailbox: mailbox)
             if let id = posted.traceNoteID, let trace = activity.trace(seconds: Date().timeIntervalSince(started)) {
                 try? TurnTraceStore(root: mailbox.root).save(trace, noteID: id)
             }
+            subagentHub?.acknowledge(turn.batch)
         } catch {
+            subagentHub?.turnFailed(turn.batch)
             _ = try? mailbox.updateSeatState(for: seatID, presence: .idle, statusText: .some("Could not post the reply"))
             return .failed("Claude answered, but the reply could not be posted.")
         }
@@ -135,19 +140,21 @@ public final class ClaudeDispatcher: SeatTurnDispatcher, SubagentExecutor, @unch
         return .replied(recipient: target)
     }
 
-    /// One fresh Claude Code turn for another agent, in its own empty folder. No session is kept.
-    public func runSubagentTurn(task: String, caller: String, policy: AgentToolPolicy, workspace scratch: URL) -> Result<String, SubagentFailure> {
+    /// One Claude Code turn for another agent, in the sub-agent's own folder. Its conversation
+    /// is kept so follow-ups have context; Claude Code ties it to that folder, so it always runs there.
+    public func runSubagentTurn(task: String, caller: String, policy: AgentToolPolicy, workspace scratch: URL,
+                                sessionID: String?) -> Result<SubagentTurnOutput, SubagentFailure> {
         var briefing = makeBriefing()
         briefing.policy = policy
         briefing.workspacePath = scratch.path
         let output = cli.run(
-            ClaudeCLI.replyArguments(rules: briefing.subagentRules(caller: caller), policy: policy, sessionID: nil, persistSession: false),
+            ClaudeCLI.replyArguments(rules: briefing.subagentRules(caller: caller), policy: policy, sessionID: sessionID),
             timeout: ReplyTimeLimit.seconds(root: mailbox.root),
             input: briefing.subagentPrompt(task: task, caller: caller),
-            workingDirectory: policy.allowsAnyTool ? scratch : nil
+            workingDirectory: scratch
         ) { _ in }
         let reply = ClaudeCLI.interpret(output)
-        if let text = reply.text { return .success(text) }
+        if let text = reply.text { return .success(SubagentTurnOutput(text: text, sessionID: reply.sessionID ?? sessionID)) }
         return .failure(SubagentFailure(reply.timedOut ? "Claude timed out." : "Claude Code did not return an answer."))
     }
 
