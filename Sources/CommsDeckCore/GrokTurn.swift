@@ -215,14 +215,16 @@ public extension GrokCLI {
     func runTurn(
         _ request: GrokTurnRequest,
         timeout: TimeInterval = 300,
+        cancellation: TurnCancellation? = nil,
         onProgress: ((GrokTurnProgress) -> Void)? = nil
     ) -> GrokTurnResult {
-        runTurn(request, timeout: timeout, onProgress: onProgress, onContextUsage: nil)
+        runTurn(request, timeout: timeout, cancellation: cancellation, onProgress: onProgress, onContextUsage: nil)
     }
 
     internal func runTurn(
         _ request: GrokTurnRequest,
         timeout: TimeInterval,
+        cancellation: TurnCancellation? = nil,
         onProgress: ((GrokTurnProgress) -> Void)?,
         onContextUsage: ((ContextUsage?) -> Void)?
     ) -> GrokTurnResult {
@@ -234,6 +236,7 @@ public extension GrokCLI {
             request.cliArguments(),
             timeout: timeout,
             environment: request.policy.environment(gitHubBin: GitHubCLI.appOwned().home.appendingPathComponent("bin").path),
+            cancellation: cancellation,
             onStdoutLines: onProgress.map { report in
                 { lines in
                     progress.apply(lines: lines)

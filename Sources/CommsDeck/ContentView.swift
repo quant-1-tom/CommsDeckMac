@@ -79,6 +79,14 @@ struct ContentView: View {
         .frame(minWidth: 520, idealWidth: 1040, minHeight: 380, idealHeight: 660)
         .background(DeckTheme.canvasBackground)
         .preferredColorScheme(.dark)
+        .sheet(isPresented: Binding(
+            get: { model.selectedSubagentID != nil },
+            set: { if !$0 { model.selectedSubagentID = nil } }
+        )) {
+            if let id = model.selectedSubagentID {
+                SubagentDetailView(model: model, id: id)
+            }
+        }
     }
 }
 

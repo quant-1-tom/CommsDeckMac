@@ -18,7 +18,7 @@ import Foundation
 /// and behaves according to the word in `mode`: empty for a normal answer, `fail` for a
 /// crash that prints a sign-in link, `resumefail` to refuse `-r`, `silent` for no text,
 /// `stream` to show a tool step and then pause before the reply.
-private struct FakeTurnGrok {
+struct FakeTurnGrok {
     let home: URL
     let cli: GrokCLI
 

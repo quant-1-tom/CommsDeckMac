@@ -3,7 +3,7 @@
 //  CommsDeck
 //
 //  The macOS application entry scene:
-//    1. Primary resizable three-column "Comms Deck" window
+//    1. Primary resizable three-column workspace window
 //    2. Native macOS MenuBarExtra surfacing waiting deliveries while you work in your IDE/terminal
 //
 
@@ -29,7 +29,7 @@ struct CommsDeckApp: App {
     @StateObject private var model = DeckViewModel(mailbox: Mailbox(root: Mailbox.defaultRoot()))
 
     var body: some Scene {
-        WindowGroup("Comms Deck") {
+        WindowGroup(model.localSessionTitle) {
             ContentView(model: model)
         }
         .defaultSize(width: 1040, height: 660)
@@ -84,5 +84,15 @@ struct CommsDeckApp: App {
                 }
             }
         }
+    }
+}
+
+extension DeckViewModel {
+    /// Counts in-flight turns for built-in agents and sub-agents marked working in the local store.
+    /// Idle seats, queued notes, and conversations saved for later resumption contribute zero.
+    var localSessionTitle: String {
+        let workingSubagents = subagentsByParent.values.joined().lazy.filter { $0.status == .working }.count
+        let count = workingSeats.count + workingSubagents
+        return "quant.\(count).\(NSUserName())"
     }
 }

@@ -47,15 +47,22 @@ public final class CodexDispatcher: @unchecked Sendable, SeatTurnDispatcher, Sub
 
     public var seatID: String { Self.seat }
 
-    /// Whether a turn should start: a live (not FYI, not private) note is waiting.
+    private var pilotDispatcher: PilotDispatcher {
+        PilotDispatcher(mailbox: mailbox, seat: Self.seat, hub: subagentHub)
+    }
+
     public func hasWork() -> Bool {
-        mailbox.pending(for: Self.seat).contains { !$0.isPrivate && !$0.quiet }
+        let pilot = pilotDispatcher
+        if pilot.isActive { return pilot.hasWork }
+        return mailbox.pending(for: Self.seat).contains { !$0.isPrivate && !$0.quiet }
             || (subagentHub?.store.hasResults(for: Self.seat) ?? false)
     }
 
     /// Everything Codex would be told right now (standing rules, then the status block).
     public func currentBriefing() -> String {
         let briefing = makeBriefing()
+        let pilot = pilotDispatcher
+        if pilot.isActive { return pilot.briefingText(briefing) }
         return briefing.rules() + "\n\n" + briefing.statusBlock()
     }
 
@@ -84,6 +91,33 @@ public final class CodexDispatcher: @unchecked Sendable, SeatTurnDispatcher, Sub
         isRunning = true
         lock.unlock()
         defer { lock.lock(); isRunning = false; lock.unlock() }
+
+        let pilot = pilotDispatcher
+        if pilot.isActive {
+            let briefing = makeBriefing()
+            try? FileManager.default.createDirectory(at: workspace, withIntermediateDirectories: true)
+            return pilot.process(briefing: briefing) { prompt, cancellation in
+                do {
+                    try CodexSandbox.install(appRoot: mailbox.root, codexHome: cli.home)
+                } catch {
+                    return .failure(SubagentFailure("Could not set up Codex’s sandbox."))
+                }
+                let started = Date()
+                switch attempt(prompt: prompt, briefing: briefing, resume: false, onProgress: onProgress,
+                               rules: briefing.pilotRules(), cancellation: cancellation) {
+                case .reply(let text, let threadID, var trace):
+                    let context = ContextUsageStore(root: mailbox.root)
+                    if let threadID, let usage = contextUsage(threadID: threadID) {
+                        try? context.save(usage)
+                    } else {
+                        context.clear(seat: Self.seat)
+                    }
+                    trace.seconds = Date().timeIntervalSince(started)
+                    return .success((text, trace))
+                case .failed(let reason, _): return .failure(SubagentFailure(reason))
+                }
+            }
+        }
 
         let waiting = mailbox.pending(for: Self.seat)
         let heldPrivate = waiting.filter(\.isPrivate).count
@@ -186,17 +220,33 @@ public final class CodexDispatcher: @unchecked Sendable, SeatTurnDispatcher, Sub
     /// when there is one. Codex's own saved thread is not used or changed.
     public func runSubagentTurn(task: String, caller: String, policy: AgentToolPolicy, workspace scratch: URL,
                                 sessionID: String?) -> Result<SubagentTurnOutput, SubagentFailure> {
+        runDelegatedTurn(task: task, caller: caller, policy: policy, workspace: scratch, sessionID: sessionID)
+    }
+
+    public func runSubagentTurn(_ request: SubagentTurnRequest) -> Result<SubagentTurnOutput, SubagentFailure> {
+        runDelegatedTurn(task: request.task, caller: request.role.legacyCaller, policy: request.policy,
+                         workspace: request.workspace, sessionID: request.sessionID, roleRequest: request)
+    }
+
+    private func runDelegatedTurn(
+        task: String, caller: String, policy: AgentToolPolicy, workspace scratch: URL, sessionID: String?,
+        roleRequest: SubagentTurnRequest? = nil
+    ) -> Result<SubagentTurnOutput, SubagentFailure> {
         var briefing = makeBriefing()
         briefing.policy = policy
         briefing.workspacePath = scratch.path
+        let prompt = roleRequest.map { briefing.subagentPrompt(for: $0) }
+            ?? briefing.subagentPrompt(task: task, caller: caller)
+        let rules = roleRequest.map { briefing.subagentRules(for: $0, budget: subagentHub?.store.budget ?? SubagentStore(root: mailbox.root).budget) }
+            ?? briefing.subagentRules(caller: caller)
         do {
             try CodexSandbox.install(appRoot: mailbox.root, codexHome: cli.home)
         } catch {
             return .failure(SubagentFailure("Could not set up Codex's sandbox, so nothing was run."))
         }
         let request = CodexTurnRequest(
-            prompt: briefing.subagentPrompt(task: task, caller: caller),
-            rules: briefing.subagentRules(caller: caller),
+            prompt: prompt,
+            rules: rules,
             threadID: sessionID,
             workspace: scratch,
             policy: policy
@@ -234,15 +284,18 @@ public final class CodexDispatcher: @unchecked Sendable, SeatTurnDispatcher, Sub
         prompt: String,
         briefing: AgentBriefing,
         resume: Bool,
-        onProgress: ((GrokTurnProgress) -> Void)?
+        onProgress: ((GrokTurnProgress) -> Void)?,
+        rules: String? = nil,
+        cancellation: TurnCancellation? = nil
     ) -> CodexTurnResult {
         let request = CodexTurnRequest(
             prompt: prompt,
-            rules: briefing.rules(),
+            rules: rules ?? briefing.rules(),
             threadID: resume ? sessions.load() : nil,
             workspace: workspace,
             policy: briefing.policy
         )
-        return cli.runTurn(request, timeout: turnTimeout ?? ReplyTimeLimit.seconds(root: mailbox.root), onProgress: onProgress)
+        return cli.runTurn(request, timeout: turnTimeout ?? ReplyTimeLimit.seconds(root: mailbox.root),
+                           cancellation: cancellation, onProgress: onProgress)
     }
 }

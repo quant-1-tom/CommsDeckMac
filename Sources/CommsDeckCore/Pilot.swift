@@ -38,6 +38,38 @@ public struct PilotEvent: Codable, Equatable, Sendable {
     public let adoptedSuborbitals: Int
 }
 
+/// Selects from configured, authenticated seats in a stable preference order.
+public enum PilotElection {
+    public static func select(current: String?, readySeats: [String], usage: [String: AccountUsage]) -> String? {
+        // A temporary usage read failure is not evidence that the incumbent ran out.
+        if let current, readySeats.contains(current), canServe(usage[current]) {
+            return current
+        }
+
+        var bestSeat: String?
+        var bestRemaining = -Double.infinity
+        for seat in readySeats where canServe(usage[seat]) {
+            // Unknown quota ranks behind any known positive headroom.
+            let remaining = remainingPercent(usage[seat]) ?? 0
+            if remaining > bestRemaining {
+                bestSeat = seat
+                bestRemaining = remaining
+            }
+        }
+        return bestSeat
+    }
+
+    private static func canServe(_ usage: AccountUsage?) -> Bool {
+        guard usage?.state != .signedOut, usage?.state != .notInstalled else { return false }
+        return remainingPercent(usage) != 0
+    }
+
+    private static func remainingPercent(_ usage: AccountUsage?) -> Double? {
+        guard let usage, usage.state == .ok else { return nil }
+        return usage.windows.filter { $0.usedPercent.isFinite }.map(\.remainingPercent).min()
+    }
+}
+
 /// Saves pilot state in config/pilot.json and records changes in log/pilot.jsonl.
 public struct PilotStore: Sendable {
     private static let lock = NSLock()

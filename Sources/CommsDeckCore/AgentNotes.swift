@@ -113,6 +113,10 @@ public enum AgentNotes {
         )
     }
 
+    static func removingAddressedNotes(_ text: String) -> String {
+        splitBlocks(in: text).reply
+    }
+
     private static func splitBlocks(in text: String) -> (reply: String, blocks: [(recipient: String, text: String)]) {
         guard let regex = try? NSRegularExpression(pattern: tagPattern, options: [.caseInsensitive]) else {
             return (text.trimmingCharacters(in: .whitespacesAndNewlines), [])

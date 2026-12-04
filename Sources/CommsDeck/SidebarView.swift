@@ -3,8 +3,8 @@
 //  CommsDeck
 //
 //  Left column of the three-column macOS shell (Slides 01, 04, 05, 06):
-//    1. App identity ("Comms Deck — Local AI Agent Team")
-//    2. Primary surfaces (Comms, Tasks, Flight Log)
+//    1. Local session title and team subtitle
+//    2. Primary surfaces (Warp Core, Tasks, Flight Log)
 //    3. Live Crew list showing seat icons, presence dots, adapter mode, and queue badges
 //
 
@@ -39,14 +39,7 @@ struct SidebarView: View {
             .padding(14)
         }
         .background(DeckTheme.canvasBackground)
-        .sheet(isPresented: Binding(
-            get: { model.selectedSubagentID != nil },
-            set: { if !$0 { model.selectedSubagentID = nil } }
-        )) {
-            if let id = model.selectedSubagentID {
-                SubagentDetailView(model: model, id: id)
-            }
-        }
+
     }
 
     // MARK: - Header
@@ -62,8 +55,9 @@ struct SidebarView: View {
                     .foregroundStyle(DeckTheme.brandPurple)
             }
             VStack(alignment: .leading, spacing: 2) {
-                Text("Comms Deck")
-                    .font(.headline)
+                Text(verbatim: model.localSessionTitle)
+                    .font(.headline.monospacedDigit())
+                    .help("Counts active built-in agent turns and working sub-agents on this Mac.")
                 Text("Local AI Agent Team")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
@@ -92,7 +86,7 @@ struct SidebarView: View {
                             .foregroundStyle(isSelected ? DeckTheme.brandPurple : .secondary)
                             .frame(width: 18)
 
-                        Text(section.rawValue)
+                        Text(section == .comms ? "Warp Core" : section.rawValue)
                             .font(.subheadline.weight(isSelected ? .semibold : .regular))
                             .foregroundStyle(.primary)
 

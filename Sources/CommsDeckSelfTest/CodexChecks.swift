@@ -61,6 +61,10 @@ private struct FakeCodex {
         fi
         printf '{"type":"thread.started","thread_id":"%s"}\n' "$THREAD"
         echo '{"type":"turn.started"}'
+        if [ "$MODE" = "pilot" ]; then
+          printf '%s\n' '{"type":"item.completed","item":{"id":"m1","type":"agent_message","text":"I started the research.\n[[subagent: grok as Research]]\nReview the proposal."}}'
+          echo '{"type":"turn.completed","usage":{}}'; exit 0
+        fi
         if [ "$MODE" = "silent" ]; then
           echo '{"type":"turn.completed","usage":{}}'; exit 0
         fi
@@ -521,6 +525,84 @@ let codexChecks: [Check] = [
         try expectEqual(store.load(), FakeCodex.threadID, "saved id is read back")
         store.clear()
         try expectEqual(store.load(), nil, "cleared")
+    },
+
+    Check(name: "pilot dispatch: owner notes and orbital results use the shared role") {
+        try withCodexDispatcher { mailbox, fake, dispatcher in
+            let pilot = PilotStore(root: mailbox.root)
+            let hub = SubagentHub(root: mailbox.root, schedule: { $0() })
+            let fakeGrok = try FakeTurnGrok()
+            defer { fakeGrok.cleanup() }
+            let incoming = GrokDispatcher(mailbox: mailbox, cli: fakeGrok.cli, turnTimeout: 20)
+            incoming.subagentHub = hub
+            dispatcher.subagentHub = hub
+            hub.register(incoming)
+            var policy = AgentToolPolicy(enabled: [])
+            policy.set(AgentCapability.subagents, to: true)
+            let tools = AgentToolStore(root: mailbox.root)
+            try tools.save(policy, seat: "codex")
+            try tools.save(policy, seat: "grok")
+
+            let request = try mailbox.send(from: Seats.owner, to: Seats.pilot, text: "Review my proposal.")
+            let hidden = try mailbox.send(from: Seats.owner, to: Seats.pilot, text: "Private", isPrivate: true)
+            try expect(!dispatcher.hasWork(), "shared work waits for a pilot")
+            pilot.choose("codex", reason: "owner", tree: hub.store.counts())
+            try fake.setMode("pilot")
+            try expectEqual(dispatcher.processInbox(), .replied(recipient: Seats.owner), "pilot replies")
+            try expect(fake.lastArguments.contains { $0.contains("[Handover]") && $0.contains(request.text) },
+                       "prompt includes handover and the owner's note")
+            try expectEqual(mailbox.timeline().last?.text, "I started the research.", "delegation tag is removed")
+            try expectEqual(mailbox.timeline().last?.via, Seats.pilot, "reply belongs to the shared conversation")
+            try expectEqual(mailbox.deliveryReport(for: request).recipients.first?.takenBy, "codex", "taking seat is recorded")
+            try expectEqual(mailbox.pending(for: Seats.pilot), [hidden], "private note stays queued")
+            try expectEqual(hub.store.orbitals().first?.name, "Research", "task became an orbital")
+            try expect(dispatcher.hasWork(), "orbital completion wakes the pilot")
+            try expect(fakeGrok.lastArguments.contains {
+                $0.contains("[Comms Deck orbital task]") && $0.contains("Review the proposal.")
+            }, "the actual Grok executor receives the orbital briefing")
+
+            try fake.setMode("fail")
+            guard case .failed = dispatcher.processInbox() else {
+                throw CheckFailure(message: "the fake Pilot turn should fail")
+            }
+            try expect(hub.hasWakingResults, "a CLI failure keeps the report available for handover")
+            try expect(!dispatcher.hasWork(), "an identical failed batch does not loop")
+            let queued = try mailbox.send(from: Seats.owner, to: Seats.pilot, text: "Any progress?")
+
+            try fake.setMode("stream")
+            let interrupted = dispatcher.processInbox { _ in
+                pilot.choose("grok", reason: "owner", tree: hub.store.counts())
+            }
+            try expectEqual(interrupted, .nothingToDo(heldPrivate: 0), "outgoing pilot cannot publish")
+            try expect(hub.hasWakingResults, "result claim was released")
+            try expect(!dispatcher.hasWork(), "outgoing seat leaves shared work for the new pilot")
+
+            try expectEqual(mailbox.pending(for: Seats.pilot), [hidden, queued], "the interrupted turn leaves the request queued")
+            try expect(incoming.hasWork(), "the incoming seat can claim the shared work")
+            try expectEqual(incoming.processInbox(), .replied(recipient: Seats.owner), "the new seat answers")
+            try expect(fakeGrok.lastArguments.contains {
+                $0.contains("Pong from fake Grok.") && $0.contains(queued.text)
+                    && $0.contains("I started the research.") && $0.contains("[Handover]")
+            }, "handover sees the waiting result, new note, and earlier pilot conversation")
+            try expectEqual(hub.store.orbitals().first?.adoptedEpoch, pilot.load().epoch, "crew was adopted")
+            try expect(!hub.hasWakingResults && !incoming.hasWork(), "work is acknowledged")
+        }
+    },
+
+    Check(name: "pilot dispatch: an interrupted owner note remains available after a swap") {
+        try withCodexDispatcher { mailbox, fake, dispatcher in
+            let pilot = PilotStore(root: mailbox.root)
+            let tree = SubagentTreeCounts(orbitals: 0, suborbitals: 0)
+            pilot.choose("codex", reason: "owner", tree: tree)
+            let request = try mailbox.send(from: Seats.owner, to: Seats.pilot, text: "Keep this request.")
+            try fake.setMode("stream")
+            _ = dispatcher.processInbox { _ in
+                pilot.choose("grok", reason: "owner", tree: tree)
+            }
+            try expectEqual(mailbox.pending(for: Seats.pilot), [request], "note is still waiting")
+            try expectEqual(mailbox.timeline(), [request], "stale output was discarded")
+            try expectEqual(pilot.load().handoverPendingFor, "grok", "incoming handover is intact")
+        }
     },
 
     // MARK: Dispatcher, end to end with the fake CLI

@@ -2,6 +2,43 @@ import CommsDeckCore
 import Foundation
 
 let pilotChecks: [Check] = [
+    Check(name: "pilot election: ranks ready accounts by their most constrained window") {
+        let usage = [
+            "grok": electionUsage("grok", used: [3, 60]),
+            "codex": electionUsage("codex", used: [25, 30]),
+            "claude": electionUsage("claude", used: [1])
+        ]
+        try expectEqual(PilotElection.select(current: nil, readySeats: ["grok", "codex"], usage: usage),
+                        "codex", "unready Claude is ineligible and Grok's weekly window limits its rank")
+        try expectEqual(PilotElection.select(current: "grok", readySeats: ["grok", "codex"], usage: usage),
+                        "grok", "more quota elsewhere does not displace a healthy pilot")
+        try expectEqual(PilotElection.select(current: "claude", readySeats: ["grok", "codex"], usage: usage),
+                        "codex", "unavailable incumbent is replaced")
+    },
+
+    Check(name: "pilot election: handles exhaustion, ties and unknown quota") {
+        let usage = [
+            "grok": electionUsage("grok", used: [10, 100]),
+            "codex": AccountUsage(seat: "codex", state: .failed),
+            "claude": electionUsage("claude", used: [85]),
+            "signed-out": AccountUsage(seat: "signed-out", state: .signedOut),
+            "missing-cli": AccountUsage(seat: "missing-cli", state: .notInstalled),
+            "tie": electionUsage("tie", used: [85])
+        ]
+        let ready = ["grok", "codex", "signed-out", "missing-cli", "no-reading", "claude", "tie"]
+        try expectEqual(PilotElection.select(current: "grok", readySeats: ready, usage: usage),
+                        "claude", "exhaustion triggers failover and ties use stable seat order")
+        try expectEqual(PilotElection.select(current: "codex", readySeats: ready, usage: usage),
+                        "codex", "transient read failure keeps an otherwise ready incumbent")
+        try expectEqual(PilotElection.select(current: "signed-out", readySeats: ready, usage: usage),
+                        "claude", "usage can confirm that a seat became unavailable")
+        try expectEqual(PilotElection.select(current: nil, readySeats: ["no-reading", "codex"], usage: usage),
+                        "no-reading", "unknown readings are eligible as a fallback")
+        try expectEqual(PilotElection.select(current: "grok", readySeats: ["grok", "signed-out", "missing-cli"],
+                                             usage: usage),
+                        nil, "clears when every ready seat is exhausted or unavailable")
+    },
+
     Check(name: "pilot: choose, swap, handover and clear persist across store handles") {
         try withTemporaryMailbox { mailbox in
             let pilot = PilotStore(root: mailbox.root)
@@ -82,3 +119,9 @@ let pilotChecks: [Check] = [
         }
     },
 ]
+
+private func electionUsage(_ seat: String, used: [Double]) -> AccountUsage {
+    AccountUsage(seat: seat, state: .ok, windows: used.map {
+        UsageWindow(label: "Limit", usedPercent: $0, resetsAt: nil)
+    })
+}

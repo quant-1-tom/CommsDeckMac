@@ -93,8 +93,43 @@ struct SecondarySurfaceCenterView: View {
 
     // MARK: - Tasks Surface
 
+    private var taskSubagents: [Subagent] {
+        model.subagentsByParent.values.joined()
+            .sorted { lhs, rhs in
+                if (lhs.status == .working) != (rhs.status == .working) {
+                    return lhs.status == .working
+                }
+                return lhs.id < rhs.id
+            }
+    }
+
     private var tasksOverview: some View {
-        VStack(alignment: .leading, spacing: 22) {
+        let subagents = taskSubagents
+        return VStack(alignment: .leading, spacing: 22) {
+            if !subagents.isEmpty {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Sub-agent activity")
+                        .font(.headline)
+                        .accessibilityAddTraits(.isHeader)
+                    ForEach(subagents) { agent in
+                        Button {
+                            model.selectedSubagentID = agent.id
+                        } label: {
+                            if agent.status == .working {
+                                SubagentActivityCard(agent: agent)
+                            } else {
+                                Label(agent.name, systemImage: Seats.descriptor(for: agent.target).symbolName)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .padding(10)
+                                    .background(taskCard)
+                            }
+                        }
+                        .buttonStyle(.plain)
+                        .help("View \(agent.name)’s tasks and results")
+                    }
+                }
+            }
+
             VStack(alignment: .leading, spacing: 10) {
                 Text("New task")
                     .font(.headline)

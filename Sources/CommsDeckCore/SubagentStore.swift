@@ -446,6 +446,12 @@ public struct SubagentStore: Sendable {
         resultFiles(queue).contains { decodeResult($0)?.wakes == true }
     }
 
+    func wakingResultIDs(queue: String) -> Set<String> {
+        Set(resultFiles(queue).compactMap { file in
+            decodeResult(file)?.wakes == true ? file.lastPathComponent : nil
+        })
+    }
+
     /// The results waiting in a queue, oldest first, without taking them.
     public func waitingResults(queue: String) -> [SubagentResult] {
         resultFiles(queue).compactMap(decodeResult)
@@ -727,7 +733,9 @@ public struct SubagentStore: Sendable {
                 for file in files where file.pathExtension == "json" {
                     try? fm.moveItem(at: file, to: queueFolder.appendingPathComponent(file.lastPathComponent))
                 }
-                try? fm.removeItem(at: seatFolder)
+                if (try? fm.contentsOfDirectory(atPath: seatFolder.path).isEmpty) == true {
+                    try? fm.removeItem(at: seatFolder)
+                }
             }
         }
     }
@@ -825,6 +833,7 @@ public struct SubagentStore: Sendable {
     /// that would have woken them go to the pilot instead (`.bubbled`). Legacy records are only
     /// marked failed, as before.
     public func recoverInterrupted(now: Date = Date()) {
+        releaseClaims(seat: nil)
         Self.lock.lock(); defer { Self.lock.unlock() }
         let everyone = all()
         for var agent in everyone where agent.status == .working {
@@ -863,7 +872,7 @@ public struct SubagentStore: Sendable {
     public func adopt(epoch: Int) -> SubagentTreeCounts {
         Self.lock.lock(); defer { Self.lock.unlock() }
         let everyone = all()
-        for var agent in everyone where agent.isInTree {
+        for var agent in everyone where agent.isInTree && agent.adoptedEpoch < epoch {
             agent.adoptedEpoch = epoch
             write(agent)
         }

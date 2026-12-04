@@ -289,8 +289,8 @@ public struct SubagentTurnRequest: Sendable {
 
 /// An agent that can work as a sub-agent. Each dispatcher conforms.
 ///
-/// The hub calls `runSubagentTurn(_:)`. Until the dispatchers implement it, the default below
-/// passes the request to the older `runSubagentTurn(task:caller:…)`, with the pilot seat (for
+/// The hub calls `runSubagentTurn(_:)` for the Pilot's crew. The default below passes
+/// the request to the older `runSubagentTurn(task:caller:…)`, with the pilot seat (for
 /// an orbital) or the orbital's kind (for a suborbital) as the caller.
 public protocol SubagentExecutor: AnyObject, Sendable {
     var seatID: String { get }
@@ -520,10 +520,15 @@ public final class SubagentHub: @unchecked Sendable {
                 let folder = store.workFolder(id: agent.id)
                 try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
                 let current = store.get(id: agent.id) ?? agent
-                outcome = executor.runSubagentTurn(SubagentTurnRequest(
-                    role: setup.role, name: agent.path, task: accepted.task, policy: setup.policy, workspace: folder,
-                    sessionID: current.sessionID
-                ))
+                if case .legacySeat(let caller) = agent.parentRef {
+                    outcome = executor.runSubagentTurn(task: accepted.task, caller: caller, policy: setup.policy,
+                                                       workspace: folder, sessionID: current.sessionID)
+                } else {
+                    outcome = executor.runSubagentTurn(SubagentTurnRequest(
+                        role: setup.role, name: agent.path, task: accepted.task, policy: setup.policy, workspace: folder,
+                        sessionID: current.sessionID
+                    ))
+                }
                 if case .success(var output) = outcome, store.isCurrent(id: agent.id, token: accepted.token) {
                     output.text = applyOwnTags(output.text, agent: agent, policy: setup.policy)
                     outcome = .success(output)
@@ -558,12 +563,15 @@ public final class SubagentHub: @unchecked Sendable {
             return .success((Subagents.policy(caller: callerPolicy, target: targetPolicy),
                              .orbital(pilotSeat: seat, canLaunch: false, kinds: [], suborbitalLimit: 0)))
         case .pilot:
+            // The accepted task retains its requesting seat's permissions across a handover.
+            // A Pilot follow-up records the incoming seat as the new requester.
+            let pilotSeat = PilotStore(root: root).currentSeat() ?? agent.requestedBy
             let pilotPolicy = tools.load(seat: agent.requestedBy)
             guard pilotPolicy.isEnabled(.subagents) else { return .failure(switchOff(agent.requestedBy)) }
             guard targetPolicy.isEnabled(.subagents) else { return .failure(switchOff(agent.target)) }
             let policy = Subagents.orbitalPolicy(pilot: pilotPolicy, target: targetPolicy)
             let limit = store.budget.maxSuborbitalsPerOrbital
-            return .success((policy, .orbital(pilotSeat: agent.requestedBy, canLaunch: policy.isEnabled(.subagents) && limit > 0,
+            return .success((policy, .orbital(pilotSeat: pilotSeat, canLaunch: policy.isEnabled(.subagents) && limit > 0,
                                               kinds: registeredSeats, suborbitalLimit: limit)))
         case .orbital(let orbitalID):
             guard let orbital = store.get(id: orbitalID) else { return .failure(SubagentFailure("Its orbital was closed.")) }
@@ -609,7 +617,11 @@ public final class SubagentHub: @unchecked Sendable {
     /// Acts on the orbital blocks in the pilot's (or an orbital's) reply, and returns the text
     /// to post, with anything to report noted at the end.
     public static func reply(_ text: String, hub: SubagentHub?, caller: SubagentCaller, callerPolicy: AgentToolPolicy) -> String {
-        guard let hub else { return text }
+        guard let hub else {
+            let extracted = Subagents.extract(from: text)
+            guard !extracted.commands.isEmpty || !extracted.problems.isEmpty else { return text }
+            return withNotices((extracted.text, ["Orbital dispatch is unavailable."]))
+        }
         return withNotices(hub.handle(reply: text, caller: caller, callerPolicy: callerPolicy))
     }
 

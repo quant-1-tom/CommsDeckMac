@@ -3,19 +3,20 @@
 //  CommsDeck
 //
 //  Center column when "Comms" is selected (Slide 05 — "Know where each note went"):
-//    - Filter bar (All, Waiting, Quiet, Local) + optional active seat filter pill
+//    - Filter bar (Pilot, All, Waiting, Quiet, Local) + optional active seat filter pill
 //    - Chronological message timeline with sender -> recipient badges & live receipt status
-//    - Bottom composer with interactive recipient chips, Quiet / Local toggles, and Send button
+//    - Bottom composer with the elected Pilot route, Quiet / Local toggles, and Send button
 //
 
 import AppKit
 import CommsDeckCore
 import SwiftUI
 
-/// Chronological message timeline and multi-recipient composer.
+/// Chronological message timeline and Pilot composer.
 struct CommsFeedView: View {
 
     @ObservedObject var model: DeckViewModel
+    @StateObject private var pilotPicker = PilotPickerPresentation()
     @AppStorage("warpStripCollapsed") private var isWarpCoreCollapsed = false
     /// Height of the open Warp Core, including its title row. Remembered across launches.
     @AppStorage("warpCoreHeight") private var warpCoreHeight = WarpCoreSplit.standard
@@ -31,7 +32,7 @@ struct CommsFeedView: View {
             VStack(spacing: 0) {
                 feedHeader
                 Divider().overlay(DeckTheme.subtleBorder)
-                WarpCoreStrip(model: model, isCollapsed: $isWarpCoreCollapsed)
+                WarpCoreStrip(model: model, picker: pilotPicker, isCollapsed: $isWarpCoreCollapsed)
                     .frame(maxWidth: .infinity, maxHeight: isWarpCoreCollapsed ? nil : shown, alignment: .top)
                     .frame(height: isWarpCoreCollapsed ? nil : shown)
                 if isWarpCoreCollapsed {
@@ -133,20 +134,21 @@ struct CommsFeedView: View {
 
     // MARK: - Chronological Message Feed
 
-    private var workingSubagents: [Subagent] {
-        guard model.commsFilter == .all else { return [] }
-        return model.subagentsByParent.values.joined()
-            .filter { agent in
-                agent.status == .working
-                    && (model.focusedSeatID == nil || model.focusedSeatID == agent.parent)
-            }
-            .sorted { $0.id < $1.id }
+    private func showsProgress(for seat: String) -> Bool {
+        switch model.commsFilter {
+        case .pilot:
+            return seat == model.activePilotSeat
+        case .all:
+            return model.focusedSeatID == nil || model.focusedSeatID == seat
+        case .waiting, .quiet, .localOnly:
+            return false
+        }
     }
 
     @ViewBuilder
     private var timelineBody: some View {
-        let subagents = workingSubagents
-        if model.filteredEntries.isEmpty && subagents.isEmpty {
+        let hasProgress = model.workingSeats.contains(where: showsProgress(for:))
+        if model.filteredEntries.isEmpty && !hasProgress {
             emptyFeedState
         } else {
             ScrollViewReader { proxy in
@@ -160,12 +162,8 @@ struct CommsFeedView: View {
                             GrokTurnRow(
                                 grok: turn,
                                 scrollProxy: proxy,
-                                isVisible: model.commsFilter == .all
-                                    && (model.focusedSeatID == nil || model.focusedSeatID == turn.seat)
+                                isVisible: showsProgress(for: turn.seat)
                             )
-                        }
-                        ForEach(subagents) { agent in
-                            SubagentActivityCard(agent: agent)
                         }
                         Color.clear
                             .frame(height: 1)
@@ -197,25 +195,22 @@ struct CommsFeedView: View {
     private var emptyFeedState: some View {
         VStack(spacing: 12) {
             Spacer(minLength: 16)
-            Image(systemName: "tray")
+            Image(systemName: model.entries.isEmpty && model.activePilotSeat == nil ? "circle.dashed" : "tray")
                 .font(.system(size: 28))
                 .foregroundStyle(.secondary)
 
             Text(model.entries.isEmpty ? "No notes in the local relay yet" : "No notes match the current filter")
                 .font(.headline)
 
-            Text("Send a note to Codex or Claude below, or load a sample multi-agent sprint review flow to inspect delivery receipts.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-                .frame(maxWidth: 360)
-
             if model.entries.isEmpty {
+                Text(model.activePilotSeat == nil ? "A pilot will be assigned when an agent is ready." : "Send a note to the pilot below.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
                 Button("Load Sample Crew Flow") {
                     model.seedSampleSprintFlow()
                 }
-                .buttonStyle(.borderedProminent)
-                .tint(DeckTheme.brandPurple)
+                .buttonStyle(.bordered)
                 .controlSize(.small)
             }
             Spacer(minLength: 16)
@@ -564,56 +559,57 @@ struct CommsFeedView: View {
 
     // MARK: - Bottom Composer ("Compose with intent")
 
+    private var composerRoute: some View {
+        let pilot = model.pilotDescriptor
+        let color = model.pilotAccent
+        return HStack(spacing: 8) {
+            Text("To:")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+            Button {
+                pilotPicker.open(.composer)
+            } label: {
+                Label(pilot.map { "\($0.displayName) · pilot" } ?? "No pilot",
+                      systemImage: pilot?.symbolName ?? "circle.dashed")
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(color)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(color.opacity(pilot == nil ? 0.06 : 0.24), in: Capsule())
+                    .overlay {
+                        Capsule().strokeBorder(color.opacity(0.8),
+                                               style: StrokeStyle(lineWidth: 1, dash: pilot == nil ? [3, 3] : []))
+                    }
+            }
+            .buttonStyle(.plain)
+            .help("Show Pilot and crew status")
+            .popover(isPresented: pilotPicker.binding(for: .composer), arrowEdge: .top) {
+                PilotPickerView(model: model, picker: pilotPicker)
+            }
+
+            if pilot == nil {
+                Button("Show Warp Core") {
+                    isWarpCoreCollapsed = false
+                    pilotPicker.open(.core)
+                }
+                .buttonStyle(.link)
+                .font(.caption)
+            }
+        }
+    }
+
+    private var canSendToPilot: Bool {
+        model.activePilotSeat != nil && model.canSendDraft
+    }
+
+    private func sendToPilot() {
+        guard canSendToPilot else { return }
+        model.sendDraft()
+    }
+
     private var composerPanel: some View {
         VStack(alignment: .leading, spacing: 9) {
-            // Recipient chip picker
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 6) {
-                    Text("To:")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.secondary)
-
-                    if !model.hasConfiguredSeats {
-                        Button {
-                            model.selectedSection = .accounts
-                        } label: {
-                            Text("No agents connected yet. Connect one in Accounts.")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                        .buttonStyle(.plain)
-                    } else if model.composerRecipients.isEmpty {
-                        Text("Everyone")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-
-                    ForEach(model.seatSnapshots.map(\.descriptor)) { seat in
-                        let selected = model.composerRecipients.contains(seat.id)
-                        let color = DeckTheme.color(for: seat.accent)
-                        Button {
-                            model.toggleComposerRecipient(seat.id)
-                        } label: {
-                            HStack(spacing: 4) {
-                                Image(systemName: seat.symbolName)
-                                    .font(.system(size: 10))
-                                Text(seat.displayName)
-                                    .font(.caption.weight(.medium))
-                            }
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 4)
-                            .background(
-                                Capsule().fill(selected ? color.opacity(0.24) : DeckTheme.cardBackground)
-                            )
-                            .overlay(
-                                Capsule().stroke(selected ? color.opacity(0.8) : DeckTheme.subtleBorder, lineWidth: 1)
-                            )
-                            .foregroundStyle(selected ? color : Color.secondary)
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-            }
+            composerRoute
 
             if !model.draftAttachments.isEmpty {
                 draftAttachmentsRow
@@ -636,7 +632,7 @@ struct CommsFeedView: View {
                 .buttonStyle(.plain)
                 .help("Attach files for the agents to review. You can also drop files here.")
 
-                TextField("Send a message to the selected seat(s)…", text: $model.draftText, axis: .vertical)
+                TextField(model.pilotDescriptor.map { "Message \($0.displayName)…" } ?? "Waiting for a pilot…", text: $model.draftText, axis: .vertical)
                     .textFieldStyle(.plain)
                     .lineLimit(1...4)
                     .padding(9)
@@ -649,11 +645,11 @@ struct CommsFeedView: View {
                             .stroke(DeckTheme.subtleBorder, lineWidth: 1)
                     )
                     .onSubmit {
-                        model.sendDraft()
+                        sendToPilot()
                     }
 
                 Button {
-                    model.sendDraft()
+                    sendToPilot()
                 } label: {
                     Label("Send", systemImage: "arrow.up.circle.fill")
                         .font(.subheadline.weight(.semibold))
@@ -661,12 +657,12 @@ struct CommsFeedView: View {
                         .padding(.vertical, 8)
                         .background(
                             RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                .fill(model.canSendDraft ? DeckTheme.brandPurple : DeckTheme.cardBackground)
+                                .fill(canSendToPilot ? DeckTheme.brandPurple : DeckTheme.cardBackground)
                         )
-                        .foregroundStyle(model.canSendDraft ? Color.white : Color.secondary)
+                        .foregroundStyle(canSendToPilot ? Color.white : Color.secondary)
                 }
                 .buttonStyle(.plain)
-                .disabled(!model.canSendDraft)
+                .disabled(!canSendToPilot)
                 .keyboardShortcut(.defaultAction)
             }
 

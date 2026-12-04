@@ -298,6 +298,7 @@ public extension CodexCLI {
     func runTurn(
         _ request: CodexTurnRequest,
         timeout: TimeInterval = 300,
+        cancellation: TurnCancellation? = nil,
         onProgress: ((GrokTurnProgress) -> Void)? = nil
     ) -> CodexTurnResult {
         guard isInstalled else {
@@ -308,6 +309,7 @@ public extension CodexCLI {
             request.cliArguments(),
             timeout: timeout,
             environment: request.policy.environment(gitHubBin: GitHubCLI.appOwned().home.appendingPathComponent("bin").path),
+            cancellation: cancellation,
             onStdoutLines: onProgress.map { report in
                 { lines in
                     for line in lines { CodexTurnParser.applyProgress(line: line, to: &progress) }

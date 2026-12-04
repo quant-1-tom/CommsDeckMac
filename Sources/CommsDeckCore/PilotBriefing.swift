@@ -42,6 +42,28 @@ extension AgentBriefing {
         return lines.joined(separator: "\n")
     }
 
+    func pilotTurnPrompt(
+        notes: [Note], earlier: [Note], results: [SubagentResult],
+        tree: [OrbitNode], budget: OrbitBudget, handover: PilotEvent?
+    ) -> String {
+        var sections = [pilotStatusBlock(tree: tree, budget: budget, results: results)]
+        if let handover { sections.append(Self.handoverSection(event: handover, tree: tree)) }
+        if !earlier.isEmpty {
+            sections.append(Self.notesSection(earlier, header: "Earlier Pilot conversation, oldest first:"))
+        }
+        if !notes.isEmpty {
+            var attachmentBudget = AttachmentStore.inlineTurnBudget
+            sections.append(Self.notesSection(notes) { note in
+                attachmentLines(for: note, budget: &attachmentBudget)
+            })
+        }
+        for result in results {
+            let status = result.succeeded ? result.kind.rawValue : "\(result.kind.rawValue), failed"
+            sections.append("Orbital report: \(result.path) (\(status))\nTask: \(result.task)\n\(result.result)")
+        }
+        return sections.joined(separator: "\n\n")
+    }
+
     /// What the new pilot inherits on its first turn.
     public static func handoverSection(
         event: PilotEvent, tree: [OrbitNode], addendum: String? = nil
@@ -50,7 +72,7 @@ extension AgentBriefing {
         var lines: [String] = []
         if let old = event.from {
             let name = Seats.descriptor(for: old).displayName
-            lines.append("[Handover] You are now the pilot. You took over from \(name) at \(time). The owner chose this.")
+            lines.append("[Handover] You are now the pilot. You took over from \(name) at \(time).")
         } else {
             lines.append("[Handover] You were chosen as pilot at \(time).")
         }

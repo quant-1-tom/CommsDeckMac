@@ -23,13 +23,21 @@ public final class ClaudeDispatcher: SeatTurnDispatcher, SubagentExecutor, @unch
         mailbox.root.appendingPathComponent("agents/claude/workspace", isDirectory: true)
     }
 
+    private var pilotDispatcher: PilotDispatcher {
+        PilotDispatcher(mailbox: mailbox, seat: seatID, hub: subagentHub)
+    }
+
     public func hasWork() -> Bool {
-        mailbox.pending(for: seatID).contains { !$0.isPrivate && !$0.quiet }
+        let pilot = pilotDispatcher
+        if pilot.isActive { return pilot.hasWork }
+        return mailbox.pending(for: seatID).contains { !$0.isPrivate && !$0.quiet }
             || (subagentHub?.store.hasResults(for: seatID) ?? false)
     }
 
     public func currentBriefing() -> String {
         let briefing = makeBriefing()
+        let pilot = pilotDispatcher
+        if pilot.isActive { return pilot.briefingText(briefing) }
         return briefing.rules() + "\n\n" + briefing.statusBlock()
     }
 
@@ -53,6 +61,26 @@ public final class ClaudeDispatcher: SeatTurnDispatcher, SubagentExecutor, @unch
     public func processInbox(onProgress: ((GrokTurnProgress) -> Void)? = nil) -> DispatchOutcome {
         guard lock.try() else { return .busy }
         defer { lock.unlock() }
+
+        let pilot = pilotDispatcher
+        if pilot.isActive {
+            let briefing = makeBriefing()
+            try? FileManager.default.createDirectory(at: workspace, withIntermediateDirectories: true)
+            return pilot.process(briefing: briefing) { prompt, cancellation in
+                let started = Date()
+                let (outcome, activity, usage) = runTurn(
+                    prompt: prompt, briefing: briefing, sessionID: nil,
+                    timeout: ReplyTimeLimit.seconds(root: mailbox.root), onProgress: onProgress,
+                    rules: briefing.pilotRules()
+                )
+                guard let text = outcome.text else {
+                    return .failure(SubagentFailure(outcome.timedOut ? "The reply timed out." : "Claude Code did not return an answer."))
+                }
+                let context = ContextUsageStore(root: mailbox.root)
+                if let usage { try? context.save(usage) } else { context.clear(seat: seatID) }
+                return .success((text, activity.trace(seconds: Date().timeIntervalSince(started))))
+            }
+        }
 
         let waiting = mailbox.pending(for: seatID)
         let heldPrivate = waiting.filter(\.isPrivate).count
@@ -153,13 +181,29 @@ public final class ClaudeDispatcher: SeatTurnDispatcher, SubagentExecutor, @unch
     /// is kept so follow-ups have context; Claude Code ties it to that folder, so it always runs there.
     public func runSubagentTurn(task: String, caller: String, policy: AgentToolPolicy, workspace scratch: URL,
                                 sessionID: String?) -> Result<SubagentTurnOutput, SubagentFailure> {
+        runDelegatedTurn(task: task, caller: caller, policy: policy, workspace: scratch, sessionID: sessionID)
+    }
+
+    public func runSubagentTurn(_ request: SubagentTurnRequest) -> Result<SubagentTurnOutput, SubagentFailure> {
+        runDelegatedTurn(task: request.task, caller: request.role.legacyCaller, policy: request.policy,
+                         workspace: request.workspace, sessionID: request.sessionID, roleRequest: request)
+    }
+
+    private func runDelegatedTurn(
+        task: String, caller: String, policy: AgentToolPolicy, workspace scratch: URL, sessionID: String?,
+        roleRequest: SubagentTurnRequest? = nil
+    ) -> Result<SubagentTurnOutput, SubagentFailure> {
         var briefing = makeBriefing()
         briefing.policy = policy
         briefing.workspacePath = scratch.path
+        let prompt = roleRequest.map { briefing.subagentPrompt(for: $0) }
+            ?? briefing.subagentPrompt(task: task, caller: caller)
+        let rules = roleRequest.map { briefing.subagentRules(for: $0, budget: subagentHub?.store.budget ?? SubagentStore(root: mailbox.root).budget) }
+            ?? briefing.subagentRules(caller: caller)
         let output = cli.run(
-            ClaudeCLI.replyArguments(rules: briefing.subagentRules(caller: caller), policy: policy, sessionID: sessionID),
+            ClaudeCLI.replyArguments(rules: rules, policy: policy, sessionID: sessionID),
             timeout: ReplyTimeLimit.seconds(root: mailbox.root),
-            input: briefing.subagentPrompt(task: task, caller: caller),
+            input: prompt,
             workingDirectory: scratch
         ) { _ in }
         let reply = ClaudeCLI.interpret(output)
@@ -170,15 +214,18 @@ public final class ClaudeDispatcher: SeatTurnDispatcher, SubagentExecutor, @unch
     /// One Claude Code turn. `sessionID` continues the saved conversation.
     private func runTurn(
         prompt: String, briefing: AgentBriefing, sessionID: String?, timeout: TimeInterval,
-        onProgress: ((GrokTurnProgress) -> Void)?
+        onProgress: ((GrokTurnProgress) -> Void)?,
+        rules: String? = nil,
+        cancellation: TurnCancellation? = nil
     ) -> (ClaudeTurnReply, ClaudeTurnActivity, ContextUsage?) {
         var stdoutLines: [String] = []
         var activity = ClaudeTurnActivity()
         let output = cli.run(
-            ClaudeCLI.replyArguments(rules: briefing.rules(), policy: briefing.policy, sessionID: sessionID),
+            ClaudeCLI.replyArguments(rules: rules ?? briefing.rules(), policy: briefing.policy, sessionID: sessionID),
             timeout: timeout,
             input: prompt,
-            workingDirectory: briefing.policy.allowsAnyTool ? workspace : nil
+            workingDirectory: briefing.policy.allowsAnyTool ? workspace : nil,
+            cancellation: cancellation
         ) { lines in
             stdoutLines.append(contentsOf: lines)
             let previous = activity.progress

@@ -25,6 +25,10 @@ struct SubagentDetailView: View {
             if let agent {
                 header(agent)
                 Divider()
+                if let orbital = model.presentedOrbitals.first(where: { $0.id == agent.id }), !orbital.children.isEmpty {
+                    suborbitals(orbital.children)
+                    Divider()
+                }
                 transcript(agent)
                 Divider()
                 HStack {
@@ -70,7 +74,7 @@ struct SubagentDetailView: View {
                     .foregroundStyle(color)
                 Text(agent.name)
                     .font(.title3.weight(.semibold))
-                Text("\(kind.displayName) sub-agent of \(Seats.descriptor(for: agent.parent).displayName)")
+                Text("\(kind.displayName) \(parentage(agent))")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
             }
@@ -83,6 +87,32 @@ struct SubagentDetailView: View {
                     .foregroundStyle(.secondary)
                     .lineLimit(3)
                     .textSelection(.enabled)
+            }
+        }
+    }
+
+    private func parentage(_ agent: Subagent) -> String {
+        switch agent.parentRef {
+        case .pilot:
+            return model.pilotDescriptor.map { "orbital of \($0.displayName)" } ?? "orbital"
+        case .orbital(let id):
+            return model.presentedOrbitals.first { $0.id == id }.map { "suborbital of \($0.agent.name)" } ?? "suborbital"
+        case .legacySeat(let seat):
+            return "sub-agent of \(Seats.descriptor(for: seat).displayName)"
+        }
+    }
+
+    private func suborbitals(_ children: [OrbitNode]) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Suborbitals").font(.caption.weight(.semibold))
+            ForEach(children) { child in
+                Button {
+                    model.selectedSubagentID = child.id
+                } label: {
+                    Label(child.agent.name, systemImage: "diamond.fill")
+                        .foregroundStyle(DeckTheme.seatColor(child.agent.target))
+                }
+                .buttonStyle(.link)
             }
         }
     }

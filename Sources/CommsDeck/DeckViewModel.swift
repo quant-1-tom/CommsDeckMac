@@ -51,6 +51,7 @@ enum DeckSection: String, CaseIterable, Identifiable {
 
 /// Filter tabs atop the Comms chronological feed.
 enum CommsFilter: String, CaseIterable, Identifiable {
+    case pilot = "Pilot"
     case all = "All"
     case waiting = "Waiting"
     case quiet = "Quiet"
@@ -323,7 +324,11 @@ final class DeckViewModel: ObservableObject {
     }
 
     /// Optional seat filter when the owner clicks an agent in the left sidebar (`nil` shows all seats).
-    @Published var focusedSeatID: String? = nil
+    @Published var focusedSeatID: String? = nil {
+        didSet {
+            if focusedSeatID != nil, commsFilter == .pilot { commsFilter = .all }
+        }
+    }
 
     /// Planet under the pointer on the Warp Core, if any.
     @Published var hoveredWarpSeatID: String?
@@ -337,7 +342,11 @@ final class DeckViewModel: ObservableObject {
     // MARK: - Comms Feed & Inspector State
 
     /// Active filter pill in the Comms header.
-    @Published var commsFilter: CommsFilter = .all
+    @Published var commsFilter: CommsFilter = .pilot {
+        didSet {
+            if commsFilter == .pilot, focusedSeatID != nil { focusedSeatID = nil }
+        }
+    }
 
     /// Chronological entries loaded from `Mailbox`.
     @Published private(set) var entries: [TimelineEntry] = []
@@ -428,6 +437,9 @@ final class DeckViewModel: ObservableObject {
     @Published private(set) var workingSeats: Set<String> = []
     private var workingSeatObservation: AnyCancellable?
 
+    /// The persisted Pilot assignment, published for the composer and Warp Core.
+    @Published private(set) var activePilotSeat: String?
+    private let pilotStore: PilotStore
     private let mailbox: Mailbox
     private let traces: TurnTraceStore
     private let agentOrderStore: AgentOrderStore
@@ -451,6 +463,9 @@ final class DeckViewModel: ObservableObject {
 
     init(mailbox: Mailbox) {
         self.mailbox = mailbox
+        let pilotStore = PilotStore(root: mailbox.root)
+        pilotStore.resetOnLaunch()
+        self.pilotStore = pilotStore
         self.mailboxPath = mailbox.root.path
         self.traces = TurnTraceStore(root: mailbox.root)
         let orderStore = AgentOrderStore(root: mailbox.root)
@@ -504,7 +519,10 @@ final class DeckViewModel: ObservableObject {
         refresh()
         for runtime in runtimes {
             runtime.turn.start()
-            runtime.turn.onTurnFinished = { [weak self] in self?.refresh() }
+            runtime.turn.onTurnFinished = { [weak self] in
+                self?.refreshAccountUsage()
+                self?.refresh()
+            }
 
             // Signing in to an agent sets up its seat; signing out removes it.
             let seat = runtime.seat
@@ -545,6 +563,10 @@ final class DeckViewModel: ObservableObject {
                 if !involvesSeat { return false }
             }
             switch commsFilter {
+            case .pilot:
+                let note = entry.note
+                if note.from == Seats.owner { return note.to == Seats.pilot }
+                return note.to == Seats.owner && note.via == Seats.pilot
             case .all:
                 return true
             case .waiting:
@@ -571,11 +593,10 @@ final class DeckViewModel: ObservableObject {
         return seatSnapshots.first(where: { $0.id == id })
     }
 
-    /// Whether the composer has non-empty text and at least one target recipient.
+    /// Whether the composer has content and a Pilot is available.
     var canSendDraft: Bool {
         let hasText = !draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        let hasTarget = !composerRecipients.isEmpty || !seatSnapshots.isEmpty
-        return (hasText || !draftAttachments.isEmpty) && hasTarget
+        return (hasText || !draftAttachments.isEmpty) && activePilotSeat != nil
     }
 
     /// Whether any agent has been set up yet. Drives the empty states.
@@ -590,6 +611,53 @@ final class DeckViewModel: ObservableObject {
     @Published var isRefreshingUsage = false
     var usageSources: [AccountUsageSource] { runtimes.compactMap(\.usage) }
     private(set) var usageRefreshFinishedAt: Date?
+    private var readyPilotSeats: [String] = []
+    private var pilotReadinessGeneration = 0
+
+    private func refreshPilotReadiness(configured: [String]) {
+        // Wait for the launch checks so the first account to answer does not win by timing.
+        guard runtimes.allSatisfy({ $0.accounts.status != nil }) else { return }
+        let ready = runtimes.compactMap { runtime -> String? in
+            guard configured.contains(runtime.seat), case .signedIn = runtime.accounts.status else { return nil }
+            return runtime.seat
+        }
+        if ready != readyPilotSeats {
+            let removed = Set(readyPilotSeats).subtracting(ready)
+            for seat in removed {
+                accountUsage.removeValue(forKey: seat)
+            }
+            readyPilotSeats = ready
+            pilotReadinessGeneration += 1
+            usageRefreshFinishedAt = nil
+            if !removed.isEmpty {
+                reconcilePilot()
+            }
+        }
+        guard !ready.isEmpty else { return }
+        if usageRefreshFinishedAt.map({ Date().timeIntervalSince($0) >= 300 }) ?? true {
+            refreshAccountUsage()
+        }
+    }
+
+    private func reconcilePilot() {
+        let current = pilotStore.currentSeat()
+        let next = PilotElection.select(current: current, readySeats: readyPilotSeats, usage: accountUsage)
+        if next != current {
+            if let next {
+                let reason = current == nil ? "automatic selection" : "pilot unavailable or out of quota"
+                let event = pilotStore.choose(next, reason: reason, tree: subagentHub.store.counts())
+                if pilotStore.currentSeat() == next {
+                    subagentHub.store.adopt(epoch: event.epoch)
+                }
+            } else {
+                pilotStore.clear(reason: "no ready pilot with remaining quota")
+            }
+        }
+        let persisted = pilotStore.currentSeat()
+        if activePilotSeat != persisted {
+            activePilotSeat = persisted
+        }
+    }
 
     /// Fetches account usage without blocking the main thread.
     func refreshAccountUsage(force: Bool = false) {
@@ -601,6 +669,7 @@ final class DeckViewModel: ObservableObject {
 
         isRefreshingUsage = true
         let sources = usageSources
+        let readinessGeneration = pilotReadinessGeneration
         Task { [weak self] in
             let results = await withTaskGroup(of: AccountUsage.self) { group in
                 for source in sources {
@@ -620,9 +689,11 @@ final class DeckViewModel: ObservableObject {
                 return usageBySeat
             }
             guard let self else { return }
+            self.isRefreshingUsage = false
+            guard self.pilotReadinessGeneration == readinessGeneration else { return }
             self.usageRefreshFinishedAt = Date()
             self.accountUsage = results
-            self.isRefreshingUsage = false
+            self.reconcilePilot()
         }
     }
 
@@ -681,6 +752,8 @@ final class DeckViewModel: ObservableObject {
         if let focused = focusedSeatID, !configured.contains(focused) {
             focusedSeatID = nil
         }
+
+        refreshPilotReadiness(configured: configured)
 
         // A note waiting for an agent is answered here, once its account is signed in.
         for runtime in runtimes {
@@ -928,16 +1001,10 @@ final class DeckViewModel: ObservableObject {
     /// Sends the composed message as `owner` and selects the newly created note in the inspector.
     func sendDraft() {
         guard canSendDraft else { return }
-        let recipients = Seats.composerRecipients(
-            selected: composerRecipients,
-            connected: seatSnapshots.map(\.id)
-        )
-        let targetExpression = recipients.joined(separator: ", ")
-
         do {
             let note = try mailbox.send(
                 from: Seats.owner,
-                to: targetExpression,
+                to: Seats.pilot,
                 text: draftText,
                 quiet: draftQuiet,
                 isPrivate: draftPrivate,
@@ -947,8 +1014,8 @@ final class DeckViewModel: ObservableObject {
             draftAttachments = []
             let fileCount = note.attachments.count
             statusBanner = fileCount == 0
-                ? "Queued for \(note.to)."
-                : "Queued for \(note.to) with \(fileCount) file\(fileCount == 1 ? "" : "s")."
+                ? "Queued for Pilot."
+                : "Queued for Pilot with \(fileCount) file\(fileCount == 1 ? "" : "s")."
             statusIsError = false
             refresh()
             selectedNoteID = note.id
