@@ -28,6 +28,21 @@ private func briefingTree() throws -> [OrbitNode] {
             OrbitNode(agent: docs, children: [])]
 }
 
+private func briefingEvent(from: String?) throws -> PilotEvent {
+    let source = from.map { "\"\($0)\"" } ?? "null"
+    return try JSONDecoder().decode(PilotEvent.self, from: Data("""
+        {"kind":"\(from == nil ? "chosen" : "swapped")","from":\(source),"to":"codex","epoch":2,
+         "time":200,"reason":"owner","adoptedOrbitals":2,"adoptedSuborbitals":1}
+        """.utf8))
+}
+
+private func briefingNote(
+    _ id: String, from: String, to: String, via: String? = Seats.pilot, isPrivate: Bool = false
+) -> Note {
+    Note(id: id, from: from, to: to, via: via, time: "2026-12-04 01:00:00",
+         machine: "Mac", quiet: false, isPrivate: isPrivate, text: "Note \(id)")
+}
+
 let briefingChecks: [Check] = [
     Check(name: "briefing: pilot status shows the nested crew and current budget") {
         let tree = try briefingTree()
@@ -42,21 +57,17 @@ let briefingChecks: [Check] = [
     },
 
     Check(name: "briefing: handover lists every adopted node and the former pilot's addendum") {
-        try withTemporaryMailbox { mailbox in
-            let pilot = PilotStore(root: mailbox.root)
-            let counts = SubagentTreeCounts(orbitals: 2, suborbitals: 1)
-            let chosen = pilot.choose("claude", reason: "owner", tree: counts)
-            let swapped = pilot.choose("codex", reason: "owner", tree: counts)
-            let tree = try briefingTree()
-            let addendum = "Claude's last answer, posted after the swap: The review is underway."
-            let handover = AgentBriefing.handoverSection(event: swapped, tree: tree, addendum: addendum)
-            try expect(handover.contains("You took over from Claude at"), "former pilot")
-            try expect(handover.contains("- Audit (Codex)") && handover.contains("\n  - Audit/Lint (Grok)")
-                       && handover.contains("- Docs (Claude)"), "every adopted node")
-            try expect(handover.contains(addendum), "last answer")
-            try expect(AgentBriefing.handoverSection(event: chosen, tree: tree)
-                .hasPrefix("[Handover] You were chosen as pilot at "), "initial choice")
-        }
+        let chosen = try briefingEvent(from: nil)
+        let swapped = try briefingEvent(from: "claude")
+        let tree = try briefingTree()
+        let addendum = "Claude's last answer, posted after the swap: The review is underway."
+        let handover = AgentBriefing.handoverSection(event: swapped, tree: tree, addendum: addendum)
+        try expect(handover.contains("You took over from Claude at"), "former pilot")
+        try expect(handover.contains("- Audit (Codex)") && handover.contains("\n  - Audit/Lint (Grok)")
+                   && handover.contains("- Docs (Claude)"), "every adopted node")
+        try expect(handover.contains(addendum), "last answer")
+        try expect(AgentBriefing.handoverSection(event: chosen, tree: tree)
+            .hasPrefix("[Handover] You were chosen as pilot at "), "initial choice")
     },
 
     Check(name: "briefing: only permitted orbitals get suborbital command examples") {
@@ -78,15 +89,13 @@ let briefingChecks: [Check] = [
     },
 
     Check(name: "briefing: pilot history follows the role across seats") {
-        try withTemporaryMailbox { mailbox in
-            let request = try mailbox.send(from: Seats.owner, to: Seats.pilot, via: Seats.pilot, text: "Review")
-            let claude = try mailbox.send(from: "claude", to: Seats.owner, via: Seats.pilot, text: "Starting")
-            _ = try mailbox.send(from: "claude", to: Seats.owner, text: "Legacy")
-            _ = try mailbox.send(from: Seats.owner, to: Seats.pilot, via: Seats.pilot, text: "Private", isPrivate: true)
-            let codex = try mailbox.send(from: "codex", to: Seats.owner, via: Seats.pilot, text: "Done")
-            let timeline = mailbox.timeline()
-            try expectEqual(AgentBriefing.pilotHistory(timeline), [request, claude, codex], "pilot notes only")
-            try expectEqual(AgentBriefing.pilotHistory(timeline, excluding: [codex.id], limit: 1), [claude], "exclusions and limit")
-        }
+        let request = briefingNote("1", from: Seats.owner, to: Seats.pilot)
+        let claude = briefingNote("2", from: "claude", to: Seats.owner)
+        let legacy = briefingNote("3", from: "claude", to: Seats.owner, via: nil)
+        let privateNote = briefingNote("4", from: Seats.owner, to: Seats.pilot, isPrivate: true)
+        let codex = briefingNote("5", from: "codex", to: Seats.owner)
+        let timeline = [request, claude, legacy, privateNote, codex]
+        try expectEqual(AgentBriefing.pilotHistory(timeline), [request, claude, codex], "pilot notes only")
+        try expectEqual(AgentBriefing.pilotHistory(timeline, excluding: [codex.id], limit: 1), [claude], "exclusions and limit")
     },
 ]
