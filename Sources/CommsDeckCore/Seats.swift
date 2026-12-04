@@ -65,8 +65,8 @@ public struct SeatDescriptor: Equatable, Identifiable, Sendable {
     /// How notes are delivered to this seat.
     public let deliveryMode: SeatDeliveryMode
 
-    /// True for the primary v1 pilot pair (`codex` and `claude`, Slide 03 & Slide 10).
-    public let isPrimaryPilotSeat: Bool
+    /// True for the primary CLI pair (`codex` and `claude`, Slide 03 & Slide 10).
+    public let isPrimarySeat: Bool
 
     public init(
         id: String,
@@ -74,14 +74,14 @@ public struct SeatDescriptor: Equatable, Identifiable, Sendable {
         symbolName: String,
         accent: SeatAccent,
         deliveryMode: SeatDeliveryMode,
-        isPrimaryPilotSeat: Bool = false
+        isPrimarySeat: Bool = false
     ) {
         self.id = id
         self.displayName = displayName
         self.symbolName = symbolName
         self.accent = accent
         self.deliveryMode = deliveryMode
-        self.isPrimaryPilotSeat = isPrimaryPilotSeat
+        self.isPrimarySeat = isPrimarySeat
     }
 }
 
@@ -103,7 +103,7 @@ public enum Seats {
             symbolName: "chevron.left.forwardslash.chevron.right",
             accent: .cyan,
             deliveryMode: .cliHooksAndMCP,
-            isPrimaryPilotSeat: true
+            isPrimarySeat: true
         ),
         SeatDescriptor(
             id: "claude",
@@ -111,7 +111,7 @@ public enum Seats {
             symbolName: "sun.max.fill",
             accent: .orange,
             deliveryMode: .cliHooksAndMCP,
-            isPrimaryPilotSeat: true
+            isPrimarySeat: true
         ),
         SeatDescriptor(
             id: "vibe",
@@ -159,6 +159,17 @@ public enum Seats {
         deliveryMode: .nativeApp
     )
 
+    /// Descriptor for the shared pilot inbox.
+    public static let pilotDescriptor = SeatDescriptor(
+        id: pilot,
+        displayName: "Pilot",
+        symbolName: "circle.hexagongrid.fill",
+        accent: .indigo,
+        deliveryMode: .cliHooksAndMCP
+    )
+
+    public static let pilot = "pilot"
+
     /// Canonical identifier for the owner seat.
     public static let owner = "owner"
 
@@ -169,9 +180,9 @@ public enum Seats {
     /// All agent seat identifiers. Every seat in this list receives notes sent to `all`.
     public static let agents: [String] = agentDescriptors.map(\.id)
 
-    /// Every seat a note may be addressed to by name (all agents plus `owner`).
+    /// Every seat a note may be addressed to by name (all agents, the owner, and the pilot role).
     public static var known: [String] {
-        agents + [owner]
+        agents + [owner, pilot]
     }
 
     /// Orders seat identifiers for display: catalog seats in catalog order first,
@@ -189,6 +200,9 @@ public enum Seats {
         let normalized = seatID.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if normalized == owner {
             return ownerDescriptor
+        }
+        if normalized == pilot {
+            return pilotDescriptor
         }
         if let match = agentDescriptors.first(where: { $0.id == normalized }) {
             return match

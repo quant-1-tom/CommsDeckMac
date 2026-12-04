@@ -24,6 +24,55 @@ let mailboxChecks: [Check] = [
         try expectEqual(Seats.composerRecipients(selected: selected, connected: connected), selected, "selected recipients in order")
     },
 
+    Check(name: "pilot mailbox: the queue belongs to the role and receipts follow the active pilot") {
+        try withTemporaryMailbox { mailbox in
+            let note = try mailbox.send(from: Seats.owner, to: "@Pilot", text: "hello")
+            try expectEqual(note.via, Seats.pilot, "owner note uses the pilot role")
+            try expectEqual(mailbox.pending(for: Seats.pilot), [note], "shared inbox copy")
+            try expectEqual(mailbox.pendingCount(for: "claude"), 0, "concrete inbox is empty")
+            try expectEqual(mailbox.deliveryReport(for: note).recipients.first?.activeWaitReason, .noPilot, "no pilot")
+            try expectEqual(Seats.descriptor(for: Seats.pilot).displayName, "Pilot", "pilot descriptor")
+
+            try mailbox.updateSeatState(for: Seats.pilot, presence: .spent)
+            try mailbox.updateSeatState(for: "claude", presence: .active)
+            try expectEqual(mailbox.configuredSeatIDs(), ["claude"], "virtual seat is excluded")
+            try expect(!mailbox.isConfigured(Seats.pilot), "virtual seat cannot be configured")
+            let pilot = PilotStore(root: mailbox.root)
+            pilot.choose("claude", reason: "owner", tree: SubagentTreeCounts(orbitals: 0, suborbitals: 0))
+            let reports = mailbox.deliveryReports(for: [note])
+            try expectEqual(reports[note.id]?.recipients.first?.activeWaitReason, .seatBusy, "pilot's concrete state")
+
+            let hidden = try mailbox.send(from: Seats.owner, to: Seats.pilot, text: "private", isPrivate: true)
+            try expectEqual(try mailbox.take(for: Seats.pilot, takenBy: "claude"), [note], "take from shared inbox")
+            try expectEqual(mailbox.pending(for: Seats.pilot), [hidden], "private note stays queued")
+            pilot.choose("codex", reason: "owner", tree: SubagentTreeCounts(orbitals: 0, suborbitals: 0))
+            let receipt = mailbox.deliveryReport(for: note).recipients.first
+            try expectEqual(receipt?.takenBy, "claude", "taking seat survives the swap")
+            try expectEqual(receipt?.recipientDisplayName, "Pilot (Claude)", "delivery label")
+            try expectEqual(receipt?.events.first?.waitReason, .noPilot, "initial reason remains in history")
+
+            let messages = mailbox.root.appendingPathComponent("log/messages.jsonl")
+            try FileManager.default.removeItem(at: messages)
+            try expectEqual(mailbox.timeline(), [note, hidden], "timeline finds pilot copies without the log")
+        }
+    },
+
+    Check(name: "mailbox: legacy note, delivery event and seat state JSON still decode") {
+        let decoder = JSONDecoder()
+        let note = try decoder.decode(Note.self, from: Data("""
+        {"id":"1","from":"owner","to":"claude","time":"2026-01-01 10:00:00","machine":"local","text":"old note"}
+        """.utf8))
+        try expectEqual(note.via, nil, "legacy note has no role")
+        let event = try decoder.decode(DeliveryEvent.self, from: Data("""
+        {"id":"1-claude-delivered","noteID":"1","recipient":"claude","stage":"delivered","time":"2026-01-01 10:00:00"}
+        """.utf8))
+        try expectEqual(event.takenBy, nil, "legacy event has no taking seat")
+        let state = try decoder.decode(SeatState.self, from: Data("""
+        {"seat":"claude","presence":"idle","hasUnsentDraft":false,"updatedAt":"","lastSeenEpoch":0}
+        """.utf8))
+        try expectEqual(state, SeatState.initial(for: "claude"), "legacy seat state")
+    },
+
     Check(name: "send: a note to two seats is written once per recipient") {
         try withTemporaryMailbox { mailbox in
             let note = try mailbox.send(from: "owner", to: "claude, grok", text: "hello")

@@ -47,6 +47,9 @@ public enum WaitReason: String, Codable, Equatable, Sendable {
     /// Seat is idle and note is ready in its inbox for immediate pickup.
     case readyInInbox = "ready_in_inbox"
 
+    /// The shared pilot inbox is waiting for a pilot to be chosen.
+    case noPilot = "no_pilot"
+
     /// Concise badge title for compact timeline pills.
     public var shortLabel: String {
         switch self {
@@ -64,6 +67,8 @@ public enum WaitReason: String, Codable, Equatable, Sendable {
             return "Usage spent"
         case .readyInInbox:
             return "Queued"
+        case .noPilot:
+            return "No pilot"
         }
     }
 
@@ -84,6 +89,8 @@ public enum WaitReason: String, Codable, Equatable, Sendable {
             return "Seat has reached its usage limit; consider handing the task off."
         case .readyInInbox:
             return "Persisted in local inbox and ready for immediate delivery."
+        case .noPilot:
+            return "Waiting for the owner to choose a pilot."
         }
     }
 
@@ -130,6 +137,9 @@ public struct DeliveryEvent: Codable, Equatable, Identifiable, Sendable {
     /// Snapshot of the wait reason when `stage == .queued`, or `nil` once `.delivered`.
     public let waitReason: WaitReason?
 
+    /// The concrete seat or migration process that took the note.
+    public let takenBy: String?
+
     /// Local timestamp (`yyyy-MM-dd HH:mm:ss`) when this transition occurred.
     public let time: String
 
@@ -138,7 +148,8 @@ public struct DeliveryEvent: Codable, Equatable, Identifiable, Sendable {
         recipient: String,
         stage: DeliveryStage,
         waitReason: WaitReason? = nil,
-        time: String
+        time: String,
+        takenBy: String? = nil
     ) {
         self.id = "\(noteID)-\(recipient)-\(stage.rawValue)"
         self.noteID = noteID
@@ -146,6 +157,7 @@ public struct DeliveryEvent: Codable, Equatable, Identifiable, Sendable {
         self.stage = stage
         self.waitReason = waitReason
         self.time = time
+        self.takenBy = takenBy
     }
 
     /// Compact `HH:mm:ss` clock string extracted from `time` for inspector timelines.
@@ -180,6 +192,18 @@ public struct RecipientReceipt: Equatable, Identifiable, Sendable {
 
     /// Ordered state transition events (`queued`, followed by `delivered` when complete).
     public let events: [DeliveryEvent]
+
+    /// The seat that took this note from the shared inbox.
+    public var takenBy: String? {
+        events.first(where: { $0.stage == .delivered })?.takenBy
+    }
+
+    /// The recipient and, for pilot delivery, the seat that took the note.
+    public var recipientDisplayName: String {
+        let name = Seats.descriptor(for: recipient).displayName
+        guard recipient == Seats.pilot, let takenBy else { return name }
+        return "\(name) (\(Seats.descriptor(for: takenBy).displayName))"
+    }
 
     public init(
         recipient: String,

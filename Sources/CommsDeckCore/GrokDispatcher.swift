@@ -162,6 +162,7 @@ public final class GrokDispatcher: SubagentExecutor, @unchecked Sendable {
         if case .failed(_, let mentionsSession) = result, mentionsSession, sessions.load(seat: Self.seat) != nil {
             // The saved conversation could not be resumed: start a fresh one once.
             sessions.clear(seat: Self.seat)
+            ContextUsageStore(root: mailbox.root).clear(seat: Self.seat)
             result = attempt(prompt: prompt, briefing: briefing, resume: false, onProgress: onProgress)
         }
 
@@ -245,6 +246,17 @@ public final class GrokDispatcher: SubagentExecutor, @unchecked Sendable {
             workspace: workspace,
             policy: briefing.policy
         )
-        return cli.runTurn(request, timeout: turnTimeout ?? ReplyTimeLimit.seconds(root: mailbox.root), onProgress: onProgress)
+        let contextStore = ContextUsageStore(root: mailbox.root)
+        return cli.runTurn(
+            request,
+            timeout: turnTimeout ?? ReplyTimeLimit.seconds(root: mailbox.root),
+            onProgress: onProgress
+        ) { usage in
+            if let usage {
+                try? contextStore.save(usage)
+            } else {
+                contextStore.clear(seat: Self.seat)
+            }
+        }
     }
 }

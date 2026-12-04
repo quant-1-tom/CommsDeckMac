@@ -221,6 +221,15 @@ public extension GrokCLI {
         timeout: TimeInterval = 300,
         onProgress: ((GrokTurnProgress) -> Void)? = nil
     ) -> GrokTurnResult {
+        runTurn(request, timeout: timeout, onProgress: onProgress, onContextUsage: nil)
+    }
+
+    internal func runTurn(
+        _ request: GrokTurnRequest,
+        timeout: TimeInterval,
+        onProgress: ((GrokTurnProgress) -> Void)?,
+        onContextUsage: ((ContextUsage?) -> Void)?
+    ) -> GrokTurnResult {
         guard isInstalled else {
             return .failed(message: "The Grok CLI is not installed.", mentionsSession: false)
         }
@@ -236,7 +245,12 @@ public extension GrokCLI {
                 }
             }
         )
-        return Self.interpret(output, request: request, timeout: timeout)
+        let result = Self.interpret(output, request: request, timeout: timeout)
+        if case .reply = result, let onContextUsage {
+            let lines = output.stdout.split(whereSeparator: \.isNewline).map(String.init)
+            onContextUsage(ContextUsage.fromGrok(lines: lines))
+        }
+        return result
     }
 
     /// Turns a finished command into a result. Pure, so it is unit-checked.

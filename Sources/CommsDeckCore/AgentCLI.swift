@@ -7,6 +7,7 @@
 //  short command to completion while following its output.
 //
 
+import Darwin
 import Foundation
 
 /// A command-line agent that lives in its own folder under the app's support folder.
@@ -53,36 +54,39 @@ public extension AgentCLI {
     ///
     /// Blocks the calling thread, so call it off the main thread.
     /// - Parameter onStdoutLines: When given, it is called on the calling thread with each
-    ///   batch of complete stdout lines as they are written, about four times a second, so a
+    ///   batch of complete stdout lines as they are written, so a
     ///   long command can be followed while it runs.
-    public func run(
+    func run(
         _ arguments: [String],
         timeout: TimeInterval = 30,
         environment extraEnvironment: [String: String] = [:],
         input: String? = nil,
         workingDirectory: URL? = nil,
+        cancellation: TurnCancellation? = nil,
         onStdoutLines: (([String]) -> Void)? = nil
     ) -> CommandOutput {
+        if cancellation?.isCancelled == true {
+            return CommandOutput(status: -1, stdout: "", stderr: "", cancelled: true)
+        }
+
         let temp = FileManager.default.temporaryDirectory
         let stamp = UUID().uuidString
         let outURL = temp.appendingPathComponent("commsdeck-cli-\(stamp).out")
         let errURL = temp.appendingPathComponent("commsdeck-cli-\(stamp).err")
         let inputURL = input.map { _ in temp.appendingPathComponent("commsdeck-cli-\(stamp).in") }
-        FileManager.default.createFile(atPath: outURL.path, contents: nil)
-        FileManager.default.createFile(atPath: errURL.path, contents: nil)
-        defer {
-            try? FileManager.default.removeItem(at: outURL)
-            try? FileManager.default.removeItem(at: errURL)
-            if let inputURL { try? FileManager.default.removeItem(at: inputURL) }
-        }
-
-        guard let outHandle = try? FileHandle(forWritingTo: outURL),
-              let errHandle = try? FileHandle(forWritingTo: errURL) else {
-            return CommandOutput(status: -1, stdout: "", stderr: "Could not create temporary output files.")
+        guard let outHandle = openAgentTempFile(outURL) else {
+            return CommandOutput(status: -1, stdout: "", stderr: "Could not create temporary command output.")
         }
         defer {
             try? outHandle.close()
+            try? FileManager.default.removeItem(at: outURL)
+        }
+        guard let errHandle = openAgentTempFile(errURL) else {
+            return CommandOutput(status: -1, stdout: "", stderr: "Could not create temporary command error output.")
+        }
+        defer {
             try? errHandle.close()
+            try? FileManager.default.removeItem(at: errURL)
         }
 
         let process = makeProcess(arguments: arguments, extraEnvironment: extraEnvironment)
@@ -92,43 +96,53 @@ public extension AgentCLI {
             )
             process.currentDirectoryURL = workingDirectory
         }
-        if let input, let inputURL {
-            guard FileManager.default.createFile(
-                atPath: inputURL.path, contents: Data(input.utf8), attributes: [.posixPermissions: 0o600]
-            ) else {
-                return CommandOutput(status: -1, stdout: "", stderr: "Could not create the command input.")
-            }
-            do {
-                process.standardInput = try FileHandle(forReadingFrom: inputURL)
-            } catch {
-                return CommandOutput(status: -1, stdout: "", stderr: "Could not open the command input.")
+        var inputHandle: FileHandle?
+        defer {
+            if let inputHandle, let inputURL {
+                try? inputHandle.close()
+                try? FileManager.default.removeItem(at: inputURL)
             }
         }
-        process.standardOutput = outHandle
-        process.standardError = errHandle
-        let finished = DispatchSemaphore(value: 0)
-        process.terminationHandler = { _ in finished.signal() }
-
+        if let input, let inputURL {
+            guard let handle = openAgentTempFile(inputURL) else {
+                return CommandOutput(status: -1, stdout: "", stderr: "Could not create the command input.")
+            }
+            inputHandle = handle
+            do {
+                try handle.write(contentsOf: Data(input.utf8))
+                try handle.seek(toOffset: 0)
+            } catch {
+                return CommandOutput(status: -1, stdout: "", stderr: "Could not write the command input.")
+            }
+        }
+        let pid: pid_t
         do {
-            try process.run()
+            pid = try spawnAgent(
+                process, input: inputHandle ?? (process.standardInput as? FileHandle),
+                output: outHandle, error: errHandle
+            )
         } catch {
             return CommandOutput(status: -1, stdout: "", stderr: "Could not start the command-line agent: \(error.localizedDescription)")
         }
 
         var tailer = OutputLineTailer(url: outURL)
-        let deadline = Date().addingTimeInterval(timeout)
+        let deadline = ProcessInfo.processInfo.systemUptime + timeout
         var timedOut = false
-        while finished.wait(timeout: .now() + 0.25) == .timedOut {
+        var cancelled = false
+        var status: Int32?
+        while status == nil {
             if let onStdoutLines {
                 let lines = tailer.newLines()
                 if !lines.isEmpty { onStdoutLines(lines) }
             }
-            if Date() >= deadline {
-                timedOut = true
-                process.terminate()
-                _ = finished.wait(timeout: .now() + 2)
+            cancelled = cancellation?.isCancelled == true
+            timedOut = !cancelled && ProcessInfo.processInfo.systemUptime >= deadline
+            if cancelled || timedOut {
+                status = stopAgent(pid)
                 break
             }
+            status = agentStatus(pid)
+            if status == nil { Thread.sleep(forTimeInterval: 0.1) }
         }
         if let onStdoutLines {
             let rest = tailer.newLines(final: true)
@@ -138,12 +152,118 @@ public extension AgentCLI {
         let stdout = (try? String(contentsOf: outURL, encoding: .utf8)) ?? ""
         let stderr = (try? String(contentsOf: errURL, encoding: .utf8)) ?? ""
         return CommandOutput(
-            status: process.isRunning ? -1 : process.terminationStatus,
+            status: status ?? -1,
             stdout: stdout,
             stderr: stderr,
-            timedOut: timedOut
+            timedOut: timedOut,
+            cancelled: cancelled
         )
     }
+
+    /// Removes regular CLI temp files left behind for more than an hour.
+    static func sweepStaleTempFiles() {
+        let files = FileManager.default
+        let keys: Set<URLResourceKey> = [.isRegularFileKey, .contentModificationDateKey]
+        guard let entries = try? files.contentsOfDirectory(
+            at: files.temporaryDirectory, includingPropertiesForKeys: Array(keys)
+        ) else { return }
+        let cutoff = Date().addingTimeInterval(-3600)
+        for entry in entries where entry.lastPathComponent.hasPrefix("commsdeck-cli-") {
+            guard let values = try? entry.resourceValues(forKeys: keys),
+                  values.isRegularFile == true,
+                  let modified = values.contentModificationDate, modified < cutoff else { continue }
+            try? files.removeItem(at: entry)
+        }
+    }
+}
+
+/// Creates a private file without following links or replacing an existing file.
+private func openAgentTempFile(_ url: URL) -> FileHandle? {
+    let descriptor = open(url.path, O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC, 0o600)
+    guard descriptor >= 0 else { return nil }
+    return FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
+}
+
+/// Starts the configured CLI in a new process group before it can run any code.
+private func spawnAgent(_ process: Process, input: FileHandle?, output: FileHandle, error: FileHandle) throws -> pid_t {
+    guard let executable = process.executableURL else { throw POSIXError(.ENOENT) }
+
+    func check(_ code: Int32) throws {
+        if code != 0 { throw POSIXError(POSIXErrorCode(rawValue: code) ?? .EIO) }
+    }
+
+    var attributes: posix_spawnattr_t?
+    try check(posix_spawnattr_init(&attributes))
+    defer { posix_spawnattr_destroy(&attributes) }
+    let flags = POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_CLOEXEC_DEFAULT
+    try check(posix_spawnattr_setflags(&attributes, Int16(flags)))
+    try check(posix_spawnattr_setpgroup(&attributes, 0))
+
+    var signals = sigset_t()
+    sigemptyset(&signals)
+    try check(posix_spawnattr_setsigmask(&attributes, &signals))
+    sigaddset(&signals, SIGTERM)
+    try check(posix_spawnattr_setsigdefault(&attributes, &signals))
+
+    var actions: posix_spawn_file_actions_t?
+    try check(posix_spawn_file_actions_init(&actions))
+    defer { posix_spawn_file_actions_destroy(&actions) }
+    if let directory = process.currentDirectoryURL {
+        try check(posix_spawn_file_actions_addchdir_np(&actions, directory.path))
+    }
+    if let input, input === FileHandle.nullDevice || input.fileDescriptor < 0 {
+        try check(posix_spawn_file_actions_addopen(&actions, STDIN_FILENO, "/dev/null", O_RDONLY, 0))
+    } else if let input {
+        try check(posix_spawn_file_actions_adddup2(&actions, input.fileDescriptor, STDIN_FILENO))
+    } else {
+        try check(posix_spawn_file_actions_addinherit_np(&actions, STDIN_FILENO))
+    }
+    try check(posix_spawn_file_actions_adddup2(&actions, output.fileDescriptor, STDOUT_FILENO))
+    try check(posix_spawn_file_actions_adddup2(&actions, error.fileDescriptor, STDERR_FILENO))
+
+    let environment = process.environment ?? ProcessInfo.processInfo.environment
+    var argv = ([executable.path] + (process.arguments ?? [])).map { strdup($0) }
+    var envp = environment.map { strdup("\($0.key)=\($0.value)") }
+    defer {
+        for pointer in argv { free(pointer) }
+        for pointer in envp { free(pointer) }
+    }
+    guard argv.allSatisfy({ $0 != nil }), envp.allSatisfy({ $0 != nil }) else { throw POSIXError(.ENOMEM) }
+    argv.append(nil)
+    envp.append(nil)
+
+    var pid: pid_t = 0
+    try check(posix_spawn(&pid, executable.path, &actions, &attributes, &argv, &envp))
+    return pid
+}
+
+/// Reaps the CLI when it exits and returns its exit code or signal number.
+private func agentStatus(_ pid: pid_t, options: Int32 = WNOHANG) -> Int32? {
+    var status: Int32 = 0
+    var result: pid_t
+    repeat {
+        result = waitpid(pid, &status, options)
+    } while result == -1 && errno == EINTR
+    if result == 0 { return nil }
+    guard result == pid else { return -1 }
+    let signal = status & 0x7f
+    return signal == 0 ? (status >> 8) & 0xff : signal
+}
+
+/// Gives the whole group time to exit before sending SIGKILL.
+private func stopAgent(_ pid: pid_t) -> Int32 {
+    kill(-pid, SIGTERM)
+    let deadline = ProcessInfo.processInfo.systemUptime + 2
+    var status = agentStatus(pid)
+    while kill(-pid, 0) == 0 || errno == EPERM {
+        if ProcessInfo.processInfo.systemUptime >= deadline {
+            kill(-pid, SIGKILL)
+            break
+        }
+        Thread.sleep(forTimeInterval: 0.05)
+        if status == nil { status = agentStatus(pid) }
+    }
+    return status ?? agentStatus(pid, options: 0) ?? -1
 }
 
 /// Text helpers for output from command-line tools.

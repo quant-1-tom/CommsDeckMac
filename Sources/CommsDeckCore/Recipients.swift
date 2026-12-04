@@ -11,7 +11,7 @@ import Foundation
 ///
 /// Accepted forms, all case-insensitive:
 ///
-/// - One seat: `claude`
+/// - One seat or the pilot role: `claude` or `pilot`
 /// - Several seats, separated by commas, spaces or `+`: `claude, grok` or `claude+grok`
 /// - Everyone: `all` (every agent seat except the sender)
 /// - Drop a seat from a list with a leading minus: `all -grok`

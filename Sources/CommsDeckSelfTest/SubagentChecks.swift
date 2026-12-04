@@ -5,7 +5,9 @@
 //  Sub-agents that work in the background and stay open: reading the tags (only at the
 //  start of a line, never in code), names, turn budgets, the open limit, the switches,
 //  closing, results waking the creator, the briefing, and a whole Claude round trip
-//  against a fake CLI.
+//  against a fake CLI. Then the pilot's crew: orbitals and suborbitals, depth and caps,
+//  the crew's turn budget, interim results and wakes, bubbling, cascade close, claims,
+//  interrupted work after a restart, and migrating legacy records.
 //
 
 import CommsDeckCore
@@ -56,7 +58,9 @@ private var subagentsOn: AgentToolPolicy {
     return on
 }
 
-let subagentChecks: [Check] = [
+let subagentChecks: [Check] = legacySubagentChecks + orbitChecks
+
+private let legacySubagentChecks: [Check] = [
 
     Check(name: "sub-agents: tags are read only at the start of a line and outside code, with names and budgets") {
         let text = """
@@ -411,3 +415,409 @@ private func expectNotNilSub<T>(_ value: T?, _ message: String, file: String = #
     guard let value else { throw CheckFailure(message: "\(message): was nil (\(file):\(line))") }
     return value
 }
+
+// MARK: - The pilot's crew
+
+/// Work the hub scheduled, run when the check says so.
+private final class WorkQueue: @unchecked Sendable {
+    private var items: [() -> Void] = []
+    func add(_ work: @escaping () -> Void) { items.append(work) }
+    var count: Int { items.count }
+    /// Runs the oldest piece of work (which may add more).
+    func runNext() { guard !items.isEmpty else { return }; items.removeFirst()() }
+    func runAll() { while !items.isEmpty { runNext() } }
+}
+
+/// An executor written against the request form only. Answers through `answer`, keyed on the
+/// sub-agent's path, and remembers every request.
+private final class TreeExecutor: SubagentExecutor, @unchecked Sendable {
+    let seatID: String
+    private let lock = NSLock()
+    private(set) var requests: [SubagentTurnRequest] = []
+    var answer: (SubagentTurnRequest) -> String
+    /// Runs during a turn, while the sub-agent is still working.
+    var during: ((SubagentTurnRequest) -> Void)?
+
+    init(seat: String, answer: @escaping (SubagentTurnRequest) -> String = { "\($0.name) did: \($0.task.prefix(40))" }) {
+        self.seatID = seat
+        self.answer = answer
+    }
+
+    func runSubagentTurn(_ request: SubagentTurnRequest) -> Result<SubagentTurnOutput, SubagentFailure> {
+        lock.lock(); requests.append(request); let count = requests.count; lock.unlock()
+        during?(request)
+        return .success(SubagentTurnOutput(text: answer(request), sessionID: "\(seatID)-session-\(count)"))
+    }
+
+    func requests(for name: String) -> [SubagentTurnRequest] {
+        lock.lock(); defer { lock.unlock() }
+        return requests.filter { $0.name == name }
+    }
+}
+
+/// A crew with Sub-agents on for Claude (the pilot), Codex and Grok, Codex orbitals and Grok
+/// suborbitals. With `queue`, work waits until the check runs it; otherwise it runs at once.
+private func makeCrew(root: URL, budget: OrbitBudget = OrbitBudget(), queue: WorkQueue? = nil,
+                      codex: @escaping (SubagentTurnRequest) -> String = { "\($0.name) did: \($0.task.prefix(40))" },
+                      grok: @escaping (SubagentTurnRequest) -> String = { "\($0.name) did: \($0.task.prefix(40))" })
+    throws -> (hub: SubagentHub, codex: TreeExecutor, grok: TreeExecutor) {
+    for seat in ["claude", "codex", "grok"] { try AgentToolStore(root: root).save(subagentsOn, seat: seat) }
+    let hub: SubagentHub
+    if let queue {
+        hub = SubagentHub(root: root, budget: budget, schedule: { queue.add($0) })
+    } else {
+        hub = SubagentHub(root: root, budget: budget, schedule: { $0() })
+    }
+    let codexExecutor = TreeExecutor(seat: "codex", answer: codex)
+    let grokExecutor = TreeExecutor(seat: "grok", answer: grok)
+    hub.register(codexExecutor)
+    hub.register(grokExecutor)
+    return (hub, codexExecutor, grokExecutor)
+}
+
+private let asPilot = SubagentCaller.pilot(seat: "claude")
+
+private func pilotResults(_ hub: SubagentHub) -> [SubagentResult] {
+    hub.store.waitingResults(queue: SubagentStore.pilotQueue)
+}
+
+private let orbitChecks: [Check] = [
+
+    Check(name: "orbitals: the pilot starts orbitals, orbitals start suborbitals, and depth 2 is refused") {
+        let root = subagentTempRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let crew = try makeCrew(root: root, codex: { request in
+            request.task.hasPrefix("Your suborbitals finished")
+                ? "Combined."
+                : "Planned.\n[[subagent: grok as Lint turns 2]]\nLint the parser."
+        }, grok: { _ in "Linted.\n[[subagent: codex as Deep]]\nGo deeper." })
+        let reply = crew.hub.handle(reply: "On it.\n[[subagent: codex as Audit turns 6]]\nReview the parser.", caller: asPilot, callerPolicy: subagentsOn)
+        try expectEqual(reply.text, "On it.", "the pilot's reply without the tag")
+        try expectEqual(reply.notices, [], "nothing to report")
+
+        let audit = try expectNotNilSub(crew.hub.store.node(path: "Audit"), "Audit is an orbital")
+        try expectEqual(audit.parentRef, .pilot, "attached to the pilot role")
+        try expectEqual(audit.level, 1, "level 1")
+        try expectEqual(audit.requestedBy, "claude", "requested by the pilot seat")
+        let lint = try expectNotNilSub(crew.hub.store.node(path: "audit/lint"), "Lint is found by path, ignoring case")
+        try expectEqual(lint.parentRef, .orbital(audit.id), "Lint hangs under Audit")
+        try expectEqual(lint.level, 2, "level 2")
+        try expectEqual(lint.path, "Audit/Lint", "its path")
+        try expectEqual(lint.requestedBy, "codex", "requested by the orbital's agent")
+        try expectEqual(lint.turnLimit, 2, "the orbital set its turns")
+        try expectEqual(crew.hub.store.all().count, 2, "no third level was started")
+        try expectEqual(crew.hub.store.tree().map { $0.children.map(\.agent.name) }, [["Lint"]], "the tree")
+        try expectEqual(crew.hub.store.counts(), SubagentTreeCounts(orbitals: 1, suborbitals: 1), "the counts")
+
+        let lintTurn = try expectNotNilSub(crew.grok.requests.first, "Lint ran")
+        try expectEqual(lintTurn.role, .suborbital(orbitalPath: "Audit", orbitalKind: "codex"), "as a suborbital of Audit")
+        try expect(!lintTurn.policy.isEnabled(.subagents), "a suborbital never gets Sub-agents")
+        let auditTurn = try expectNotNilSub(crew.codex.requests.first, "Audit ran")
+        try expectEqual(auditTurn.role, .orbital(pilotSeat: "claude", canLaunch: true, kinds: ["codex", "grok"], suborbitalLimit: 3), "as an orbital of Claude")
+        try expect(auditTurn.policy.isEnabled(.subagents), "an orbital keeps Sub-agents when both have it")
+
+        let wake = try expectNotNilSub(crew.codex.requests.last, "Audit was woken")
+        try expect(wake.task.contains("Linted.") && wake.task.contains("[Comms Deck: Suborbitals cannot start agents.]"),
+                   "Lint's tags were removed, with a notice")
+        let direct = crew.hub.handle(reply: "[[subagent: codex as Deep]]\nx", caller: .orbital(id: lint.id), callerPolicy: subagentsOn)
+        try expectEqual(direct.notices, ["Suborbitals cannot start agents."], "a suborbital caller is refused")
+    },
+
+    Check(name: "orbitals: the open caps per orbital and for the crew, and the crew's turn budget") {
+        let root = subagentTempRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let queue = WorkQueue()
+        let budget = OrbitBudget(maxOrbitals: 2, orbitalTurnsDefault: 4, orbitalTurnsMax: 6, maxSuborbitalsPerOrbital: 1,
+                                 maxSuborbitalsTotal: 1, suborbitalTurnsDefault: 2, suborbitalTurnsMax: 3, treeTurnLimit: 5)
+        let crew = try makeCrew(root: root, budget: budget, queue: queue)
+        _ = crew.hub.handle(reply: "[[subagent: codex as Audit turns 99]]\na\n[[subagent: codex as Docs]]\nb", caller: asPilot, callerPolicy: subagentsOn)
+        try expectEqual(crew.hub.store.node(path: "Audit")?.turnLimit, 6, "capped at the orbital maximum")
+        try expectEqual(crew.hub.store.node(path: "Docs")?.turnLimit, 4, "the orbital default")
+        let third = crew.hub.handle(reply: "[[subagent: codex as Third]]\nc", caller: asPilot, callerPolicy: subagentsOn)
+        try expect(third.notices.first?.contains("2 orbitals are open and the most is 2") == true, "at most two orbitals")
+
+        let audit = try expectNotNilSub(crew.hub.store.node(path: "Audit"), "Audit")
+        let docs = try expectNotNilSub(crew.hub.store.node(path: "Docs"), "Docs")
+        let first = crew.hub.handle(reply: "[[subagent: grok as Lint turns 9]]\nx\n[[subagent: grok as Fmt]]\ny", caller: .orbital(id: audit.id), callerPolicy: subagentsOn)
+        try expectEqual(crew.hub.store.node(path: "Audit/Lint")?.turnLimit, 3, "capped at the suborbital maximum")
+        try expect(first.notices.first?.contains("you already have 1 suborbitals open") == true, "one per orbital")
+        let other = crew.hub.handle(reply: "[[subagent: grok as Spell]]\nz", caller: .orbital(id: docs.id), callerPolicy: subagentsOn)
+        try expect(other.notices.first?.contains("the crew already has 1 suborbitals open") == true, "one in the whole crew")
+
+        try expectEqual(crew.hub.store.crewCounter().treeTurnsUsed, 3, "three turns counted: Audit, Docs, Lint")
+        crew.hub.close(id: docs.id)
+        _ = crew.hub.handle(reply: "[[subagent: codex as Docs]]\nb", caller: asPilot, callerPolicy: subagentsOn)
+        queue.runAll()
+        try expectEqual(crew.hub.store.crewCounter().treeTurnsUsed, 5, "a wake counts too")
+        let refused = crew.hub.handle(reply: "[[subagent: Docs]]\nagain", caller: asPilot, callerPolicy: subagentsOn)
+        try expectEqual(refused.notices, ["The crew's turn budget (5) is used up. Ask the owner to raise it."], "refused once the budget is used")
+        crew.hub.store.resetCrewCounter()
+        try expectEqual(crew.hub.handle(reply: "[[subagent: Docs]]\nagain", caller: asPilot, callerPolicy: subagentsOn).notices, [], "allowed after a reset")
+    },
+
+    Check(name: "orbitals: an orbital with working suborbitals records an interim result and is woken once, after the last") {
+        let root = subagentTempRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let queue = WorkQueue()
+        let crew = try makeCrew(root: root, queue: queue, codex: { request in
+            request.task.hasPrefix("Your suborbitals finished")
+                ? "Combined."
+                : "Split it.\n[[subagent: grok as Lint]]\nlint\n[[subagent: grok as Fmt]]\nformat"
+        })
+        _ = crew.hub.handle(reply: "[[subagent: codex as Audit]]\nReview.", caller: asPilot, callerPolicy: subagentsOn)
+        queue.runNext()
+        try expectEqual(pilotResults(crew.hub).map(\.kind), [.interim], "an interim result")
+        try expectEqual(pilotResults(crew.hub).first?.wakes, false, "that does not wake the pilot")
+        try expectEqual(pilotResults(crew.hub).first?.result, "Split it.", "its answer so far")
+        try expect(!crew.hub.hasWakingResults, "nothing wakes the pilot yet")
+        try expectEqual(queue.count, 2, "Lint and Fmt are queued")
+        queue.runNext()
+        try expectEqual(crew.codex.requests.count, 1, "not woken while Fmt still works")
+        queue.runNext()
+        try expectEqual(queue.count, 1, "woken after the last one")
+        queue.runAll()
+        try expectEqual(crew.codex.requests.count, 2, "exactly one wake")
+        let wake = crew.codex.requests[1]
+        try expect(wake.task.contains("Lint did: lint") && wake.task.contains("Fmt did: format"), "with both results")
+        try expectEqual(wake.turnsLeft, 3, "the wake used one of Audit's turns")
+        try expectEqual(pilotResults(crew.hub).map(\.kind), [.interim, .final], "then a final result")
+        try expectEqual(pilotResults(crew.hub).last?.result, "Combined.", "the combined answer")
+        try expect(crew.hub.hasWakingResults, "which wakes the pilot")
+        let audit = try expectNotNilSub(crew.hub.store.node(path: "Audit"), "Audit")
+        try expectEqual(crew.hub.store.transcript(id: audit.id).last?.wokenBy, ["Lint", "Fmt"], "the transcript marks the wake")
+        try expectEqual(audit.lastResultPreview, "Combined.", "the preview for the status tree")
+        try expect(crew.hub.store.waitingResults(queue: SubagentStore.queueKey(forOrbital: audit.id)).isEmpty, "Audit's queue is empty")
+    },
+
+    Check(name: "orbitals: with no turns left, or no crew budget, a suborbital's result bubbles up to the pilot") {
+        let root = subagentTempRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let crew = try makeCrew(root: root, codex: { _ in "Delegated.\n[[subagent: grok as Lint]]\nlint" })
+        _ = crew.hub.handle(reply: "[[subagent: codex as Audit turns 1]]\nReview.", caller: asPilot, callerPolicy: subagentsOn)
+        try expectEqual(crew.codex.requests.count, 1, "Audit was not woken: it has no turns")
+        let results = pilotResults(crew.hub)
+        try expectEqual(results.map(\.kind), [.interim, .bubbled], "interim, then Lint's result passed up")
+        let bubbled = try expectNotNilSub(results.last, "bubbled")
+        try expectEqual(bubbled.path, "Audit/Lint", "named by path")
+        try expectEqual(bubbled.level, 2, "a suborbital's result")
+        try expect(bubbled.wakes, "it wakes the pilot")
+        try expect(bubbled.result.contains("Audit had no turns left to read Lint’s result") && bubbled.result.contains("Lint did: lint"),
+                   "with the reason and the result")
+
+        let root2 = subagentTempRoot()
+        defer { try? FileManager.default.removeItem(at: root2) }
+        var tight = OrbitBudget()
+        tight.treeTurnLimit = 2
+        let crew2 = try makeCrew(root: root2, budget: tight, codex: { _ in "Delegated.\n[[subagent: grok as Lint]]\nlint" })
+        _ = crew2.hub.handle(reply: "[[subagent: codex as Audit]]\nReview.", caller: asPilot, callerPolicy: subagentsOn)
+        try expectEqual(crew2.codex.requests.count, 1, "no wake without crew budget")
+        try expect(pilotResults(crew2.hub).last?.result.contains("crew's turn budget of 2 is used up") == true, "bubbled for the budget")
+    },
+
+    Check(name: "orbitals: a busy orbital is woken after its own task finishes") {
+        let root = subagentTempRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let queue = WorkQueue()
+        let crew = try makeCrew(root: root, queue: queue, codex: { request in
+            if request.task.hasPrefix("Your suborbitals finished") { return "Woken." }
+            if request.task.hasPrefix("Follow-up") { return "Followed up." }
+            return "Started Lint.\n[[subagent: grok as Lint]]\nlint"
+        })
+        _ = crew.hub.handle(reply: "[[subagent: codex as Audit]]\nReview.", caller: asPilot, callerPolicy: subagentsOn)
+        queue.runNext()
+        try expectEqual(crew.hub.handle(reply: "[[subagent: Audit]]\nFollow-up please.", caller: asPilot, callerPolicy: subagentsOn).notices, [],
+                        "the pilot gives Audit more work while Lint runs")
+        queue.runNext()
+        let busy = try expectNotNilSub(crew.hub.store.node(path: "Audit"), "Audit")
+        try expectEqual(crew.hub.store.waitingResults(queue: SubagentStore.queueKey(forOrbital: busy.id)).count, 1,
+                        "Lint's result waits while Audit is busy")
+        queue.runAll()
+        try expectEqual(crew.codex.requests.map { String($0.task.prefix(9)) }, ["Review.", "Follow-up", "Your subo"], "the wake came after the follow-up")
+        try expectEqual(pilotResults(crew.hub).map(\.kind), [.interim, .interim, .final], "each answer before the wake is interim")
+    },
+
+    Check(name: "orbitals: a new task to an idle orbital takes in the suborbital results waiting for it") {
+        let root = subagentTempRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let queue = WorkQueue()
+        let crew = try makeCrew(root: root, queue: queue, codex: { request in
+            request.task.hasPrefix("Your suborbitals finished") ? "Woken."
+                : request.task.hasPrefix("Next") ? "Did next."
+                : "Two.\n[[subagent: grok as Lint]]\nlint\n[[subagent: grok as Fmt]]\nformat"
+        })
+        _ = crew.hub.handle(reply: "[[subagent: codex as Audit]]\nReview.", caller: asPilot, callerPolicy: subagentsOn)
+        queue.runNext()
+        queue.runNext()
+        let audit = try expectNotNilSub(crew.hub.store.node(path: "Audit"), "Audit")
+        try expectEqual(crew.hub.store.waitingResults(queue: SubagentStore.queueKey(forOrbital: audit.id)).map(\.name), ["Lint"],
+                        "Lint's result waits for Fmt")
+        _ = crew.hub.handle(reply: "[[subagent: Audit]]\nNext task.", caller: asPilot, callerPolicy: subagentsOn)
+        try expect(crew.hub.store.waitingResults(queue: SubagentStore.queueKey(forOrbital: audit.id)).isEmpty, "taken out of the queue")
+        queue.runAll()
+        let next = crew.codex.requests[1]
+        try expect(next.task.hasPrefix("Next task.") && next.task.contains("Your suborbitals also finished") && next.task.contains("Lint did: lint"),
+                   "folded into the new task")
+        try expectEqual(crew.hub.store.transcript(id: audit.id)[1].wokenBy, ["Lint"], "and marked in the transcript")
+        try expectEqual(crew.codex.requests.count, 3, "Fmt's result still wakes Audit once")
+        try expect(crew.codex.requests[2].task.contains("Fmt did: format") && !crew.codex.requests[2].task.contains("Lint did"), "with only Fmt's result")
+    },
+
+    Check(name: "orbitals: closing an orbital closes its suborbitals first, and late results are dropped") {
+        let root = subagentTempRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let queue = WorkQueue()
+        let crew = try makeCrew(root: root, queue: queue, codex: { request in
+            request.task.hasPrefix("Your suborbitals finished") ? "Woken." : "Two.\n[[subagent: grok as Lint]]\nlint\n[[subagent: grok as Fmt]]\nformat"
+        })
+        _ = crew.hub.handle(reply: "[[subagent: codex as Audit]]\nReview.", caller: asPilot, callerPolicy: subagentsOn)
+        queue.runNext()
+        let audit = try expectNotNilSub(crew.hub.store.node(path: "Audit"), "Audit")
+        let lint = try expectNotNilSub(crew.hub.store.node(path: "Audit/Lint"), "Lint")
+        var closeNotices: [String] = []
+        crew.grok.during = { request in
+            if request.name == "Audit/Lint" {
+                closeNotices = crew.hub.handle(reply: "[[close: Audit]]", caller: asPilot, callerPolicy: subagentsOn).notices
+            }
+        }
+        queue.runAll()
+        try expectEqual(closeNotices, ["Closed Audit (and 2 suborbitals)."], "the pilot hears the cascade")
+        try expectEqual(crew.grok.requests.map(\.name), ["Audit/Lint"], "Fmt never ran after the close")
+        try expect(crew.hub.store.all().isEmpty, "every node is closed")
+        try expect(pilotResults(crew.hub).isEmpty, "Audit's interim result is gone, and Lint's late result was dropped")
+        try expect(crew.hub.store.waitingResults(queue: SubagentStore.queueKey(forOrbital: audit.id)).isEmpty, "Audit's queue is gone")
+        try expectEqual(crew.hub.store.transcript(id: lint.id), [], "Lint's transcript is gone")
+        try expect(!FileManager.default.fileExists(atPath: crew.hub.store.workFolder(id: lint.id).path), "Lint's folder is gone")
+
+        _ = crew.hub.handle(reply: "[[subagent: codex as Docs]]\nx", caller: asPilot, callerPolicy: subagentsOn)
+        queue.runNext()
+        let byPath = crew.hub.handle(reply: "[[close: Docs/Lint]]\n[[subagent: Docs/Fmt turns 3]]\n[[subagent: Docs/Fmt]]\nwork", caller: asPilot, callerPolicy: subagentsOn)
+        try expectEqual(byPath.notices, ["Give Fmt work through Docs: by path you can only change its turns or close it."], "the pilot closes and budgets by path, but gives no work")
+        try expectEqual(crew.hub.store.node(path: "Docs/Fmt")?.turnLimit, 3, "Fmt's turns changed")
+        try expect(crew.hub.store.node(path: "Docs/Lint") == nil && crew.hub.store.node(path: "Docs") != nil, "only Lint was closed")
+        queue.runAll()
+        try expectEqual(crew.codex.requests.filter { $0.name == "Docs" }.count, 2, "closing a suborbital lets its orbital wake for the other one")
+    },
+
+    Check(name: "orbitals: two claimants never share a result, and released claims return") {
+        let root = subagentTempRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        var roomy = OrbitBudget()
+        roomy.maxOrbitals = 12
+        let crew = try makeCrew(root: root, budget: roomy)
+        for name in ["Aa", "Bb", "Cc", "Dd", "Ee", "Ff", "Gg", "Hh"] {
+            _ = crew.hub.handle(reply: "[[subagent: codex as \(name)]]\nx", caller: asPilot, callerPolicy: subagentsOn)
+        }
+        try expectEqual(pilotResults(crew.hub).count, 8, "eight results wait")
+        let lock = NSLock()
+        var batches: [SubagentResultBatch] = []
+        DispatchQueue.concurrentPerform(iterations: 6) { index in
+            let batch = crew.hub.claimBatch(by: "seat\(index)")
+            lock.lock(); batches.append(batch); lock.unlock()
+        }
+        let claimedIDs = batches.flatMap { $0.results.map(\.subagentID) }
+        try expectEqual(claimedIDs.count, 8, "every result was claimed once")
+        try expectEqual(Set(claimedIDs).count, 8, "and never by two claimants")
+        try expect(!crew.hub.store.hasResults(for: SubagentStore.pilotQueue), "the queue is empty while claimed")
+
+        let owner = try expectNotNilSub(batches.first { !$0.isEmpty }, "a claimant with results")
+        crew.hub.releaseClaims(seat: owner.claimedBy)
+        try expectEqual(pilotResults(crew.hub).count, owner.results.count, "one seat's claims came back")
+        crew.hub.releaseClaims(seat: nil)
+        try expectEqual(pilotResults(crew.hub).count, 8, "all claims came back at launch")
+
+        let claude = crew.hub.claimBatch(by: "claude")
+        try expectEqual(crew.hub.claimBatch(by: "codex").results.count, 0, "nothing left for a second pilot")
+        crew.hub.turnFailed(claude)
+        try expectEqual(pilotResults(crew.hub).map(\.attempts), Array(repeating: 1, count: 8), "a failed turn returns them, counting the try")
+        let again = crew.hub.claimBatch(by: "codex")
+        crew.hub.acknowledge(again)
+        try expect(pilotResults(crew.hub).isEmpty && crew.hub.claimBatch(by: "claude").isEmpty, "acknowledged results are gone")
+    },
+
+    Check(name: "orbitals: after a restart, interrupted work unwinds to the pilot and nothing is left working") {
+        let root = subagentTempRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let queue = WorkQueue()
+        let crew = try makeCrew(root: root, queue: queue, codex: { _ in "Delegated.\n[[subagent: grok as Lint]]\nlint" })
+        _ = crew.hub.handle(reply: "[[subagent: codex as Audit]]\nReview.\n[[subagent: codex as Solo]]\nalone", caller: asPilot, callerPolicy: subagentsOn)
+        queue.runNext()
+        try expectEqual(crew.hub.store.all().filter { $0.status == .working }.map(\.path), ["Solo", "Audit/Lint"], "Solo and Lint are working when the app quits")
+
+        let restarted = SubagentHub(root: root, schedule: { _ in })
+        restarted.store.recoverInterrupted()
+        try expect(restarted.store.all().allSatisfy { $0.status == .failed || $0.status == .idle }, "nothing is left working")
+        let results = pilotResults(restarted)
+        try expectEqual(Set(results.map(\.path)), ["Audit", "Solo", "Audit/Lint"], "every level reaches the pilot")
+        try expectEqual(results.first { $0.path == "Solo" }?.kind, .interrupted, "Solo was interrupted")
+        let lint = try expectNotNilSub(results.first { $0.path == "Audit/Lint" }, "Lint's result")
+        try expectEqual(lint.kind, .bubbled, "passed up past its parked orbital")
+        try expect(lint.result.contains("Interrupted when the app quit") && lint.result.contains("Audit was parked"), "saying why")
+        try expect(restarted.hasWakingResults, "the pilot hears on its next turn")
+        let audit = try expectNotNilSub(restarted.store.node(path: "Audit"), "Audit stays open, parked")
+        try expect(restarted.store.waitingResults(queue: SubagentStore.queueKey(forOrbital: audit.id)).isEmpty, "Audit's queue is empty")
+        try expectEqual(restarted.store.adopt(epoch: 4), SubagentTreeCounts(orbitals: 2, suborbitals: 1), "a new pilot adopts the whole tree")
+        try expect(restarted.store.all().allSatisfy { $0.adoptedEpoch == 4 }, "under the new epoch")
+    },
+
+    Check(name: "orbitals: legacy records and results decode, and migrate with clashing names renamed") {
+        let root = subagentTempRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let hub = try makeHub(root: root, on: ["claude", "codex", "grok"])
+        hub.register(FakeExecutor(seat: "grok"))
+        _ = hub.handle(reply: "[[subagent: grok as Audit]]\nx", caller: "claude", callerPolicy: subagentsOn, replyTo: "owner")
+        _ = hub.handle(reply: "[[subagent: grok as Audit]]\ny", caller: "codex", callerPolicy: subagentsOn, replyTo: "claude", hops: 2)
+        try expect(hub.store.hasResults(for: "claude") && hub.store.hasResults(for: "codex"), "legacy results wait per seat")
+
+        let legacy = try expectNotNilSub(hub.store.find(parent: "claude", name: "Audit"), "a legacy record")
+        var object = try JSONSerialization.jsonObject(with: JSONEncoder().encode(legacy)) as? [String: Any] ?? [:]
+        for key in ["level", "requestedBy", "adoptedEpoch", "lastResultPreview", "path"] { object[key] = nil }
+        let old = try JSONDecoder().decode(Subagent.self, from: JSONSerialization.data(withJSONObject: object))
+        try expectEqual(old.level, 1, "old records are level 1")
+        try expectEqual(old.path, "Audit", "their path is their name")
+        try expectEqual(old.requestedBy, "claude", "requested by their seat")
+        try expectEqual(old.parentRef, .legacySeat("claude"), "and still legacy")
+        let oldResult = #"{"subagentID":"1","name":"A","target":"grok","task":"t","result":"r","succeeded":true,"turnsLeft":1,"turnLimit":2,"replyTo":"owner","hops":0,"attempts":0}"#
+        let decoded = try JSONDecoder().decode(SubagentResult.self, from: Data(oldResult.utf8))
+        try expect(decoded.kind == .final && decoded.wakes && decoded.level == 1 && decoded.path == "A", "old results are final and wake")
+
+        let report = hub.store.migrateLegacy()
+        try expectEqual(report.orbitals, 2, "both became orbitals")
+        try expectEqual(report.renamed, [.init(seat: "codex", from: "Audit", to: "Audit2")], "the clash was renamed")
+        try expectEqual(report.resultsMoved, 2, "both results moved")
+        try expectEqual(hub.store.orbitals().map(\.name), ["Audit", "Audit2"], "under the pilot")
+        try expectEqual(hub.store.orbitals().map(\.requestedBy), ["claude", "codex"], "remembering who started them")
+        try expect(!hub.store.hasResults(for: "claude") && !hub.store.hasResults(for: "codex"), "the seat queues are empty")
+        let moved = hub.store.waitingResults(queue: SubagentStore.pilotQueue)
+        try expectEqual(moved.map(\.name), ["Audit", "Audit2"], "results follow the rename, oldest first")
+        try expect(moved.allSatisfy { $0.replyTo == "owner" && $0.hops == 0 && $0.kind == .final && $0.wakes }, "for the owner, final and waking")
+        try expect(hub.store.migrateLegacy().isEmpty, "a second run does nothing")
+    },
+
+    Check(name: "orbitals: an executor with only the older method still runs, through the bridge") {
+        let root = subagentTempRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let hub = try makeHub(root: root, on: ["claude", "codex", "grok"])
+        let codex = FakeExecutor(seat: "codex")
+        let grok = FakeExecutor(seat: "grok")
+        hub.register(codex)
+        hub.register(grok)
+        codex.during = {
+            if let audit = hub.store.node(path: "Audit"), hub.store.children(of: audit.id).isEmpty {
+                _ = hub.handle(reply: "[[subagent: grok as Lint]]\nlint", caller: .orbital(id: audit.id), callerPolicy: subagentsOn)
+            }
+        }
+        _ = hub.handle(reply: "[[subagent: codex as Audit]]\nReview.", caller: asPilot, callerPolicy: subagentsOn)
+        try expectEqual(codex.calls.first?.caller, "claude", "an orbital's caller is the pilot seat")
+        try expectEqual(grok.calls.first?.caller, "codex", "a suborbital's caller is its orbital's kind")
+        try expect(grok.calls.first.map { !$0.policy.isEnabled(.subagents) } == true, "never with Sub-agents")
+
+        let budgets = OrbitBudgetStore(root: root)
+        try expectEqual(budgets.load(), OrbitBudget(), "the defaults without a file")
+        var wild = OrbitBudget()
+        wild.orbitalTurnsDefault = 99
+        wild.treeTurnLimit = -3
+        try budgets.save(wild)
+        try expectEqual(budgets.load().orbitalTurnsDefault, 30, "a default above the maximum is clamped")
+        try expectEqual(budgets.load().treeTurnLimit, 1, "a crew limit below 1 is clamped")
+    },
+]

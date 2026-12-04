@@ -75,6 +75,7 @@ public final class ClaudeDispatcher: SeatTurnDispatcher, SubagentExecutor, @unch
         _ = try? mailbox.updateSeatState(for: seatID, presence: .active, statusText: .some("Answering \(senderName)"))
         let briefing = makeBriefing()
         briefing.deliverAttachments(notes)
+        let contextStore = ContextUsageStore(root: mailbox.root)
         let saved = sessions.load()
         let earlier = AgentBriefing.earlierNotes(
             in: mailbox.timeline(),
@@ -83,7 +84,7 @@ public final class ClaudeDispatcher: SeatTurnDispatcher, SubagentExecutor, @unch
         )
         let timeout = ReplyTimeLimit.seconds(root: mailbox.root)
         let started = Date()
-        var (outcome, activity) = runTurn(
+        var (outcome, activity, contextUsage) = runTurn(
             prompt: briefing.turnPrompt(notes: notes, earlier: saved == nil ? earlier : [], results: results),
             briefing: briefing,
             sessionID: saved,
@@ -92,8 +93,9 @@ public final class ClaudeDispatcher: SeatTurnDispatcher, SubagentExecutor, @unch
         )
         if outcome.text == nil, outcome.mentionsSession, saved != nil {
             sessions.clear()
+            contextStore.clear(seat: seatID)
             onProgress?(GrokTurnProgress())
-            (outcome, activity) = runTurn(
+            (outcome, activity, contextUsage) = runTurn(
                 prompt: briefing.turnPrompt(notes: notes, earlier: earlier, results: results),
                 briefing: briefing,
                 sessionID: nil,
@@ -111,6 +113,11 @@ public final class ClaudeDispatcher: SeatTurnDispatcher, SubagentExecutor, @unch
         }
 
         if let sessionID = outcome.sessionID { try? sessions.save(sessionID: sessionID) }
+        if let contextUsage {
+            try? contextStore.save(contextUsage)
+        } else {
+            contextStore.clear(seat: seatID)
+        }
         let finalReply = SubagentHub.reply(reply, hub: subagentHub, caller: seatID, callerPolicy: briefing.policy, replyTo: target, hops: turn.hops)
         let extracted = VersionChange.extractTag(from: finalReply)
         if let suggested = extracted.change { try? VersionChangeStore(root: mailbox.root).save(suggested) }
@@ -163,7 +170,8 @@ public final class ClaudeDispatcher: SeatTurnDispatcher, SubagentExecutor, @unch
     private func runTurn(
         prompt: String, briefing: AgentBriefing, sessionID: String?, timeout: TimeInterval,
         onProgress: ((GrokTurnProgress) -> Void)?
-    ) -> (ClaudeTurnReply, ClaudeTurnActivity) {
+    ) -> (ClaudeTurnReply, ClaudeTurnActivity, ContextUsage?) {
+        var stdoutLines: [String] = []
         var activity = ClaudeTurnActivity()
         let output = cli.run(
             ClaudeCLI.replyArguments(rules: briefing.rules(), policy: briefing.policy, sessionID: sessionID),
@@ -171,10 +179,11 @@ public final class ClaudeDispatcher: SeatTurnDispatcher, SubagentExecutor, @unch
             input: prompt,
             workingDirectory: briefing.policy.allowsAnyTool ? workspace : nil
         ) { lines in
+            stdoutLines.append(contentsOf: lines)
             let previous = activity.progress
             for line in lines { activity.apply(line) }
             if activity.progress != previous { onProgress?(activity.progress) }
         }
-        return (ClaudeCLI.interpret(output), activity)
+        return (ClaudeCLI.interpret(output), activity, ContextUsage.fromClaude(lines: stdoutLines))
     }
 }

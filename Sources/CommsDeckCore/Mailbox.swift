@@ -88,6 +88,7 @@ public final class Mailbox {
     /// - Parameters:
     ///   - sender: Sending seat identifier (e.g. `"owner"` or `"codex"`).
     ///   - recipients: Recipient expression (e.g. `"codex, claude"`, `"all"`, `"all -grok"`).
+    ///   - via: The role that sent or received the note, if any.
     ///   - rawText: Message body; leading and trailing whitespace is trimmed.
     ///   - quiet: When `true`, marks the note as a non-waking FYI.
     ///   - isPrivate: When `true`, marks the note local-only / private.
@@ -99,6 +100,7 @@ public final class Mailbox {
     public func send(
         from sender: String,
         to recipients: String,
+        via: String? = nil,
         text rawText: String,
         quiet: Bool = false,
         isPrivate: Bool = false,
@@ -122,6 +124,7 @@ public final class Mailbox {
             id: noteID,
             from: normalizedSender,
             to: targets.joined(separator: "+"),
+            via: via ?? (normalizedSender == Seats.owner && targets == [Seats.pilot] ? Seats.pilot : nil),
             time: timeString,
             machine: ProcessInfo.processInfo.hostName,
             quiet: quiet,
@@ -140,9 +143,9 @@ public final class Mailbox {
         try JsonLinesStore.append(note, to: messagesLogFile, fileManager: fileManager)
 
         // 3. Record a `.queued` state transition per recipient with its initial wait reason.
+        let pilotSeat = targets.contains(Seats.pilot) ? PilotStore(root: root).currentSeat() : nil
         for seat in targets {
-            let state = seatState(for: seat)
-            let reason = WaitReason.evaluate(for: seat, quiet: quiet, state: state)
+            let reason = waitReason(for: seat, quiet: quiet, pilotSeat: pilotSeat)
             let event = DeliveryEvent(
                 noteID: note.id,
                 recipient: seat,
@@ -171,11 +174,30 @@ public final class Mailbox {
     /// Atomically takes every waiting note from `seat`'s inbox, moves it to `delivered/<seat>`,
     /// and appends a `.delivered` transition event for each taken note.
     ///
-    /// - Parameter include: Notes it rejects stay queued in the inbox, untouched. The default takes everything.
+    /// The pilot inbox keeps private notes. The include filter can leave other notes queued.
     public func take(
         for seat: String,
+        takenBy: String? = nil,
         now: Date = Date(),
         where include: (Note) -> Bool = { _ in true }
+    ) throws -> [Note] {
+        let notes = try moveToDelivered(for: seat, takenBy: takenBy, now: now, where: include)
+        if seat.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() != Seats.pilot {
+            touchSeatSeen(seat, now: now)
+        }
+        return notes
+    }
+
+    /// Archives legacy inbox notes without checking the seat in.
+    func archiveLegacyNotes(for seat: String, where include: (Note) -> Bool) throws {
+        _ = try moveToDelivered(for: seat, takenBy: "migration", now: Date(), where: include)
+    }
+
+    private func moveToDelivered(
+        for seat: String,
+        takenBy: String?,
+        now: Date,
+        where include: (Note) -> Bool
     ) throws -> [Note] {
         let normalizedSeat = seat.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let done = deliveredFolder(for: normalizedSeat)
@@ -183,26 +205,28 @@ public final class Mailbox {
         var taken: [Note] = []
 
         for file in inboxFiles(for: normalizedSeat) {
-            guard let note = readNote(at: file), include(note) else { continue }
+            guard let note = readNote(at: file),
+                  normalizedSeat != Seats.pilot || !note.isPrivate,
+                  include(note) else { continue }
             try fileManager.createDirectory(at: done, withIntermediateDirectories: true)
             let target = done.appendingPathComponent(file.lastPathComponent)
 
             // `rename(2)` is atomic on APFS/POSIX: if two processes race, only one succeeds.
-            if Darwin.rename(file.path, target.path) == 0 {
-                taken.append(note)
-                let deliveredEvent = DeliveryEvent(
-                    noteID: note.id,
-                    recipient: normalizedSeat,
-                    stage: .delivered,
-                    waitReason: nil,
-                    time: timeString
-                )
-                try? JsonLinesStore.append(deliveredEvent, to: eventsLogFile, fileManager: fileManager)
+            guard Darwin.rename(file.path, target.path) == 0 else {
+                if errno == ENOENT { continue }
+                throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
             }
+            taken.append(note)
+            let deliveredEvent = DeliveryEvent(
+                noteID: note.id,
+                recipient: normalizedSeat,
+                stage: .delivered,
+                time: timeString,
+                takenBy: takenBy
+            )
+            try? JsonLinesStore.append(deliveredEvent, to: eventsLogFile, fileManager: fileManager)
         }
 
-        // Record that this seat checked its inbox.
-        touchSeatSeen(normalizedSeat, now: now)
         return taken
     }
 
@@ -243,7 +267,8 @@ public final class Mailbox {
     public func deliveryReport(for note: Note) -> NoteDeliveryReport {
         let allEvents = JsonLinesStore.readAll(DeliveryEvent.self, from: eventsLogFile)
             .filter { $0.noteID == note.id }
-        return buildReport(for: note, noteEvents: allEvents)
+        let pilotSeat = PilotStore(root: root).currentSeat()
+        return buildReport(for: note, noteEvents: allEvents, pilotSeat: pilotSeat)
     }
 
     /// Efficiently builds delivery reports for a batch of notes using a single pass over `events.jsonl`.
@@ -255,10 +280,15 @@ public final class Mailbox {
         // Cache seat states and waiting note IDs per seat so we don't hit disk repeatedly.
         var statesBySeat: [String: SeatState] = [:]
         var waitingIDsBySeat: [String: Set<String>] = [:]
+        let pilotSeat = PilotStore(root: root).currentSeat()
         for seat in Seats.known {
             statesBySeat[seat] = seatState(for: seat)
             let ids = inboxFiles(for: seat).map { $0.deletingPathExtension().lastPathComponent }
             waitingIDsBySeat[seat] = Set(ids)
+        }
+
+        if let pilotSeat, statesBySeat[pilotSeat] == nil {
+            statesBySeat[pilotSeat] = seatState(for: pilotSeat)
         }
 
         var reports: [String: NoteDeliveryReport] = [:]
@@ -267,6 +297,7 @@ public final class Mailbox {
             reports[note.id] = buildReport(
                 for: note,
                 noteEvents: noteEvents,
+                pilotSeat: pilotSeat,
                 cachedStates: statesBySeat,
                 cachedWaitingIDs: waitingIDsBySeat
             )
@@ -369,19 +400,20 @@ public final class Mailbox {
     /// That happens when an agent checks in over MCP (`set_status`, `read_messages`),
     /// or when the app finishes connecting it (for example, a successful Grok sign-in).
     /// Seats in the built-in catalog that have no record are simply not set up yet, so
-    /// the UI leaves them out. The owner is never listed here.
+    /// the UI leaves them out. The owner and pilot role are excluded.
     public func configuredSeatIDs() -> [String] {
         let files = (try? fileManager.contentsOfDirectory(at: seatsFolder, includingPropertiesForKeys: nil)) ?? []
         let ids = files
             .filter { $0.pathExtension == "json" }
             .map { $0.deletingPathExtension().lastPathComponent }
-            .filter { $0 != Seats.owner }
+            .filter { $0 != Seats.owner && $0 != Seats.pilot }
         return Seats.displayOrder(ids)
     }
 
     /// Whether `seat` has been set up (see `configuredSeatIDs()`).
     public func isConfigured(_ seat: String) -> Bool {
         let normalized = seat.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard normalized != Seats.pilot else { return false }
         return fileManager.fileExists(atPath: seatStateFile(for: normalized).path)
     }
 
@@ -472,16 +504,33 @@ public final class Mailbox {
         _ = try? updateSeatState(for: seat, presence: nextPresence, now: now)
     }
 
+    private func waitReason(
+        for recipient: String,
+        quiet: Bool,
+        pilotSeat: String?,
+        cachedStates: [String: SeatState]? = nil
+    ) -> WaitReason {
+        let seat: String
+        if recipient == Seats.pilot {
+            guard let pilotSeat else { return .noPilot }
+            seat = pilotSeat
+        } else {
+            seat = recipient
+        }
+        let state = cachedStates?[seat] ?? seatState(for: seat)
+        return WaitReason.evaluate(for: seat, quiet: quiet, state: state)
+    }
+
     private func buildReport(
         for note: Note,
         noteEvents: [DeliveryEvent],
+        pilotSeat: String?,
         cachedStates: [String: SeatState]? = nil,
         cachedWaitingIDs: [String: Set<String>]? = nil
     ) -> NoteDeliveryReport {
         let eventsByRecipient = Dictionary(grouping: noteEvents, by: \.recipient)
 
         let receipts: [RecipientReceipt] = note.recipientSeats.map { recipient in
-            let state = cachedStates?[recipient] ?? seatState(for: recipient)
             let isStillInInbox: Bool = {
                 if let waitingSet = cachedWaitingIDs?[recipient] {
                     return waitingSet.contains(note.id)
@@ -493,7 +542,7 @@ public final class Mailbox {
             var events = eventsByRecipient[recipient] ?? []
             if events.isEmpty {
                 // Synthesize a queued event for legacy notes created before `events.jsonl`.
-                let initialReason = WaitReason.evaluate(for: recipient, quiet: note.quiet, state: state)
+                let initialReason = waitReason(for: recipient, quiet: note.quiet, pilotSeat: pilotSeat, cachedStates: cachedStates)
                 events.append(
                     DeliveryEvent(
                         noteID: note.id,
@@ -530,7 +579,7 @@ public final class Mailbox {
                     events: events
                 )
             } else {
-                let liveReason = WaitReason.evaluate(for: recipient, quiet: note.quiet, state: state)
+                let liveReason = waitReason(for: recipient, quiet: note.quiet, pilotSeat: pilotSeat, cachedStates: cachedStates)
                 return RecipientReceipt(
                     recipient: recipient,
                     stage: .queued,

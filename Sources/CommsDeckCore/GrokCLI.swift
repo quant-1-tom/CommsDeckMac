@@ -30,12 +30,15 @@ public struct CommandOutput: Equatable, Sendable {
     public var stderr: String
     /// True if the command was stopped for running past its time limit.
     public var timedOut: Bool
+    /// True if the command was stopped because someone cancelled the turn.
+    public var cancelled: Bool
 
-    public init(status: Int32, stdout: String, stderr: String, timedOut: Bool = false) {
+    public init(status: Int32, stdout: String, stderr: String, timedOut: Bool = false, cancelled: Bool = false) {
         self.status = status
         self.stdout = stdout
         self.stderr = stderr
         self.timedOut = timedOut
+        self.cancelled = cancelled
     }
 }
 

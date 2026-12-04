@@ -27,6 +27,9 @@ public struct Note: Codable, Equatable, Identifiable, Sendable {
     /// The resolved recipient seat ids joined with `+` (for example `"codex+claude"`).
     public let to: String
 
+    /// The role through which the note was sent.
+    public let via: String?
+
     /// The local send time, formatted `yyyy-MM-dd HH:mm:ss`.
     public let time: String
 
@@ -51,7 +54,7 @@ public struct Note: Codable, Equatable, Identifiable, Sendable {
 
     /// Maps Swift property names to on-disk JSON keys.
     enum CodingKeys: String, CodingKey {
-        case kind, id, from, to, time, machine, quiet, text, hops, attachments
+        case kind, id, from, to, time, machine, quiet, text, hops, attachments, via
         case isPrivate = "private"
     }
 
@@ -62,6 +65,7 @@ public struct Note: Codable, Equatable, Identifiable, Sendable {
         id: String,
         from: String,
         to: String,
+        via: String? = nil,
         time: String,
         machine: String,
         quiet: Bool,
@@ -74,6 +78,7 @@ public struct Note: Codable, Equatable, Identifiable, Sendable {
         self.id = id
         self.from = from
         self.to = to
+        self.via = via
         self.time = time
         self.machine = machine
         self.quiet = quiet
@@ -89,6 +94,7 @@ public struct Note: Codable, Equatable, Identifiable, Sendable {
         id = try container.decode(String.self, forKey: .id)
         from = try container.decode(String.self, forKey: .from)
         to = try container.decode(String.self, forKey: .to)
+        via = try container.decodeIfPresent(String.self, forKey: .via)
         time = try container.decode(String.self, forKey: .time)
         machine = try container.decode(String.self, forKey: .machine)
         quiet = try container.decodeIfPresent(Bool.self, forKey: .quiet) ?? false
@@ -104,6 +110,7 @@ public struct Note: Codable, Equatable, Identifiable, Sendable {
         try container.encode(id, forKey: .id)
         try container.encode(from, forKey: .from)
         try container.encode(to, forKey: .to)
+        try container.encodeIfPresent(via, forKey: .via)
         try container.encode(time, forKey: .time)
         try container.encode(machine, forKey: .machine)
         try container.encode(quiet, forKey: .quiet)

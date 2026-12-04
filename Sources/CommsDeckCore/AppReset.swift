@@ -24,6 +24,11 @@ public enum AppReset {
         "agents",
         "config/tools",
         "config/sessions",
+        "config/context",
+        "config/pilot.json",
+        "config/orbit-budget.json",
+        "config/pilot-handover-addendum.json",
+        PilotMigration.markerPath,
         "config/workspace-grok.txt",
     ]
 

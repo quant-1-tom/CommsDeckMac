@@ -143,12 +143,12 @@ public struct AgentBriefing: Sendable {
         return "; \(Seats.descriptor(for: lead).displayName) leads it: do not start the work yourself. Answer only what is asked of you in particular (an opinion, a part named for you), or say in a line that you are leaving it to \(Seats.descriptor(for: lead).displayName)"
     }
 
-    func accessLines() -> [String] {
+    func accessLines(includeLegacySubagents: Bool = true) -> [String] {
         var lines: [String] = []
         lines.append("Your tools right now:")
         for line in policy.summaryLines() { lines.append("- \(line)") }
         lines.append("- Everything else is OFF: the CLI's own sub-agent tools, image and video generation, other MCP tools.")
-        if policy.isEnabled(.subagents),
+        if includeLegacySubagents, policy.isEnabled(.subagents),
            let exampleSeat = subagentKinds.contains("codex") ? "codex" : subagentKinds.first {
             let exampleName = Seats.descriptor(for: exampleSeat).displayName
             lines.append("Sub-agents: you can start sub-agents that work in the background while you stay free, and stay open until closed. Write tags on a line of their own (not inside a sentence or code), at the end of your reply:")
@@ -188,8 +188,11 @@ public struct AgentBriefing: Sendable {
 
     /// Standing rules for a one-off sub-agent turn done for `caller`.
     public func subagentRules(caller: String) -> String {
+        subagentRules(callerName: Seats.descriptor(for: caller).displayName)
+    }
+
+    func subagentRules(callerName: String) -> String {
         let name = Seats.descriptor(for: seat).displayName
-        let callerName = Seats.descriptor(for: caller).displayName
         return [
             "You are \(name), working as a sub-agent for \(callerName) on Comms Deck, a local macOS app where one person (the owner) and a few AI agents work together.",
             "",
@@ -302,17 +305,23 @@ public struct AgentBriefing: Sendable {
             guard !note.isPrivate, !excluding.contains(note.id) else { return false }
             return note.from == seat || note.recipientSeats.contains(seat)
         }
+        return boundedHistory(involved, limit: limit, characterBudget: characterBudget)
+    }
+
+    static func boundedHistory(
+        _ notes: [Note], limit: Int, characterBudget: Int, keepNewestWhole: Bool = true
+    ) -> [Note] {
         var chosen: [Note] = []
         var count = 0
-        for note in involved.reversed() {
+        for note in notes.reversed() {
             if chosen.count >= limit { break }
             let addition = note.text.count + 80
-            if !chosen.isEmpty, count + addition > characterBudget {
-                let room = characterBudget - count - 80
+            if count + addition > characterBudget, !chosen.isEmpty || !keepNewestWhole {
+                let room = characterBudget - count - 80 - (keepNewestWhole ? 0 : 1)
                 if room >= 240 {
                     let trimmed = String(note.text.prefix(room)) + "…"
                     chosen.append(Note(
-                        kind: note.kind, id: note.id, from: note.from, to: note.to,
+                        kind: note.kind, id: note.id, from: note.from, to: note.to, via: note.via,
                         time: note.time, machine: note.machine, quiet: note.quiet,
                         isPrivate: note.isPrivate, text: trimmed, hops: note.hops,
                         attachments: note.attachments

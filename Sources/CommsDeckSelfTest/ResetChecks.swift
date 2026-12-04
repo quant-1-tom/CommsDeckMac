@@ -24,7 +24,9 @@ let resetChecks: [Check] = [
         let cleared = [
             "log/messages.jsonl", "inbox/a.json", "delivered/b.json", "seats/grok.json",
             "reasoning/n.json", "attachments/1-1-0001/a.txt", "subagents/1-1-0001.json", "agents/grok/workspace/f.txt", "config/tools/grok.json",
-            "config/sessions/grok.json", "config/workspace-grok.txt",
+            "log/pilot.jsonl", "config/pilot.json", "config/orbit-budget.json",
+            "config/pilot-handover-addendum.json", "config/pilot-migration-v1",
+            "config/sessions/grok.json", "config/context/grok.json", "config/workspace-grok.txt",
         ]
         let kept = [
             "grok/bin/grok", "codex/auth.json", "codex/config.toml", "github/bin/gh", "config/github-repos.json", "config/agent-order.json", "config/unknown.txt",

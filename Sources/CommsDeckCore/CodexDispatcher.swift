@@ -123,17 +123,25 @@ public final class CodexDispatcher: @unchecked Sendable, SeatTurnDispatcher, Sub
         briefing.deliverAttachments(notes)
         let prompt = briefing.turnPrompt(notes: notes, results: results)
 
+        let contextStore = ContextUsageStore(root: mailbox.root)
         let turnStarted = Date()
         var result = attempt(prompt: prompt, briefing: briefing, resume: true, onProgress: onProgress)
         if case .failed(_, let mentionsSession) = result, mentionsSession, sessions.load() != nil {
             // The saved conversation could not be resumed: start a fresh one once.
             sessions.clear()
+            contextStore.clear(seat: Self.seat)
             result = attempt(prompt: prompt, briefing: briefing, resume: false, onProgress: onProgress)
         }
 
         switch result {
         case .reply(let rawText, let threadID, var trace):
             if let threadID { try? sessions.save(threadID: threadID) }
+            if let saved = sessions.load(), threadID == nil || threadID == saved,
+               let usage = contextUsage(threadID: saved) {
+                try? contextStore.save(usage)
+            } else {
+                contextStore.clear(seat: Self.seat)
+            }
             let finalText = SubagentHub.reply(rawText, hub: subagentHub, caller: Self.seat, callerPolicy: briefing.policy, replyTo: target, hops: turn.hops)
             let extracted = VersionChange.extractTag(from: finalText)
             if let suggested = extracted.change { try? VersionChangeStore(root: mailbox.root).save(suggested) }
@@ -196,6 +204,28 @@ public final class CodexDispatcher: @unchecked Sendable, SeatTurnDispatcher, Sub
         case .reply(let text, let thread, _): return .success(SubagentTurnOutput(text: text, sessionID: thread ?? sessionID))
         case .failed(let message, _): return .failure(SubagentFailure(message))
         }
+    }
+
+    /// Reads the newest rollout for the saved conversation.
+    private func contextUsage(threadID: String) -> ContextUsage? {
+        let directory = cli.home.appendingPathComponent("sessions", isDirectory: true)
+        let keys: Set<URLResourceKey> = [.isRegularFileKey, .contentModificationDateKey]
+        guard let files = FileManager.default.enumerator(at: directory, includingPropertiesForKeys: Array(keys),
+                                                         options: [.skipsHiddenFiles]) else { return nil }
+        let suffix = "-\(threadID.lowercased()).jsonl"
+        var newest: (file: URL, modified: Date)?
+        for case let file as URL in files {
+            let name = file.lastPathComponent.lowercased()
+            guard file.pathComponents.count == directory.pathComponents.count + 4,
+                  name.hasPrefix("rollout-"), name.hasSuffix(suffix),
+                  let attributes = try? file.resourceValues(forKeys: keys),
+                  attributes.isRegularFile == true, let modified = attributes.contentModificationDate,
+                  newest.map({ modified > $0.modified }) ?? true else { continue }
+            newest = (file, modified)
+        }
+        guard let newest, let stdout = try? String(contentsOf: newest.file, encoding: .utf8) else { return nil }
+        let lines = stdout.split(whereSeparator: \.isNewline).map(String.init)
+        return ContextUsage.fromCodexRollout(lines: lines, now: newest.modified)
     }
 
     /// Runs one turn, continuing the saved conversation when `resume` is true and one exists.

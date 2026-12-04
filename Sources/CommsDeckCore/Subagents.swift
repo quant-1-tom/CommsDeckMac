@@ -20,8 +20,23 @@
 //  A tag counts only at the start of a line and outside ``` code blocks, so an example
 //  written in a sentence or a code sample is never run.
 //
-//  When a sub-agent finishes a task, its result waits for the agent that started it and
-//  wakes it; that agent then answers whoever its sub-agent was working for.
+//  The tree
+//  --------
+//  Sub-agents hang off the pilot role, not a seat:
+//  * Orbitals (level 1, `parent = "pilot"`) are started by whichever seat is pilot. Their
+//    results wait in `results/pilot/` for the pilot's next turn.
+//  * Suborbitals (level 2, `parent = "sub:<orbitalID>"`) are started by an orbital, with plain
+//    names. Suborbitals cannot start agents. Their results wait in `results/sub-<orbitalID>/`.
+//  * An orbital that starts suborbitals records an interim result (it does not wake the
+//    pilot). Once it is free and none of its suborbitals is working, `pump` wakes it once with
+//    their results, which uses one of its turns. Without turns, or with the crew's budget used
+//    up, the results go straight to the pilot instead (`.bubbled`).
+//  * The pilot may change a suborbital's turns or close it by path (`Audit/Lint`), but gives
+//    it work only through its orbital.
+//  * Limits come from the owner's `OrbitBudget`, including a crew-wide turn counter.
+//
+//  Legacy: records whose `parent` is a seat id behave as before (results to that seat, which
+//  answers whoever asked) until `SubagentStore.migrateLegacy()` turns them into orbitals.
 //
 //  Rules
 //  -----
@@ -57,14 +72,18 @@ public enum SubagentCommand: Equatable, Sendable {
 
 public enum Subagents {
 
-    /// Turns a new sub-agent gets unless its creator says otherwise.
+    /// The pilot role's id. Kept local so this file does not depend on `Seats.pilot`.
+    static let pilotRole = "pilot"
+
+    /// Legacy (seat-parented) sub-agents: turns a new one gets unless its creator says otherwise.
+    /// Orbitals and suborbitals use `OrbitBudget` instead.
     public static let defaultTurns = 5
-    /// The most turns a creator can give one sub-agent.
+    /// Legacy: the most turns a creator can give one sub-agent.
     public static let maxTurns = 30
-    /// Most open sub-agents one agent can have.
+    /// Legacy: most open sub-agents one seat can have.
     public static let maxOpen = 5
     /// A sub-agent's answer longer than this is cut before it goes back to its creator.
-    public static let maxResultCharacters = 20_000
+    public static let maxResultCharacters = 40_000
     /// The agents that can work as sub-agents, for any creator, its own kind included.
     public static let kinds = ["claude", "codex", "grok"]
 
@@ -154,7 +173,7 @@ public enum Subagents {
             index += 2
         }
         let task = body.isEmpty ? nil : body
-        if Seats.known.contains(first.lowercased()) && first.lowercased() != Seats.owner {
+        if Seats.known.contains(first.lowercased()) && first.lowercased() != Seats.owner && first.lowercased() != pilotRole {
             guard let task else { return nil }
             return .start(target: first.lowercased(), name: name, turns: turns, task: task)
         }
@@ -166,6 +185,47 @@ public enum Subagents {
     public static func policy(caller: AgentToolPolicy, target: AgentToolPolicy) -> AgentToolPolicy {
         AgentToolPolicy(enabled: caller.enabled.intersection(target.enabled).subtracting([.subagents, .remember]))
             .normalized()
+    }
+
+    /// What an orbital may use: what the pilot and its agent both have on, never memory.
+    /// It keeps Sub-agents only when both have it on.
+    public static func orbitalPolicy(pilot: AgentToolPolicy, target: AgentToolPolicy) -> AgentToolPolicy {
+        AgentToolPolicy(enabled: pilot.enabled.intersection(target.enabled).subtracting([.remember])).normalized()
+    }
+
+    /// What a suborbital may use: its orbital's tools that its own agent also has on, without
+    /// memory or sub-agents.
+    public static func suborbitalPolicy(orbital: AgentToolPolicy, target: AgentToolPolicy) -> AgentToolPolicy {
+        policy(caller: orbital, target: target)
+    }
+
+    /// The task that wakes an orbital with its suborbitals' results. WP3 may replace the
+    /// wording with `AgentBriefing.orbitalWakeSection`.
+    public static func wakeTask(results: [SubagentResult]) -> String {
+        var lines = ["Your suborbitals finished:", ""]
+        lines.append(contentsOf: resultBlocks(results))
+        lines.append("Answer the pilot with the combined result. Give more work or close suborbitals as needed.")
+        return lines.joined(separator: "\n")
+    }
+
+    /// Suborbital results that were waiting when the pilot gave their orbital a new task.
+    public static func foldedResultsSection(_ results: [SubagentResult]) -> String {
+        var lines = ["Your suborbitals also finished, oldest first:", ""]
+        lines.append(contentsOf: resultBlocks(results))
+        return lines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static func resultBlocks(_ results: [SubagentResult]) -> [String] {
+        var lines: [String] = []
+        for result in results {
+            let kind = Seats.descriptor(for: result.target).displayName
+            lines.append("--- \(result.name) (\(kind))\(result.succeeded ? "" : ", failed"), \(result.turnsLeft) of \(result.turnLimit) turns left. ---")
+            lines.append("Task: \(result.task)")
+            lines.append("Result:")
+            lines.append(result.result)
+            lines.append("")
+        }
+        return lines
     }
 
     /// A one-word name: letters and digits, starting with a letter, at most 20 characters.
@@ -202,15 +262,85 @@ public struct SubagentFailure: Error, Equatable, Sendable {
     public init(_ message: String) { self.message = message }
 }
 
+/// What a sub-agent turn is for, so the executor can pick the rules and prompt.
+public enum SubagentRole: Equatable, Sendable {
+    /// An orbital working for the pilot. `canLaunch` says whether it may start suborbitals.
+    case orbital(pilotSeat: String, canLaunch: Bool, kinds: [String], suborbitalLimit: Int)
+    /// A suborbital working for the orbital at `orbitalPath`, which is a `orbitalKind` agent.
+    case suborbital(orbitalPath: String, orbitalKind: String)
+
+    /// The seat named as the caller by the older executor API.
+    var legacyCaller: String {
+        switch self {
+        case .orbital(let pilotSeat, _, _, _): return pilotSeat
+        case .suborbital(_, let orbitalKind): return orbitalKind
+        }
+    }
+}
+
+/// Everything an executor needs for one sub-agent turn.
+public struct SubagentTurnRequest: Sendable {
+    public let role: SubagentRole
+    /// "Audit", or "Audit/Lint" for a suborbital.
+    public let name: String
+    public let task: String
+    public let policy: AgentToolPolicy
+    public let workspace: URL
+    public let sessionID: String?
+    /// Turns left after this one.
+    public let turnsLeft: Int
+    public let turnLimit: Int
+
+    public init(role: SubagentRole, name: String, task: String, policy: AgentToolPolicy, workspace: URL,
+                sessionID: String?, turnsLeft: Int, turnLimit: Int) {
+        self.role = role
+        self.name = name
+        self.task = task
+        self.policy = policy
+        self.workspace = workspace
+        self.sessionID = sessionID
+        self.turnsLeft = turnsLeft
+        self.turnLimit = turnLimit
+    }
+}
+
 /// An agent that can work as a sub-agent. Each dispatcher conforms.
+///
+/// The hub calls `runSubagentTurn(_:)`. Until the dispatchers implement it, the default below
+/// passes the request to the older `runSubagentTurn(task:caller:…)`, with the pilot seat (for
+/// an orbital) or the orbital's kind (for a suborbital) as the caller.
 public protocol SubagentExecutor: AnyObject, Sendable {
     var seatID: String { get }
-    /// One turn in `workspace`, continuing `sessionID` when given.
+    /// One turn for an orbital or suborbital, in `request.workspace`.
+    func runSubagentTurn(_ request: SubagentTurnRequest) -> Result<SubagentTurnOutput, SubagentFailure>
+    /// The older form: one turn in `workspace`, continuing `sessionID` when given.
     func runSubagentTurn(task: String, caller: String, policy: AgentToolPolicy, workspace: URL,
                          sessionID: String?) -> Result<SubagentTurnOutput, SubagentFailure>
 }
 
-/// Starts, runs, and closes sub-agents for every agent.
+extension SubagentExecutor {
+    /// Bridge to the older form, so executors that only have it keep working.
+    public func runSubagentTurn(_ request: SubagentTurnRequest) -> Result<SubagentTurnOutput, SubagentFailure> {
+        runSubagentTurn(task: request.task, caller: request.role.legacyCaller, policy: request.policy,
+                        workspace: request.workspace, sessionID: request.sessionID)
+    }
+
+    /// For executors written against the new form only.
+    public func runSubagentTurn(task: String, caller: String, policy: AgentToolPolicy, workspace: URL,
+                                sessionID: String?) -> Result<SubagentTurnOutput, SubagentFailure> {
+        .failure(SubagentFailure("\(Seats.descriptor(for: seatID).displayName) cannot work as a sub-agent."))
+    }
+}
+
+/// Who wrote the reply whose tags are being applied.
+public enum SubagentCaller: Equatable, Sendable {
+    /// The seat that is pilot. Its tags act on orbitals, and on suborbitals by path.
+    case pilot(seat: String)
+    /// An orbital, by id. Its tags act on its own suborbitals.
+    case orbital(id: String)
+}
+
+/// Starts, runs, wakes and closes sub-agents: the pilot's crew, and legacy seat sub-agents.
 public final class SubagentHub: @unchecked Sendable {
 
     public let store: SubagentStore
@@ -220,9 +350,11 @@ public final class SubagentHub: @unchecked Sendable {
     /// Runs the work. Tests pass one that runs at once.
     private let schedule: (@escaping () -> Void) -> Void
 
-    public init(root: URL, schedule: @escaping (@escaping () -> Void) -> Void = { DispatchQueue.global(qos: .userInitiated).async(execute: $0) }) {
+    /// `budget` replaces the owner's saved crew budget, for checks.
+    public init(root: URL, budget: OrbitBudget? = nil,
+                schedule: @escaping (@escaping () -> Void) -> Void = { DispatchQueue.global(qos: .userInitiated).async(execute: $0) }) {
         self.root = root
-        self.store = SubagentStore(root: root)
+        self.store = SubagentStore(root: root, budget: budget)
         self.schedule = schedule
     }
 
@@ -242,9 +374,11 @@ public final class SubagentHub: @unchecked Sendable {
         return executors[seat]
     }
 
-    /// Takes the sub-agent blocks out of a reply and acts on them. Returns the reply without
-    /// them, plus one line per thing that could not be done, for the reply. `hops` is the
-    /// hop count of the note being answered, carried to the reply a result leads to.
+    // MARK: Legacy seat callers
+
+    /// Legacy: takes the sub-agent blocks out of a seat's reply and acts on them. Returns the
+    /// reply without them, plus one line per thing that could not be done. `hops` is the hop
+    /// count of the note being answered, carried to the reply a result leads to.
     public func handle(reply: String, caller: String, callerPolicy: AgentToolPolicy, replyTo: String, hops: Int = 0) -> (text: String, notices: [String]) {
         let extracted = Subagents.extract(from: reply)
         guard !extracted.commands.isEmpty || !extracted.problems.isEmpty else { return (reply, []) }
@@ -258,8 +392,8 @@ public final class SubagentHub: @unchecked Sendable {
         return (extracted.text, notices)
     }
 
-    /// Acts on one command. Every check and change to the record happens in one locked step
-    /// in the store, so a close from the sidebar cannot interleave with it.
+    /// Legacy: acts on one command for a seat. Every check and change to the record happens in
+    /// one locked step in the store, so a close from the sidebar cannot interleave with it.
     func apply(_ command: SubagentCommand, caller: String, replyTo: String, hops: Int) -> String? {
         switch command {
         case .start(let target, let name, let turns, let task):
@@ -279,69 +413,262 @@ public final class SubagentHub: @unchecked Sendable {
         }
     }
 
-    /// Runs an accepted task in the background. Nothing runs if the sub-agent was closed, or
-    /// given another task, before the work starts; the result is kept only if it is still current.
-    private func launch(_ accepted: AcceptedTask) {
-        let agent = accepted.agent
-        guard let executor = executor(for: agent.target) else {
-            store.finish(id: agent.id, token: accepted.token, task: accepted.task,
-                         outcome: .failure(SubagentFailure("\(Seats.descriptor(for: agent.target).displayName) is not available.")))
-            return
-        }
-        schedule { [store, root] in
-            guard store.isCurrent(id: agent.id, token: accepted.token) else { return }
-            let tools = AgentToolStore(root: root)
-            let callerPolicy = tools.load(seat: agent.parent)
-            let targetPolicy = tools.load(seat: agent.target)
-            let outcome: Result<SubagentTurnOutput, SubagentFailure>
-            if !callerPolicy.isEnabled(.subagents) || !targetPolicy.isEnabled(.subagents) {
-                let off = callerPolicy.isEnabled(.subagents) ? agent.target : agent.parent
-                outcome = .failure(SubagentFailure("\(Seats.descriptor(for: off).displayName) has the Sub-agents switch off."))
-            } else {
-                let folder = store.workFolder(id: agent.id)
-                try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-                outcome = executor.runSubagentTurn(
-                    task: accepted.task, caller: agent.parent,
-                    policy: Subagents.policy(caller: callerPolicy, target: targetPolicy),
-                    workspace: folder, sessionID: agent.sessionID
-                )
+    // MARK: The pilot's crew
+
+    /// Takes the orbital blocks out of a reply by the pilot or an orbital and acts on them.
+    /// Returns the reply without them, plus one line per thing to report. A suborbital's tags
+    /// are only removed: suborbitals cannot start agents.
+    public func handle(reply: String, caller: SubagentCaller, callerPolicy: AgentToolPolicy) -> (text: String, notices: [String]) {
+        let extracted = Subagents.extract(from: reply)
+        guard !extracted.commands.isEmpty || !extracted.problems.isEmpty else { return (reply, []) }
+        switch caller {
+        case .pilot(let seat):
+            guard callerPolicy.isEnabled(.subagents) else {
+                return (extracted.text, ["Sub-agents are off for \(Seats.descriptor(for: seat).displayName), so nothing was started."])
             }
-            store.finish(id: agent.id, token: accepted.token, task: accepted.task, outcome: outcome)
+        case .orbital(let id):
+            guard let orbital = store.get(id: id) else { return (extracted.text, ["You were closed, so nothing was started."]) }
+            guard orbital.parentRef == .pilot else { return (extracted.text, ["Suborbitals cannot start agents."]) }
+            guard callerPolicy.isEnabled(.subagents) else {
+                return (extracted.text, ["Sub-agents are off for \(orbital.name), so nothing was started."])
+            }
+        }
+        var notices = extracted.problems
+        for command in extracted.commands {
+            if let notice = apply(command, caller: caller) { notices.append(notice) }
+        }
+        return (extracted.text, notices)
+    }
+
+    /// Acts on one command from the pilot or an orbital.
+    func apply(_ command: SubagentCommand, caller: SubagentCaller) -> String? {
+        switch command {
+        case .start(let target, let name, let turns, let task):
+            let noun: String
+            if case .pilot = caller { noun = "an orbital" } else { noun = "a suborbital" }
+            guard target != Subagents.pilotRole, executor(for: target) != nil else {
+                return "There is no agent “\(target)” that can work as \(noun)."
+            }
+            let fallback = Subagents.suggestedName(for: task)
+            let created: Result<AcceptedTask, SubagentFailure>
+            switch caller {
+            case .pilot(let seat):
+                created = store.createOrbital(pilotSeat: seat, target: target, name: name, fallbackName: fallback, turns: turns, task: task)
+            case .orbital(let id):
+                created = store.createSuborbital(orbitalID: id, target: target, name: name, fallbackName: fallback, turns: turns, task: task)
+            }
+            switch created {
+            case .failure(let failure): return failure.message
+            case .success(let accepted): launch(accepted); return nil
+            }
+
+        case .message(let name, let turns, let task):
+            let accepted: Result<AcceptedTask?, SubagentFailure>
+            switch caller {
+            case .pilot(let seat):
+                if name.contains("/") {
+                    guard let node = store.node(path: name), node.level == 2 else { return "You have no suborbital called \(name)." }
+                    guard task == nil else {
+                        let orbitalName = node.path.split(separator: "/").first.map(String.init) ?? "its orbital"
+                        return "Give \(node.name) work through \(orbitalName): by path you can only change its turns or close it."
+                    }
+                    if let turns { _ = store.setTurns(id: node.id, turns: turns) }
+                    return nil
+                }
+                accepted = store.accept(parent: SubagentStore.pilotQueue, name: name, turns: turns, task: task,
+                                        replyTo: Seats.owner, hops: 0, requestedBy: seat)
+            case .orbital(let id):
+                guard !name.contains("/") else { return "Name your suborbitals without a path: “\(name)”." }
+                guard let orbital = store.get(id: id) else { return "You were closed." }
+                accepted = store.accept(parent: SubagentStore.parentValue(forOrbital: id), name: name, turns: turns, task: task,
+                                        replyTo: Seats.owner, hops: 0, requestedBy: orbital.target)
+            }
+            switch accepted {
+            case .failure(let failure): return failure.message
+            case .success(let task): if let task { launch(task) }; return nil
+            }
+
+        case .close(let name):
+            let found: Subagent?
+            let missing: String
+            switch caller {
+            case .pilot:
+                found = name.contains("/") ? store.node(path: name) : store.find(parent: SubagentStore.pilotQueue, name: name)
+                missing = name.contains("/") ? "You have no suborbital called \(name)." : "You have no open orbital called \(name)."
+            case .orbital(let id):
+                found = name.contains("/") ? nil : store.find(parent: SubagentStore.parentValue(forOrbital: id), name: name)
+                missing = "You have no open suborbital called \(name)."
+            }
+            guard let node = found else { return missing }
+            let closed = close(id: node.id)
+            return closed.children > 0
+                ? "Closed \(node.name) (and \(closed.children) suborbital\(closed.children == 1 ? "" : "s"))."
+                : nil
         }
     }
 
-    /// Acts on the sub-agent blocks in an agent's reply, and returns the text to post: the
-    /// reply without the blocks, with anything that could not be done noted at the end.
-    public static func reply(_ text: String, hub: SubagentHub?, caller: String, callerPolicy: AgentToolPolicy,
-                             replyTo: String, hops: Int = 0) -> String {
-        guard let hub else { return text }
-        let handled = hub.handle(reply: text, caller: caller, callerPolicy: callerPolicy, replyTo: replyTo, hops: hops)
+    /// Wakes an orbital with its suborbitals' results if it is free and none is still working,
+    /// or passes them to the pilot when it has no turns left. Runs after every finish and close.
+    public func pump(orbitalID: String) {
+        if case .wake(let accepted) = store.pump(orbitalID: orbitalID) {
+            launch(accepted)
+        }
+    }
+
+    // MARK: Running
+
+    /// Runs an accepted task in the background. Nothing runs if the sub-agent was closed, or
+    /// given another task, before the work starts; the result is kept only if it is still current.
+    /// An orbital's own tags are applied while it is still working, so the suborbitals it starts
+    /// are counted before its result is recorded.
+    private func launch(_ accepted: AcceptedTask) {
+        let agent = accepted.agent
+        guard let executor = executor(for: agent.target) else {
+            store.finish(accepted, outcome: .failure(SubagentFailure("\(Seats.descriptor(for: agent.target).displayName) is not available.")))
+            afterFinish(agent)
+            return
+        }
+        schedule { [self] in
+            guard store.isCurrent(id: agent.id, token: accepted.token) else { return }
+            var outcome: Result<SubagentTurnOutput, SubagentFailure>
+            switch turnSetup(for: agent) {
+            case .failure(let failure):
+                outcome = .failure(failure)
+            case .success(let setup):
+                let folder = store.workFolder(id: agent.id)
+                try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                let current = store.get(id: agent.id) ?? agent
+                outcome = executor.runSubagentTurn(SubagentTurnRequest(
+                    role: setup.role, name: agent.path, task: accepted.task, policy: setup.policy, workspace: folder,
+                    sessionID: current.sessionID, turnsLeft: current.turnsLeft, turnLimit: current.turnLimit
+                ))
+                if case .success(var output) = outcome, store.isCurrent(id: agent.id, token: accepted.token) {
+                    output.text = applyOwnTags(output.text, agent: agent, policy: setup.policy)
+                    outcome = .success(output)
+                }
+            }
+            store.finish(accepted, outcome: outcome)
+            afterFinish(agent)
+        }
+    }
+
+    /// After a finish: an orbital may now be free to read its suborbitals' results.
+    private func afterFinish(_ agent: Subagent) {
+        switch agent.parentRef {
+        case .pilot: pump(orbitalID: agent.id)
+        case .orbital(let orbitalID): pump(orbitalID: orbitalID)
+        case .legacySeat: break
+        }
+    }
+
+    /// The policy and role for one turn, worked out now so switch changes apply at once.
+    private func turnSetup(for agent: Subagent) -> Result<(policy: AgentToolPolicy, role: SubagentRole), SubagentFailure> {
+        let tools = AgentToolStore(root: root)
+        func switchOff(_ seat: String) -> SubagentFailure {
+            SubagentFailure("\(Seats.descriptor(for: seat).displayName) has the Sub-agents switch off.")
+        }
+        let targetPolicy = tools.load(seat: agent.target)
+        switch agent.parentRef {
+        case .legacySeat(let seat):
+            let callerPolicy = tools.load(seat: seat)
+            guard callerPolicy.isEnabled(.subagents) else { return .failure(switchOff(seat)) }
+            guard targetPolicy.isEnabled(.subagents) else { return .failure(switchOff(agent.target)) }
+            return .success((Subagents.policy(caller: callerPolicy, target: targetPolicy),
+                             .orbital(pilotSeat: seat, canLaunch: false, kinds: [], suborbitalLimit: 0)))
+        case .pilot:
+            let pilotPolicy = tools.load(seat: agent.requestedBy)
+            guard pilotPolicy.isEnabled(.subagents) else { return .failure(switchOff(agent.requestedBy)) }
+            guard targetPolicy.isEnabled(.subagents) else { return .failure(switchOff(agent.target)) }
+            let policy = Subagents.orbitalPolicy(pilot: pilotPolicy, target: targetPolicy)
+            let limit = store.budget.maxSuborbitalsPerOrbital
+            return .success((policy, .orbital(pilotSeat: agent.requestedBy, canLaunch: policy.isEnabled(.subagents) && limit > 0,
+                                              kinds: registeredSeats, suborbitalLimit: limit)))
+        case .orbital(let orbitalID):
+            guard let orbital = store.get(id: orbitalID) else { return .failure(SubagentFailure("Its orbital was closed.")) }
+            let orbitalPolicy = Subagents.orbitalPolicy(pilot: tools.load(seat: orbital.requestedBy),
+                                                        target: tools.load(seat: orbital.target))
+            guard orbitalPolicy.isEnabled(.subagents) else {
+                return .failure(SubagentFailure("\(orbital.name) can no longer start suborbitals: the Sub-agents switch is off."))
+            }
+            guard targetPolicy.isEnabled(.subagents) else { return .failure(switchOff(agent.target)) }
+            return .success((Subagents.suborbitalPolicy(orbital: orbitalPolicy, target: targetPolicy),
+                             .suborbital(orbitalPath: orbital.path, orbitalKind: orbital.target)))
+        }
+    }
+
+    /// Applies an orbital's tags (it starts suborbitals while still working) and strips a
+    /// suborbital's, adding what could not be done to the text.
+    private func applyOwnTags(_ text: String, agent: Subagent, policy: AgentToolPolicy) -> String {
+        let handled: (text: String, notices: [String])
+        switch agent.parentRef {
+        case .legacySeat:
+            return text
+        case .pilot:
+            handled = handle(reply: text, caller: .orbital(id: agent.id), callerPolicy: policy)
+        case .orbital:
+            let extracted = Subagents.extract(from: text)
+            guard !extracted.commands.isEmpty || !extracted.problems.isEmpty else { return text }
+            handled = (extracted.text, ["Suborbitals cannot start agents."])
+        }
         guard !handled.notices.isEmpty else { return handled.text }
         let notice = "[Comms Deck: " + handled.notices.joined(separator: " ") + "]"
         return handled.text.isEmpty ? notice : handled.text + "\n\n" + notice
     }
 
-    /// Closes a sub-agent, for the owner's ✕ in the sidebar.
-    public func close(id: String) {
-        store.close(id: id)
+    /// Legacy: acts on the sub-agent blocks in a seat's reply, and returns the text to post:
+    /// the reply without the blocks, with anything that could not be done noted at the end.
+    public static func reply(_ text: String, hub: SubagentHub?, caller: String, callerPolicy: AgentToolPolicy,
+                             replyTo: String, hops: Int = 0) -> String {
+        guard let hub else { return text }
+        let handled = hub.handle(reply: text, caller: caller, callerPolicy: callerPolicy, replyTo: replyTo, hops: hops)
+        return withNotices(handled)
+    }
+
+    /// Acts on the orbital blocks in the pilot's (or an orbital's) reply, and returns the text
+    /// to post, with anything to report noted at the end.
+    public static func reply(_ text: String, hub: SubagentHub?, caller: SubagentCaller, callerPolicy: AgentToolPolicy) -> String {
+        guard let hub else { return text }
+        return withNotices(hub.handle(reply: text, caller: caller, callerPolicy: callerPolicy))
+    }
+
+    private static func withNotices(_ handled: (text: String, notices: [String])) -> String {
+        guard !handled.notices.isEmpty else { return handled.text }
+        let notice = "[Comms Deck: " + handled.notices.joined(separator: " ") + "]"
+        return handled.text.isEmpty ? notice : handled.text + "\n\n" + notice
+    }
+
+    /// Closes a sub-agent and its suborbitals, for the owner's ✕ and `[[close:]]`. A closed
+    /// suborbital's orbital may then be free to wake.
+    @discardableResult
+    public func close(id: String) -> (closed: [Subagent], children: Int) {
+        let closed = store.closeCascade(id: id)
+        for agent in closed.closed {
+            if case .orbital(let orbitalID) = agent.parentRef, !closed.closed.contains(where: { $0.id == orbitalID }) {
+                pump(orbitalID: orbitalID)
+            }
+        }
+        return closed
+    }
+
+    // MARK: The pilot's queue
+
+    /// Takes every result waiting for the pilot for `seat`'s turn. See `SubagentStore.claimBatch`.
+    public func claimBatch(by seat: String) -> SubagentResultBatch {
+        store.claimBatch(queue: SubagentStore.pilotQueue, by: seat)
+    }
+
+    /// Returns claimed results to the pilot's queue: one seat's, or all at launch.
+    public func releaseClaims(seat: String?) {
+        store.releaseClaims(seat: seat)
+    }
+
+    /// Whether a result should wake the pilot.
+    public var hasWakingResults: Bool {
+        store.hasWakingResults(queue: SubagentStore.pilotQueue)
     }
 }
 
 // MARK: - Results for the creator
-
-/// A batch of results an agent is answering in one turn. All are for the same recipient.
-/// Acknowledge it once the reply is posted; until then the results stay on disk.
-public struct SubagentResultBatch: Sendable {
-    public let parent: String
-    public let results: [SubagentResult]
-    let files: [URL]
-
-    public var isEmpty: Bool { results.isEmpty }
-    /// Who the answer goes to.
-    public var replyTo: String? { results.first?.replyTo }
-    /// The hop count to answer with, as if the original note were being answered.
-    public var hops: Int { results.map(\.hops).max() ?? 0 }
-}
 
 extension SubagentHub {
     /// The results to answer now: those for `recipient` when a note from them is being
@@ -395,342 +722,5 @@ extension SubagentHub {
             parts.append("Results from \(agentName)’s sub-agents (\(names)) were dropped after \(SubagentStore.maxAttempts) failed tries.")
         }
         return parts.isEmpty ? nil : "[Comms Deck] " + parts.joined(separator: " ")
-    }
-}
-
-// MARK: - Records
-
-/// One open sub-agent.
-public struct Subagent: Codable, Equatable, Identifiable, Sendable {
-    public enum Status: String, Codable, Sendable {
-        case working, idle, failed
-    }
-
-    public let id: String
-    /// The agent that started it.
-    public let parent: String
-    /// Which agent it is.
-    public let target: String
-    /// Its one-word name, unique among the parent's open sub-agents.
-    public let name: String
-    public var status: Status
-    public var turnLimit: Int
-    public var turnsUsed: Int
-    /// The conversation it continues.
-    public var sessionID: String?
-    /// Who the parent answers when a result arrives (whoever asked for the current work).
-    public var replyTo: String
-    /// The hop count of the note that asked for the current work.
-    public var hops: Int
-    public var currentTask: String?
-    /// Identifies the task in progress, so a stale run cannot record a result.
-    public var token: String?
-    public let created: TimeInterval
-    /// When the current task was accepted, in seconds since 1970.
-    public var started: TimeInterval?
-
-    public var turnsLeft: Int { max(turnLimit - turnsUsed, 0) }
-}
-
-/// A task accepted for a sub-agent, ready to run.
-struct AcceptedTask {
-    let agent: Subagent
-    let task: String
-    let token: String
-}
-
-/// One task and its result, for the transcript.
-public struct SubagentExchange: Codable, Equatable, Sendable {
-    public let task: String
-    public let result: String
-    public let succeeded: Bool
-    public let time: TimeInterval
-}
-
-/// A finished task waiting for the parent.
-public struct SubagentResult: Codable, Equatable, Sendable {
-    public let subagentID: String
-    public let name: String
-    public let target: String
-    public let task: String
-    public let result: String
-    public let succeeded: Bool
-    public let turnsLeft: Int
-    public let turnLimit: Int
-    public let replyTo: String
-    public let hops: Int
-    /// Turns of the parent that failed while answering it.
-    public var attempts: Int
-}
-
-/// Sub-agents on disk, under `subagents/` in the app folder. Every change goes through one
-/// lock, so starting a task, recording a result and closing never interleave.
-public struct SubagentStore: Sendable {
-
-    public static let folderName = "subagents"
-    /// A result is given up after the parent fails to answer it this many times.
-    public static let maxAttempts = 3
-    private static let lock = NSLock()
-
-    public let root: URL
-
-    public init(root: URL) {
-        self.root = root
-    }
-
-    private var folder: URL { root.appendingPathComponent(Self.folderName, isDirectory: true) }
-    private var agentsFolder: URL { folder.appendingPathComponent("open", isDirectory: true) }
-    private func recordFile(_ id: String) -> URL { agentsFolder.appendingPathComponent("\(id).json") }
-    private func transcriptFile(_ id: String) -> URL { agentsFolder.appendingPathComponent("\(id).transcript.json") }
-    private func resultsFolder(_ parent: String) -> URL {
-        folder.appendingPathComponent("results", isDirectory: true).appendingPathComponent(parent, isDirectory: true)
-    }
-
-    /// The folder a sub-agent works in. Removed when it closes.
-    public func workFolder(id: String) -> URL {
-        root.appendingPathComponent("agents/subagent-runs", isDirectory: true).appendingPathComponent(id, isDirectory: true)
-    }
-
-    // MARK: Reading
-
-    /// Every open sub-agent, oldest first.
-    public func all() -> [Subagent] {
-        let files = (try? FileManager.default.contentsOfDirectory(at: agentsFolder, includingPropertiesForKeys: nil)) ?? []
-        let decoder = JSONDecoder()
-        return files
-            .filter { $0.pathExtension == "json" && !$0.lastPathComponent.hasSuffix(".transcript.json") }
-            .compactMap { try? decoder.decode(Subagent.self, from: Data(contentsOf: $0)) }
-            .sorted { $0.id < $1.id }
-    }
-
-    public func open(parent: String) -> [Subagent] {
-        all().filter { $0.parent == parent }
-    }
-
-    public func find(parent: String, name: String) -> Subagent? {
-        open(parent: parent).first { $0.name.lowercased() == name.lowercased() }
-    }
-
-    public func get(id: String) -> Subagent? {
-        guard TurnTraceStore.isSafeNoteID(id), let data = try? Data(contentsOf: recordFile(id)) else { return nil }
-        return try? JSONDecoder().decode(Subagent.self, from: data)
-    }
-
-    public func transcript(id: String) -> [SubagentExchange] {
-        guard TurnTraceStore.isSafeNoteID(id), let data = try? Data(contentsOf: transcriptFile(id)) else { return [] }
-        return (try? JSONDecoder().decode([SubagentExchange].self, from: data)) ?? []
-    }
-
-    /// Whether results are waiting for `parent`.
-    public func hasResults(for parent: String) -> Bool {
-        !resultFiles(parent).isEmpty
-    }
-
-    /// Whether `token` is still the task in progress for `id`.
-    func isCurrent(id: String, token: String) -> Bool {
-        Self.lock.lock(); defer { Self.lock.unlock() }
-        guard let agent = get(id: id) else { return false }
-        return agent.status == .working && agent.token == token
-    }
-
-    // MARK: Starting and giving work
-
-    /// Creates a sub-agent and accepts its first task, in one locked step.
-    func create(parent: String, target: String, name: String?, fallbackName: String, turns: Int?, task: String,
-                replyTo: String, hops: Int, now: Date = Date()) -> Result<AcceptedTask, SubagentFailure> {
-        Self.lock.lock(); defer { Self.lock.unlock() }
-        let open = open(parent: parent)
-        guard open.count < Subagents.maxOpen else {
-            return .failure(SubagentFailure("Not started: \(Subagents.maxOpen) sub-agents are already open. Close one first."))
-        }
-        let taken = Set(open.map { $0.name.lowercased() })
-        var chosen = name ?? fallbackName
-        guard Subagents.isValidName(chosen) else {
-            return .failure(SubagentFailure("Not started: “\(chosen)” is not a one-word name (letters and digits, not a seat id)."))
-        }
-        if name != nil {
-            if taken.contains(chosen.lowercased()) {
-                return .failure(SubagentFailure("Not started: you already have a sub-agent called \(chosen)."))
-            }
-        } else {
-            var counter = 2
-            let base = chosen
-            while taken.contains(chosen.lowercased()) { chosen = "\(base)\(counter)"; counter += 1 }
-        }
-        let token = UUID().uuidString
-        let agent = Subagent(
-            id: Mailbox.makeID(now: now), parent: parent, target: target, name: chosen, status: .working,
-            turnLimit: min(max(turns ?? Subagents.defaultTurns, 1), Subagents.maxTurns), turnsUsed: 1,
-            sessionID: nil, replyTo: replyTo, hops: hops, currentTask: task, token: token,
-            created: now.timeIntervalSince1970, started: now.timeIntervalSince1970
-        )
-        write(agent)
-        return .success(AcceptedTask(agent: agent, task: task, token: token))
-    }
-
-    /// Changes a sub-agent's budget and/or accepts a task for it, in one locked step.
-    /// Returns nil when there was only a budget change.
-    func accept(parent: String, name: String, turns: Int?, task: String?, replyTo: String, hops: Int) -> Result<AcceptedTask?, SubagentFailure> {
-        Self.lock.lock(); defer { Self.lock.unlock() }
-        guard var agent = find(parent: parent, name: name) else {
-            return .failure(SubagentFailure("You have no open sub-agent called \(name)."))
-        }
-        if let turns {
-            agent.turnLimit = min(max(turns, agent.turnsUsed, 1), Subagents.maxTurns)
-        }
-        guard let task else {
-            write(agent)
-            return .success(nil)
-        }
-        guard agent.status != .working else {
-            write(agent)
-            return .failure(SubagentFailure("\(agent.name) is still working. Wait for its result."))
-        }
-        guard agent.turnsUsed < agent.turnLimit else {
-            write(agent)
-            return .failure(SubagentFailure("\(agent.name) has used all \(agent.turnLimit) turns. Raise its budget (up to \(Subagents.maxTurns)) or close it."))
-        }
-        let token = UUID().uuidString
-        agent.status = .working
-        agent.turnsUsed += 1
-        agent.currentTask = task
-        agent.started = Date().timeIntervalSince1970
-        agent.replyTo = replyTo
-        agent.hops = hops
-        agent.token = token
-        write(agent)
-        return .success(AcceptedTask(agent: agent, task: task, token: token))
-    }
-
-    private func write(_ agent: Subagent) {
-        guard TurnTraceStore.isSafeNoteID(agent.id) else { return }
-        try? FileManager.default.createDirectory(at: agentsFolder, withIntermediateDirectories: true)
-        try? JSONEncoder().encode(agent).write(to: recordFile(agent.id), options: .atomic)
-    }
-
-    // MARK: Finishing
-
-    /// Records a finished task: first the result for the parent, then the transcript, then
-    /// the record. Does nothing if the sub-agent was closed or the task is no longer current.
-    func finish(id: String, token: String, task: String, outcome: Result<SubagentTurnOutput, SubagentFailure>, now: Date = Date()) {
-        Self.lock.lock(); defer { Self.lock.unlock() }
-        guard var agent = get(id: id), agent.status == .working, agent.token == token else { return }
-        let text: String
-        let succeeded: Bool
-        switch outcome {
-        case .success(let output):
-            text = output.text.count > Subagents.maxResultCharacters
-                ? String(output.text.prefix(Subagents.maxResultCharacters)) + "\n[Result cut: it was longer than \(Subagents.maxResultCharacters) characters.]"
-                : output.text
-            succeeded = true
-            if let session = output.sessionID { agent.sessionID = session }
-        case .failure(let failure):
-            text = "Failed: \(failure.message)"
-            succeeded = false
-        }
-
-        let result = SubagentResult(
-            subagentID: id, name: agent.name, target: agent.target, task: task, result: text, succeeded: succeeded,
-            turnsLeft: agent.turnsLeft, turnLimit: agent.turnLimit, replyTo: agent.replyTo, hops: agent.hops, attempts: 0
-        )
-        let results = resultsFolder(agent.parent)
-        try? FileManager.default.createDirectory(at: results, withIntermediateDirectories: true)
-        try? JSONEncoder().encode(result).write(to: results.appendingPathComponent("\(Mailbox.makeID(now: now)).json"), options: .atomic)
-
-        var exchanges = transcript(id: id)
-        exchanges.append(SubagentExchange(task: task, result: text, succeeded: succeeded, time: now.timeIntervalSince1970))
-        try? JSONEncoder().encode(exchanges).write(to: transcriptFile(id), options: .atomic)
-
-        agent.status = succeeded ? .idle : .failed
-        agent.currentTask = nil
-        agent.started = nil
-        agent.token = nil
-        write(agent)
-    }
-
-    // MARK: Results
-
-    func batch(for parent: String, answering recipient: String?) -> SubagentResultBatch {
-        Self.lock.lock(); defer { Self.lock.unlock() }
-        let decoder = JSONDecoder()
-        let waiting = resultFiles(parent).compactMap { file -> (URL, SubagentResult)? in
-            guard let data = try? Data(contentsOf: file), let result = try? decoder.decode(SubagentResult.self, from: data) else { return nil }
-            return (file, result)
-        }
-        guard let recipient = recipient ?? waiting.first?.1.replyTo else {
-            return SubagentResultBatch(parent: parent, results: [], files: [])
-        }
-        let chosen = waiting.filter { $0.1.replyTo == recipient }
-        return SubagentResultBatch(parent: parent, results: chosen.map(\.1), files: chosen.map(\.0))
-    }
-
-    func acknowledge(_ batch: SubagentResultBatch) {
-        Self.lock.lock(); defer { Self.lock.unlock() }
-        for file in batch.files { try? FileManager.default.removeItem(at: file) }
-    }
-
-    func recordFailure(_ batch: SubagentResultBatch) -> [SubagentResult] {
-        Self.lock.lock(); defer { Self.lock.unlock() }
-        var dropped: [SubagentResult] = []
-        for (file, result) in zip(batch.files, batch.results) {
-            guard FileManager.default.fileExists(atPath: file.path) else { continue }
-            var updated = result
-            updated.attempts += 1
-            if updated.attempts >= Self.maxAttempts {
-                try? FileManager.default.removeItem(at: file)
-                dropped.append(updated)
-            } else {
-                try? JSONEncoder().encode(updated).write(to: file, options: .atomic)
-            }
-        }
-        return dropped
-    }
-
-    // MARK: Closing
-
-    /// Closes the parent's sub-agent called `name`. Returns whether there was one.
-    func close(parent: String, name: String) -> Bool {
-        Self.lock.lock(); defer { Self.lock.unlock() }
-        guard let agent = find(parent: parent, name: name) else { return false }
-        remove(agent)
-        return true
-    }
-
-    /// Closes a sub-agent: its record, transcript, folder and waiting results.
-    func close(id: String) {
-        Self.lock.lock(); defer { Self.lock.unlock() }
-        guard let agent = get(id: id) else { return }
-        remove(agent)
-    }
-
-    private func remove(_ agent: Subagent) {
-        try? FileManager.default.removeItem(at: recordFile(agent.id))
-        try? FileManager.default.removeItem(at: transcriptFile(agent.id))
-        try? FileManager.default.removeItem(at: workFolder(id: agent.id))
-        for file in resultFiles(agent.parent) {
-            if let data = try? Data(contentsOf: file),
-               let result = try? JSONDecoder().decode(SubagentResult.self, from: data),
-               result.subagentID == agent.id {
-                try? FileManager.default.removeItem(at: file)
-            }
-        }
-    }
-
-    /// A sub-agent left working when the app quit is marked failed, so it can be used again.
-    public func recoverInterrupted() {
-        Self.lock.lock(); defer { Self.lock.unlock() }
-        for var agent in all() where agent.status == .working {
-            agent.status = .failed
-            agent.currentTask = nil
-            agent.started = nil
-            agent.token = nil
-            write(agent)
-        }
-    }
-
-    private func resultFiles(_ parent: String) -> [URL] {
-        guard AgentToolStore.isSafeSeatID(parent) else { return [] }
-        let files = (try? FileManager.default.contentsOfDirectory(at: resultsFolder(parent), includingPropertiesForKeys: nil)) ?? []
-        return files.filter { $0.pathExtension == "json" }.sorted { $0.lastPathComponent < $1.lastPathComponent }
     }
 }
