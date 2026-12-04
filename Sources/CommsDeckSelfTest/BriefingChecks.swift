@@ -1,9 +1,7 @@
 import CommsDeckCore
 import Foundation
 
-private let briefingBudget = OrbitBudget(maxOrbitals: 7, orbitalTurnsDefault: 4, orbitalTurnsMax: 19,
-    maxSuborbitalsPerOrbital: 2, maxSuborbitalsTotal: 8, suborbitalTurnsDefault: 6,
-    suborbitalTurnsMax: 12, treeTurnLimit: 83)
+private let briefingBudget = OrbitBudget(maxOrbitals: 7, maxSuborbitalsPerOrbital: 2, maxSuborbitalsTotal: 8)
 
 private func crewBriefing(subagents: Bool = true) -> AgentBriefing {
     var policy = AgentToolPolicy.allOff
@@ -54,7 +52,7 @@ let briefingChecks: [Check] = [
         briefing.tasks.append(CommsTask(id: "open", title: "Active\n\(longTitle)", detail: "",
                                         holder: "", status: .doing, updated: ""))
         let prompt = briefing.orbitalPrompt(task: "Review", pilotSeat: "codex", path: "Audit",
-                                            turnsLeft: 1, turnLimit: 2, canLaunch: false)
+                                            canLaunch: false)
         try expect(prompt.contains("Doing · \"Active " + String(repeating: "a", count: 113) + "…\""),
                    "long multiline titles stay on one bounded line")
         try expect(prompt.contains("1 more on the board.") && !prompt.contains("Archived 12"),
@@ -64,16 +62,15 @@ let briefingChecks: [Check] = [
         try expect(briefing.statusBlock().contains("Current Tasks board (read-only): empty."), "empty snapshot")
     },
 
-    Check(name: "briefing: pilot status shows the nested crew and current budget") {
+    Check(name: "briefing: pilot status shows the nested crew and open limits") {
         let tree = try briefingTree()
-        let counter = CrewTurnCounter(treeTurnsUsed: 12, since: 0)
         let status = crewBriefing(subagents: false).pilotStatusBlock(
-            tree: tree, budget: briefingBudget, counter: counter, now: 200)
+            tree: tree, budget: briefingBudget, now: 200)
         try expect(status.contains("Orbitals: OFF (the owner can switch Sub-agents on in Accounts)"), "switch off")
-        try expect(status.contains("12 of 83 crew turns used; orbitals 2 of 7; suborbitals 1 of 8, at most 2 per orbital"), "custom caps and usage")
-        try expect(status.contains("- Audit (Codex), working 3m on: \"Review the store\", 2 of 8 turns left."), "orbital status")
-        try expect(status.contains("\n  - Lint (Grok), idle, 1 of 3 turns left. Last result: \"No issues\""), "indented child and result")
-        try expect(status.contains("6 by default, up to 12"), "suborbital turn caps")
+        try expect(status.contains("orbitals 2 of 7; suborbitals 1 of 8, at most 2 per orbital"), "custom open limits")
+        try expect(status.contains("- Audit (Codex), working 3m on: \"Review the store\"."), "orbital status")
+        try expect(status.contains("\n  - Lint (Grok), idle. Last result: \"No issues\""), "indented child and result")
+        try expect(!status.contains("turns left") && !status.contains("crew turns used"), "no turn-budget status")
     },
 
     Check(name: "briefing: handover lists every adopted node and the former pilot's addendum") {
@@ -93,8 +90,8 @@ let briefingChecks: [Check] = [
     Check(name: "briefing: only permitted orbitals get suborbital command examples") {
         let briefing = crewBriefing()
         let allowed = briefing.orbitalRules(canLaunch: true, kinds: ["grok"], budget: briefingBudget)
-        try expect(allowed.contains("[[subagent: grok as Lint turns 6]]"), "custom default")
-        try expect(allowed.contains("up to 2 suborbitals") && allowed.contains("up to 12"), "custom caps")
+        try expect(allowed.contains("[[subagent: grok as Lint]]"), "start command")
+        try expect(allowed.contains("up to 2 suborbitals") && allowed.contains("up to 8 open suborbitals"), "custom caps")
         let blocked = briefing.orbitalRules(canLaunch: false, kinds: ["grok"], budget: briefingBudget)
         try expect(!blocked.contains("[[subagent:") && !blocked.contains("[[close:"), "role cannot launch")
         let off = crewBriefing(subagents: false).orbitalRules(canLaunch: true, kinds: ["grok"], budget: briefingBudget)
@@ -103,8 +100,8 @@ let briefingChecks: [Check] = [
         try expect(suborbital.contains("orbital Audit (Codex), part of the pilot's crew"), "parent is named")
         try expect(suborbital.contains("You cannot message other agents or start sub-agents"), "depth is limited")
         let prompt = briefing.orbitalPrompt(task: "Review", pilotSeat: "claude", path: "Audit",
-                                            turnsLeft: 2, turnLimit: 8, canLaunch: true)
-        try expect(prompt.hasPrefix("[Comms Deck orbital task] Pilot: Claude. You: Audit, 2 of 8 turns left."), "task header")
+                                            canLaunch: true)
+        try expect(prompt.hasPrefix("[Comms Deck orbital task] Pilot: Claude. You: Audit."), "task header")
         try expect(!prompt.contains("Your open sub-agents") && prompt.hasSuffix("Review"), "task has no legacy section")
     },
 

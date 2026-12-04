@@ -258,6 +258,7 @@ let codexChecks: [Check] = [
             policy: .allOff
         )
         let arguments = request.cliArguments()
+        try expect(!arguments.contains("--max-turns"), "Codex launches without a turn cap")
         try expectEqual(Array(arguments.prefix(5)), ["exec", "--json", "--skip-git-repo-check", "-C", "/tmp/ws"], "base")
         try expectEqual(arguments.last, "Hello", "prompt is last on a new thread")
         try expect(!arguments.contains("resume"), "no resume for a new thread")
@@ -309,6 +310,7 @@ let codexChecks: [Check] = [
             policy: .allOff
         )
         let arguments = request.cliArguments()
+        try expect(!arguments.contains("--max-turns"), "Codex launches without a turn cap")
         try expectEqual(
             Array(arguments.suffix(3)),
             ["resume", FakeCodex.threadID, "Again?"],

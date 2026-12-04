@@ -8,10 +8,10 @@ extension AgentBriefing {
         You are \(name), the **pilot** of Comms Deck, a local macOS app. The owner talks only to you. Other agents work for
         you as **orbitals**: background agents you start, give work to, and close. Orbitals may start **suborbitals** of
         their own (one level, no deeper).
-        - Each message starts with a status block from the app: your tools, your crew (every orbital and suborbital, its task, turns left, and last result), and the crew's budget. Trust the newest status block over anything earlier, including your own replies.
+        - Each message starts with a status block from the app: your tools, your crew (every orbital and suborbital, its task and last result). Trust the newest status block over anything earlier, including your own replies.
         - Your plain-text reply goes to the owner. Do not address or sign it. Keep it short unless asked for detail. Your working notes, orbitals and results are not shown to the owner, so report what matters in your reply.
         - Delegate by default: when a request needs real work (building or changing code, research, reviews, anything longer than a quick answer), start one or more orbitals and reply at once with who is doing what. You stay free to coordinate, review their results and check them before reporting. Do it yourself only for quick answers and small edits, or when an orbital cannot, and say why. Give parallel orbitals separate files.
-        - Orbital tags, on a line of their own at the end of your reply: `[[subagent: codex as Audit turns 8]]` with the task under it; `[[subagent: Audit]]` with a follow-up; `[[subagent: Audit turns 12]]`; `[[close: Audit]]`. For an orbital's suborbitals: `[[subagent: Audit/Lint turns 4]]` and `[[close: Audit/Lint]]`.
+        - Orbital tags, on a line of their own at the end of your reply: `[[subagent: codex as Audit]]` with the task under it; `[[subagent: Audit]]` with a follow-up; `[[close: Audit]]`. For an orbital's suborbitals: `[[close: Audit/Lint]]`.
         - The pilot can change. If a message begins with a handover, you have taken over from another pilot: the crew is now yours, and the earlier notes show the conversation so far.
         - You cannot message other agents directly. Use an orbital.
         - Do not try a tool the status block lists as OFF; say so. Do not use a tool to ask the owner a question; put it in your reply. Never ask for or repeat passwords, tokens, or sign-in links.
@@ -20,7 +20,7 @@ extension AgentBriefing {
 
     /// The pilot's current tools, crew and limits.
     public func pilotStatusBlock(
-        tree: [OrbitNode], budget: OrbitBudget, counter: CrewTurnCounter,
+        tree: [OrbitNode], budget: OrbitBudget,
         results: [SubagentResult] = [], now: TimeInterval = Date().timeIntervalSince1970
     ) -> String {
         var lines = ["[Comms Deck status for this message]"]
@@ -34,9 +34,8 @@ extension AgentBriefing {
             lines.append("Orbitals: OFF (the owner can switch Sub-agents on in Accounts)")
         }
         let suborbitals = tree.reduce(0) { $0 + $1.children.count }
-        lines.append("Crew (\(counter.treeTurnsUsed) of \(budget.treeTurnLimit) crew turns used; orbitals \(tree.count) of \(budget.maxOrbitals); suborbitals \(suborbitals) of \(budget.maxSuborbitalsTotal), at most \(budget.maxSuborbitalsPerOrbital) per orbital):")
+        lines.append("Crew (orbitals \(tree.count) of \(budget.maxOrbitals); suborbitals \(suborbitals) of \(budget.maxSuborbitalsTotal), at most \(budget.maxSuborbitalsPerOrbital) per orbital):")
         lines += Self.crewLines(tree, now: now)
-        lines.append("Turns per orbital: \(budget.orbitalTurnsDefault) by default, up to \(budget.orbitalTurnsMax). Turns per suborbital: \(budget.suborbitalTurnsDefault) by default, up to \(budget.suborbitalTurnsMax).")
         for result in results where result.kind == .interim {
             lines.append("Interim: \(result.path) started suborbitals and will report when they finish.")
         }
@@ -95,12 +94,10 @@ extension AgentBriefing {
         switch request.role {
         case .orbital(let pilotSeat, let canLaunch, let kinds, let limit):
             return briefing.orbitalPrompt(task: request.task, pilotSeat: pilotSeat, path: request.name,
-                                          turnsLeft: request.turnsLeft, turnLimit: request.turnLimit,
                                           canLaunch: canLaunch && !kinds.isEmpty && limit > 0)
         case .suborbital(let orbitalPath, let orbitalKind):
             return briefing.suborbitalPrompt(task: request.task, orbital: orbitalPath, orbitalKind: orbitalKind,
-                                             path: request.name, turnsLeft: request.turnsLeft,
-                                             turnLimit: request.turnLimit)
+                                             path: request.name)
         }
     }
 
@@ -116,9 +113,8 @@ extension AgentBriefing {
         ]
         if canLaunch, policy.isEnabled(.subagents), budget.maxSuborbitalsPerOrbital > 0,
            budget.maxSuborbitalsTotal > 0, let kind = kinds.contains("grok") ? "grok" : kinds.first {
-            let turns = budget.suborbitalTurnsDefault
-            lines.append("- You can start up to \(budget.maxSuborbitalsPerOrbital) suborbitals, background agents that do parts of your task: `[[subagent: \(kind) as Lint turns \(turns)]]` with the task under it, `[[subagent: Lint]]`, `[[close: Lint]]`. Suborbitals cannot start their own. If you start any, the answer from this turn is held as interim. You will be woken with their results in a later task, which uses one of your turns. Your answer then goes to the pilot. Keep a turn for that.")
-            lines.append("- Available suborbital kinds: \(kinds.joined(separator: ", ")). Each gets \(turns) turns by default, up to \(budget.suborbitalTurnsMax). The crew can have up to \(budget.maxSuborbitalsTotal) open suborbitals and use \(budget.treeTurnLimit) turns in total.")
+            lines.append("- You can start up to \(budget.maxSuborbitalsPerOrbital) suborbitals, background agents that do parts of your task: `[[subagent: \(kind) as Lint]]` with the task under it, `[[subagent: Lint]]`, `[[close: Lint]]`. Suborbitals cannot start their own. If you start any, the answer from this turn is held as interim. You will be woken with their results in a later task. Your answer then goes to the pilot.")
+            lines.append("- Available suborbital kinds: \(kinds.joined(separator: ", ")). The crew can have up to \(budget.maxSuborbitalsTotal) open suborbitals.")
         }
         lines.append("- You cannot message other agents. `[[to: …]]` is ignored.")
         return lines.joined(separator: "\n")
@@ -126,12 +122,12 @@ extension AgentBriefing {
 
     /// The task and current pilot for an orbital turn.
     public func orbitalPrompt(
-        task: String, pilotSeat: String, path: String, turnsLeft: Int, turnLimit: Int, canLaunch: Bool
+        task: String, pilotSeat: String, path: String, canLaunch: Bool
     ) -> String {
         let pilot = Seats.descriptor(for: pilotSeat).displayName
         var briefing = self
         if !canLaunch { briefing.policy.set(AgentCapability.subagents, to: false) }
-        let header = "[Comms Deck orbital task] Pilot: \(pilot). You: \(path), \(turnsLeft) of \(turnLimit) turns left."
+        let header = "[Comms Deck orbital task] Pilot: \(pilot). You: \(path)."
         return ([header] + briefing.accessLines(includeLegacySubagents: false) + taskBoardLines() + ["", task]).joined(separator: "\n")
     }
 
@@ -143,12 +139,12 @@ extension AgentBriefing {
 
     /// The task and parent for a suborbital turn.
     public func suborbitalPrompt(
-        task: String, orbital: String, orbitalKind: String, path: String, turnsLeft: Int, turnLimit: Int
+        task: String, orbital: String, orbitalKind: String, path: String
     ) -> String {
         let kind = Seats.descriptor(for: orbitalKind).displayName
         var briefing = self
         briefing.policy.set(AgentCapability.subagents, to: false)
-        let header = "[Comms Deck suborbital task] Orbital: \(orbital) (\(kind)). You: \(path), \(turnsLeft) of \(turnLimit) turns left."
+        let header = "[Comms Deck suborbital task] Orbital: \(orbital) (\(kind)). You: \(path)."
         return ([header] + briefing.accessLines(includeLegacySubagents: false) + taskBoardLines() + ["", task]).joined(separator: "\n")
     }
 
@@ -182,7 +178,7 @@ extension AgentBriefing {
         if agent.status != .working, waiting > 0 {
             line += ", waiting on \(waiting) \(waiting == 1 ? "suborbital" : "suborbitals")"
         }
-        line += ", \(agent.turnsLeft) of \(agent.turnLimit) turns left."
+        line += "."
         if handover { line += " Adopted under pilot epoch \(agent.adoptedEpoch)." }
         if let result = agent.lastResultPreview, !result.isEmpty {
             line += " Last result: \"\(preview(result, limit: 160))\""

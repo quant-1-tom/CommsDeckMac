@@ -380,6 +380,7 @@ let dispatchChecks: [Check] = [
         resumed.isNewSession = false
         let again = resumed.cliArguments()
         try expectEqual(value(after: "-r", in: again) ?? "", "id-1", "resume")
+        try expect(!(fresh + again).contains("--max-turns"), "neither Grok launch mode supplies a turn cap")
         try expect(!again.contains("-s"), "no new-session flag when resuming")
         try expectEqual(value(after: "--sandbox", in: again) ?? "", GrokSessionStore.sandboxSetting, "same sandbox setting on resume")
     },

@@ -42,7 +42,7 @@ public struct AgentBriefing: Sendable {
     /// The app folder, where attached files are kept. `nil` leaves attachments as names only.
     public var attachmentRoot: URL?
 
-    /// This agent's open sub-agents, listed in the status block with their turns left.
+    /// This agent's open sub-agents, listed in the status block with their status.
     public var subagents: [Subagent] = []
 
     /// Seats that can run sub-agent turns.
@@ -158,9 +158,9 @@ public struct AgentBriefing: Sendable {
            let exampleSeat = subagentKinds.contains("codex") ? "codex" : subagentKinds.first {
             let exampleName = Seats.descriptor(for: exampleSeat).displayName
             lines.append("Sub-agents: you can start sub-agents that work in the background while you stay free, and stay open until closed. Write tags on a line of their own (not inside a sentence or code), at the end of your reply:")
-            lines.append("- [[subagent: \(exampleSeat) as Audit turns 8]] with the task under it starts \(exampleName) as a sub-agent named Audit with 8 turns. Give each a unique one-word name that says what it does. Without turns it gets \(Subagents.defaultTurns); at most \(Subagents.maxTurns). It starts knowing only the task, so include what it needs.")
+            lines.append("- [[subagent: \(exampleSeat) as Audit]] with the task under it starts \(exampleName) as a sub-agent named Audit. Give each a unique one-word name that says what it does. It starts knowing only the task, so include what it needs.")
             lines.append("- " + subagentKindsLine())
-            lines.append("- [[subagent: Audit]] with a task under it gives Audit more work; it remembers its earlier tasks. [[subagent: Audit turns 12]] changes its budget, with or without a task. Each task uses one turn.")
+            lines.append("- [[subagent: Audit]] with a task under it gives Audit more work; it remembers its earlier tasks.")
             lines.append("- [[close: Audit]] closes it. Close sub-agents you no longer need. At most \(Subagents.maxOpen) can be open.")
             lines.append("When a sub-agent finishes, its result comes to you in a later message and you answer whoever asked for the work. A sub-agent gets only the tools you both have on and cannot start sub-agents.")
             lines.append("Delegate by default: when a request needs real work (building or changing code, research, reviews, anything longer than a quick answer), start one or more sub-agents to do it rather than doing it yourself, and reply at once with who is doing what. You stay free to coordinate, review their results and check them (build, test, read the diff) before reporting. Do it yourself only for quick answers and small edits, or when a sub-agent cannot (it lacks a tool it needs, or the work depends on this conversation), and then say why in a few words. Give parallel sub-agents separate files so they do not edit the same ones.")
@@ -170,7 +170,7 @@ public struct AgentBriefing: Sendable {
                 lines.append("Your open sub-agents:")
                 for agent in subagents {
                     let kind = Seats.descriptor(for: agent.target).displayName
-                    lines.append("- \(agent.name) (\(kind)): \(agent.status.rawValue), \(agent.turnsLeft) of \(agent.turnLimit) turns left")
+                    lines.append("- \(agent.name) (\(kind)): \(agent.status.rawValue)")
                 }
             }
         }
@@ -281,13 +281,13 @@ public struct AgentBriefing: Sendable {
         for result in results {
             let kind = Seats.descriptor(for: result.target).displayName
             let asker = Seats.descriptor(for: result.replyTo).displayName
-            lines.append("--- \(result.name) (\(kind))\(result.succeeded ? "" : ", failed"), \(result.turnsLeft) of \(result.turnLimit) turns left. Working for \(asker). ---")
+            lines.append("--- \(result.name) (\(kind))\(result.succeeded ? "" : ", failed"). Working for \(asker). ---")
             lines.append("Task: \(result.task)")
             lines.append("Result:")
             lines.append(result.result)
             lines.append("")
         }
-        lines.append("Your reply goes to whoever the work was for. Give more work, change budgets, or close sub-agents as needed.")
+        lines.append("Your reply goes to whoever the work was for. Give more work or close sub-agents as needed.")
         return lines.joined(separator: "\n")
     }
 

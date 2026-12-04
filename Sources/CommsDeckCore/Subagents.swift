@@ -7,13 +7,11 @@
 //
 //  An agent writes, on a line of its own at the end of its reply:
 //
-//      [[subagent: codex as Audit turns 8]]    start Codex as a sub-agent named Audit, with 8 turns
+//      [[subagent: codex as Audit]]            start Codex as a sub-agent named Audit
 //      the task
 //
 //      [[subagent: Audit]]                     give Audit more work (it remembers its earlier tasks)
 //      the follow-up
-//
-//      [[subagent: Audit turns 12]]            change Audit's turn budget (a task under it is optional)
 //
 //      [[close: Audit]]                        close Audit
 //
@@ -29,11 +27,9 @@
 //    names. Suborbitals cannot start agents. Their results wait in `results/sub-<orbitalID>/`.
 //  * An orbital that starts suborbitals records an interim result (it does not wake the
 //    pilot). Once it is free and none of its suborbitals is working, `pump` wakes it once with
-//    their results, which uses one of its turns. Without turns, or with the crew's budget used
-//    up, the results go straight to the pilot instead (`.bubbled`).
-//  * The pilot may change a suborbital's turns or close it by path (`Audit/Lint`), but gives
-//    it work only through its orbital.
-//  * Limits come from the owner's `OrbitBudget`, including a crew-wide turn counter.
+//    their results.
+//  * The pilot can close a suborbital by path (Audit/Lint). Work goes through its orbital.
+//  * Open-agent limits come from the owner's OrbitBudget.
 //
 //  Legacy: records whose `parent` is a seat id behave as before (results to that seat, which
 //  answers whoever asked) until `SubagentStore.migrateLegacy()` turns them into orbitals.
@@ -44,10 +40,7 @@
 //  * A sub-agent gets only the tools both agents have on, never memory, never sub-agents of
 //    its own. It works in its own folder, `agents/subagent-runs/<id>/`, never the target
 //    agent's workspace, and keeps its own conversation so follow-ups have context.
-//  * Each sub-agent has a turn budget: `defaultTurns`, which its creator may set anywhere
-//    from 1 to `maxTurns`. A task is refused once the budget is used. At most `maxOpen` open
-//    sub-agents per agent. So, without the owner, an agent's sub-agents can run at most
-//    `maxOpen * maxTurns` turns.
+//  * At most maxOpen legacy sub-agents may be open per agent.
 //  * Names are one word, unique among the agent's open sub-agents, and never a seat id.
 //  * Closing (by the owner in the sidebar, or by its creator) removes the record, its
 //    transcript, its folder and any result still waiting. A result that arrives after
@@ -64,7 +57,7 @@ import Foundation
 public enum SubagentCommand: Equatable, Sendable {
     /// Start `target` as a new sub-agent called `name` (or a name made from the task).
     case start(target: String, name: String?, turns: Int?, task: String)
-    /// Give the sub-agent `name` a task, a new budget, or both.
+    /// Give the sub-agent `name` a task. A legacy turns-only command is a no-op.
     case message(name: String, turns: Int?, task: String?)
     /// Close the sub-agent `name`.
     case close(name: String)
@@ -75,11 +68,6 @@ public enum Subagents {
     /// The pilot role's id. Kept local so this file does not depend on `Seats.pilot`.
     static let pilotRole = "pilot"
 
-    /// Legacy (seat-parented) sub-agents: turns a new one gets unless its creator says otherwise.
-    /// Orbitals and suborbitals use `OrbitBudget` instead.
-    public static let defaultTurns = 5
-    /// Legacy: the most turns a creator can give one sub-agent.
-    public static let maxTurns = 30
     /// Legacy: most open sub-agents one seat can have.
     public static let maxOpen = 5
     /// A sub-agent's answer longer than this is cut before it goes back to its creator.
@@ -219,7 +207,7 @@ public enum Subagents {
         var lines: [String] = []
         for result in results {
             let kind = Seats.descriptor(for: result.target).displayName
-            lines.append("--- \(result.name) (\(kind))\(result.succeeded ? "" : ", failed"), \(result.turnsLeft) of \(result.turnLimit) turns left. ---")
+            lines.append("--- \(result.name) (\(kind))\(result.succeeded ? "" : ", failed") ---")
             lines.append("Task: \(result.task)")
             lines.append("Result:")
             lines.append(result.result)
@@ -287,20 +275,15 @@ public struct SubagentTurnRequest: Sendable {
     public let policy: AgentToolPolicy
     public let workspace: URL
     public let sessionID: String?
-    /// Turns left after this one.
-    public let turnsLeft: Int
-    public let turnLimit: Int
 
     public init(role: SubagentRole, name: String, task: String, policy: AgentToolPolicy, workspace: URL,
-                sessionID: String?, turnsLeft: Int, turnLimit: Int) {
+                sessionID: String?) {
         self.role = role
         self.name = name
         self.task = task
         self.policy = policy
         self.workspace = workspace
         self.sessionID = sessionID
-        self.turnsLeft = turnsLeft
-        self.turnLimit = turnLimit
     }
 }
 
@@ -396,15 +379,15 @@ public final class SubagentHub: @unchecked Sendable {
     /// one locked step in the store, so a close from the sidebar cannot interleave with it.
     func apply(_ command: SubagentCommand, caller: String, replyTo: String, hops: Int) -> String? {
         switch command {
-        case .start(let target, let name, let turns, let task):
+        case .start(let target, let name, _, let task):
             guard executor(for: target) != nil else { return "There is no agent “\(target)” that can work as a sub-agent." }
             switch store.create(parent: caller, target: target, name: name, fallbackName: Subagents.suggestedName(for: task),
-                                turns: turns, task: task, replyTo: replyTo, hops: hops) {
+                                task: task, replyTo: replyTo, hops: hops) {
             case .failure(let failure): return failure.message
             case .success(let accepted): launch(accepted); return nil
             }
-        case .message(let name, let turns, let task):
-            switch store.accept(parent: caller, name: name, turns: turns, task: task, replyTo: replyTo, hops: hops) {
+        case .message(let name, _, let task):
+            switch store.accept(parent: caller, name: name, task: task, replyTo: replyTo, hops: hops) {
             case .failure(let failure): return failure.message
             case .success(let accepted): if let accepted { launch(accepted) }; return nil
             }
@@ -443,7 +426,7 @@ public final class SubagentHub: @unchecked Sendable {
     /// Acts on one command from the pilot or an orbital.
     func apply(_ command: SubagentCommand, caller: SubagentCaller) -> String? {
         switch command {
-        case .start(let target, let name, let turns, let task):
+        case .start(let target, let name, _, let task):
             let noun: String
             if case .pilot = caller { noun = "an orbital" } else { noun = "a suborbital" }
             guard target != Subagents.pilotRole, executor(for: target) != nil else {
@@ -453,16 +436,16 @@ public final class SubagentHub: @unchecked Sendable {
             let created: Result<AcceptedTask, SubagentFailure>
             switch caller {
             case .pilot(let seat):
-                created = store.createOrbital(pilotSeat: seat, target: target, name: name, fallbackName: fallback, turns: turns, task: task)
+                created = store.createOrbital(pilotSeat: seat, target: target, name: name, fallbackName: fallback, task: task)
             case .orbital(let id):
-                created = store.createSuborbital(orbitalID: id, target: target, name: name, fallbackName: fallback, turns: turns, task: task)
+                created = store.createSuborbital(orbitalID: id, target: target, name: name, fallbackName: fallback, task: task)
             }
             switch created {
             case .failure(let failure): return failure.message
             case .success(let accepted): launch(accepted); return nil
             }
 
-        case .message(let name, let turns, let task):
+        case .message(let name, _, let task):
             let accepted: Result<AcceptedTask?, SubagentFailure>
             switch caller {
             case .pilot(let seat):
@@ -470,17 +453,16 @@ public final class SubagentHub: @unchecked Sendable {
                     guard let node = store.node(path: name), node.level == 2 else { return "You have no suborbital called \(name)." }
                     guard task == nil else {
                         let orbitalName = node.path.split(separator: "/").first.map(String.init) ?? "its orbital"
-                        return "Give \(node.name) work through \(orbitalName): by path you can only change its turns or close it."
+                        return "Give \(node.name) work through \(orbitalName): use its path to close it."
                     }
-                    if let turns { _ = store.setTurns(id: node.id, turns: turns) }
                     return nil
                 }
-                accepted = store.accept(parent: SubagentStore.pilotQueue, name: name, turns: turns, task: task,
+                accepted = store.accept(parent: SubagentStore.pilotQueue, name: name, task: task,
                                         replyTo: Seats.owner, hops: 0, requestedBy: seat)
             case .orbital(let id):
                 guard !name.contains("/") else { return "Name your suborbitals without a path: “\(name)”." }
                 guard let orbital = store.get(id: id) else { return "You were closed." }
-                accepted = store.accept(parent: SubagentStore.parentValue(forOrbital: id), name: name, turns: turns, task: task,
+                accepted = store.accept(parent: SubagentStore.parentValue(forOrbital: id), name: name, task: task,
                                         replyTo: Seats.owner, hops: 0, requestedBy: orbital.target)
             }
             switch accepted {
@@ -508,9 +490,9 @@ public final class SubagentHub: @unchecked Sendable {
     }
 
     /// Wakes an orbital with its suborbitals' results if it is free and none is still working,
-    /// or passes them to the pilot when it has no turns left. Runs after every finish and close.
+    /// after every finish and close.
     public func pump(orbitalID: String) {
-        if case .wake(let accepted) = store.pump(orbitalID: orbitalID) {
+        if let accepted = store.pump(orbitalID: orbitalID) {
             launch(accepted)
         }
     }
@@ -540,7 +522,7 @@ public final class SubagentHub: @unchecked Sendable {
                 let current = store.get(id: agent.id) ?? agent
                 outcome = executor.runSubagentTurn(SubagentTurnRequest(
                     role: setup.role, name: agent.path, task: accepted.task, policy: setup.policy, workspace: folder,
-                    sessionID: current.sessionID, turnsLeft: current.turnsLeft, turnLimit: current.turnLimit
+                    sessionID: current.sessionID
                 ))
                 if case .success(var output) = outcome, store.isCurrent(id: agent.id, token: accepted.token) {
                     output.text = applyOwnTags(output.text, agent: agent, policy: setup.policy)

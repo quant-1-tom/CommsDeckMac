@@ -2,8 +2,7 @@
 //  SubagentDetailView.swift
 //  CommsDeck
 //
-//  The sheet that opens when a sub-agent is clicked in the sidebar: who it is, how many
-//  turns it has left, what it is doing, everything it was asked and answered, and Close.
+//  The sheet shows the selected sub-agent’s status and transcript and lets the owner close it.
 //
 
 import CommsDeckCore
@@ -75,13 +74,9 @@ struct SubagentDetailView: View {
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
             }
-            HStack(spacing: 14) {
-                Label(status.0, systemImage: agent.status == .working ? "circle.dotted" : "circle.fill")
-                    .foregroundStyle(status.1)
-                Label("\(agent.turnsLeft) of \(agent.turnLimit) turns left", systemImage: "gauge.with.dots.needle.33percent")
-                    .foregroundStyle(.secondary)
-            }
-            .font(.caption)
+            Label(status.0, systemImage: agent.status == .working ? "circle.dotted" : "circle.fill")
+                .foregroundStyle(status.1)
+                .font(.caption)
             if let task = agent.currentTask {
                 Text("Now: \(task)")
                     .font(.caption)

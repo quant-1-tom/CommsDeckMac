@@ -11,7 +11,6 @@
 //      subagents/results/pilot/.claimed/<seat>/ results a pilot turn has taken, until acknowledged
 //      subagents/results/sub-<orbitalID>/       suborbital results waiting for their orbital
 //      subagents/results/<seat>/                legacy results for a seat, until migrated
-//      subagents/budget.json                    the crew's turn counter
 //
 //  Every change goes through one lock, so starting a task, recording a result, claiming
 //  and closing never interleave.
@@ -45,8 +44,6 @@ public struct Subagent: Codable, Equatable, Identifiable, Sendable {
     /// Its one-word name, unique among its siblings.
     public var name: String
     public var status: Status
-    public var turnLimit: Int
-    public var turnsUsed: Int
     /// The conversation it continues.
     public var sessionID: String?
     /// Who the parent answers when a result arrives. Always the owner in the tree.
@@ -70,8 +67,6 @@ public struct Subagent: Codable, Equatable, Identifiable, Sendable {
     /// "Audit", or "Audit/Lint" for a suborbital.
     public var path: String
 
-    public var turnsLeft: Int { max(turnLimit - turnsUsed, 0) }
-
     /// Its place in the tree.
     public var parentRef: SubagentParent { Self.parentKind(parent) }
 
@@ -90,7 +85,7 @@ public struct Subagent: Codable, Equatable, Identifiable, Sendable {
         return true
     }
 
-    init(id: String, parent: String, target: String, name: String, status: Status, turnLimit: Int, turnsUsed: Int,
+    init(id: String, parent: String, target: String, name: String, status: Status,
          sessionID: String?, replyTo: String, hops: Int, currentTask: String?, token: String?,
          created: TimeInterval, started: TimeInterval?, level: Int = 1, requestedBy: String? = nil,
          adoptedEpoch: Int = 0, lastResultPreview: String? = nil, path: String? = nil) {
@@ -99,8 +94,6 @@ public struct Subagent: Codable, Equatable, Identifiable, Sendable {
         self.target = target
         self.name = name
         self.status = status
-        self.turnLimit = turnLimit
-        self.turnsUsed = turnsUsed
         self.sessionID = sessionID
         self.replyTo = replyTo
         self.hops = hops
@@ -116,7 +109,7 @@ public struct Subagent: Codable, Equatable, Identifiable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, parent, target, name, status, turnLimit, turnsUsed, sessionID, replyTo, hops, currentTask, token
+        case id, parent, target, name, status, sessionID, replyTo, hops, currentTask, token
         case created, started, level, requestedBy, adoptedEpoch, lastResultPreview, path
     }
 
@@ -128,8 +121,6 @@ public struct Subagent: Codable, Equatable, Identifiable, Sendable {
         target = try c.decode(String.self, forKey: .target)
         name = try c.decode(String.self, forKey: .name)
         status = try c.decode(Status.self, forKey: .status)
-        turnLimit = try c.decode(Int.self, forKey: .turnLimit)
-        turnsUsed = try c.decode(Int.self, forKey: .turnsUsed)
         sessionID = try c.decodeIfPresent(String.self, forKey: .sessionID)
         replyTo = try c.decode(String.self, forKey: .replyTo)
         hops = try c.decode(Int.self, forKey: .hops)
@@ -209,8 +200,6 @@ public struct SubagentResult: Codable, Equatable, Sendable {
     public let task: String
     public var result: String
     public let succeeded: Bool
-    public let turnsLeft: Int
-    public let turnLimit: Int
     public var replyTo: String
     public var hops: Int
     /// Turns of the reader that failed while answering it.
@@ -224,7 +213,7 @@ public struct SubagentResult: Codable, Equatable, Sendable {
     public var kind: SubagentResultKind
 
     init(subagentID: String, name: String, target: String, task: String, result: String, succeeded: Bool,
-         turnsLeft: Int, turnLimit: Int, replyTo: String, hops: Int, attempts: Int = 0,
+         replyTo: String, hops: Int, attempts: Int = 0,
          level: Int = 1, path: String? = nil, wakes: Bool = true, kind: SubagentResultKind = .final) {
         self.subagentID = subagentID
         self.name = name
@@ -232,8 +221,6 @@ public struct SubagentResult: Codable, Equatable, Sendable {
         self.task = task
         self.result = result
         self.succeeded = succeeded
-        self.turnsLeft = turnsLeft
-        self.turnLimit = turnLimit
         self.replyTo = replyTo
         self.hops = hops
         self.attempts = attempts
@@ -244,7 +231,7 @@ public struct SubagentResult: Codable, Equatable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case subagentID, name, target, task, result, succeeded, turnsLeft, turnLimit, replyTo, hops, attempts
+        case subagentID, name, target, task, result, succeeded, replyTo, hops, attempts
         case level, path, wakes, kind
     }
 
@@ -257,8 +244,6 @@ public struct SubagentResult: Codable, Equatable, Sendable {
         task = try c.decode(String.self, forKey: .task)
         result = try c.decode(String.self, forKey: .result)
         succeeded = try c.decode(Bool.self, forKey: .succeeded)
-        turnsLeft = try c.decode(Int.self, forKey: .turnsLeft)
-        turnLimit = try c.decode(Int.self, forKey: .turnLimit)
         replyTo = try c.decode(String.self, forKey: .replyTo)
         hops = try c.decode(Int.self, forKey: .hops)
         attempts = try c.decodeIfPresent(Int.self, forKey: .attempts) ?? 0
@@ -315,12 +300,6 @@ public struct SubagentMigrationReport: Equatable, Sendable {
 }
 
 /// What `pump` found for an orbital.
-enum PumpOutcome {
-    case nothing
-    case wake(AcceptedTask)
-    case bubbled(Int)
-}
-
 // MARK: - Store
 
 /// Sub-agents on disk, under `subagents/` in the app folder. Every change goes through one
@@ -366,7 +345,6 @@ public struct SubagentStore: Sendable {
     private var folder: URL { root.appendingPathComponent(Self.folderName, isDirectory: true) }
     private var agentsFolder: URL { folder.appendingPathComponent("open", isDirectory: true) }
     private var resultsRoot: URL { folder.appendingPathComponent("results", isDirectory: true) }
-    private var counterFile: URL { folder.appendingPathComponent("budget.json") }
     private func recordFile(_ id: String) -> URL { agentsFolder.appendingPathComponent("\(id).json") }
     private func transcriptFile(_ id: String) -> URL { agentsFolder.appendingPathComponent("\(id).transcript.json") }
     private func resultsFolder(_ queue: String) -> URL {
@@ -480,48 +458,10 @@ public struct SubagentStore: Sendable {
         return agent.status == .working && agent.token == token
     }
 
-    // MARK: The crew's turn counter
-
-    /// The crew's turns since the last reset.
-    public func crewCounter() -> CrewTurnCounter {
-        Self.lock.lock(); defer { Self.lock.unlock() }
-        return readCounter()
-    }
-
-    /// Starts counting again from zero. At launch and from the owner's "Reset counter".
-    public func resetCrewCounter(now: Date = Date()) {
-        Self.lock.lock(); defer { Self.lock.unlock() }
-        writeCounter(CrewTurnCounter(treeTurnsUsed: 0, since: now.timeIntervalSince1970))
-    }
-
-    private func readCounter() -> CrewTurnCounter {
-        guard let data = try? Data(contentsOf: counterFile),
-              let counter = try? JSONDecoder().decode(CrewTurnCounter.self, from: data) else {
-            return CrewTurnCounter(treeTurnsUsed: 0, since: Date().timeIntervalSince1970)
-        }
-        return counter
-    }
-
-    private func writeCounter(_ counter: CrewTurnCounter) {
-        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        try? JSONEncoder().encode(counter).write(to: counterFile, options: .atomic)
-    }
-
-    /// The refusal when the crew has no turns left, or nil after counting one turn. Call inside the lock.
-    private func useCrewTurn(_ budget: OrbitBudget) -> String? {
-        var counter = readCounter()
-        guard counter.treeTurnsUsed < budget.treeTurnLimit else {
-            return "The crew's turn budget (\(budget.treeTurnLimit)) is used up. Ask the owner to raise it."
-        }
-        counter.treeTurnsUsed += 1
-        writeCounter(counter)
-        return nil
-    }
-
     // MARK: Starting and giving work
 
     /// Creates a legacy sub-agent for a seat and accepts its first task, in one locked step.
-    func create(parent: String, target: String, name: String?, fallbackName: String, turns: Int?, task: String,
+    func create(parent: String, target: String, name: String?, fallbackName: String, task: String,
                 replyTo: String, hops: Int, now: Date = Date()) -> Result<AcceptedTask, SubagentFailure> {
         Self.lock.lock(); defer { Self.lock.unlock() }
         let siblings = open(parent: parent)
@@ -530,12 +470,11 @@ public struct SubagentStore: Sendable {
         }
         return insert(parent: parent, level: 1, requestedBy: parent, pathPrefix: nil, siblings: siblings, noun: "a sub-agent",
                       target: target, name: name, fallbackName: fallbackName,
-                      turns: min(max(turns ?? Subagents.defaultTurns, 1), Subagents.maxTurns),
-                      task: task, replyTo: replyTo, hops: hops, countsCrewTurn: false, now: now)
+                      task: task, replyTo: replyTo, hops: hops, now: now)
     }
 
     /// Creates an orbital for the pilot and accepts its first task, in one locked step.
-    func createOrbital(pilotSeat: String, target: String, name: String?, fallbackName: String, turns: Int?,
+    func createOrbital(pilotSeat: String, target: String, name: String?, fallbackName: String,
                        task: String, now: Date = Date()) -> Result<AcceptedTask, SubagentFailure> {
         Self.lock.lock(); defer { Self.lock.unlock() }
         let budget = self.budget
@@ -545,13 +484,12 @@ public struct SubagentStore: Sendable {
         }
         return insert(parent: Self.pilotQueue, level: 1, requestedBy: pilotSeat, pathPrefix: nil, siblings: siblings,
                       noun: "an orbital", target: target, name: name, fallbackName: fallbackName,
-                      turns: min(max(turns ?? budget.orbitalTurnsDefault, 1), budget.orbitalTurnsMax),
-                      task: task, replyTo: Seats.owner, hops: 0, countsCrewTurn: true, now: now)
+                      task: task, replyTo: Seats.owner, hops: 0, now: now)
     }
 
     /// Creates a suborbital for an orbital and accepts its first task, in one locked step.
     /// Refused below level 1, and past the per-orbital and crew-wide caps.
-    func createSuborbital(orbitalID: String, target: String, name: String?, fallbackName: String, turns: Int?,
+    func createSuborbital(orbitalID: String, target: String, name: String?, fallbackName: String,
                           task: String, now: Date = Date()) -> Result<AcceptedTask, SubagentFailure> {
         Self.lock.lock(); defer { Self.lock.unlock() }
         guard let orbital = get(id: orbitalID) else {
@@ -573,14 +511,13 @@ public struct SubagentStore: Sendable {
         return insert(parent: Self.parentValue(forOrbital: orbitalID), level: 2, requestedBy: orbital.target,
                       pathPrefix: orbital.name, siblings: siblings, noun: "a suborbital", target: target, name: name,
                       fallbackName: fallbackName,
-                      turns: min(max(turns ?? budget.suborbitalTurnsDefault, 1), budget.suborbitalTurnsMax),
-                      task: task, replyTo: Seats.owner, hops: 0, countsCrewTurn: true, now: now)
+                      task: task, replyTo: Seats.owner, hops: 0, now: now)
     }
 
-    /// Picks the name, counts the turn and writes the new record. Call inside the lock.
+    /// Picks the name and writes the new record. Call inside the lock.
     private func insert(parent: String, level: Int, requestedBy: String, pathPrefix: String?, siblings: [Subagent],
-                        noun: String, target: String, name: String?, fallbackName: String, turns: Int, task: String,
-                        replyTo: String, hops: Int, countsCrewTurn: Bool, now: Date) -> Result<AcceptedTask, SubagentFailure> {
+                        noun: String, target: String, name: String?, fallbackName: String, task: String,
+                        replyTo: String, hops: Int, now: Date) -> Result<AcceptedTask, SubagentFailure> {
         let taken = Set(siblings.map { $0.name.lowercased() })
         var chosen = name ?? fallbackName
         guard Subagents.isValidName(chosen) else {
@@ -595,13 +532,10 @@ public struct SubagentStore: Sendable {
             let base = chosen
             while taken.contains(chosen.lowercased()) { chosen = "\(base)\(counter)"; counter += 1 }
         }
-        if countsCrewTurn, let refusal = useCrewTurn(budget) {
-            return .failure(SubagentFailure("Not started: " + refusal))
-        }
         let token = UUID().uuidString
         let agent = Subagent(
             id: Mailbox.makeID(now: now), parent: parent, target: target, name: chosen, status: .working,
-            turnLimit: turns, turnsUsed: 1, sessionID: nil, replyTo: replyTo, hops: hops, currentTask: task,
+            sessionID: nil, replyTo: replyTo, hops: hops, currentTask: task,
             token: token, created: now.timeIntervalSince1970, started: now.timeIntervalSince1970,
             level: level, requestedBy: requestedBy, path: pathPrefix.map { "\($0)/\(chosen)" } ?? chosen
         )
@@ -609,19 +543,8 @@ public struct SubagentStore: Sendable {
         return .success(AcceptedTask(agent: agent, task: task, token: token))
     }
 
-    /// The most turns this sub-agent may be given.
-    private func maxTurns(for agent: Subagent, budget: OrbitBudget) -> Int {
-        switch agent.parentRef {
-        case .pilot: return budget.orbitalTurnsMax
-        case .orbital: return budget.suborbitalTurnsMax
-        case .legacySeat: return Subagents.maxTurns
-        }
-    }
-
-    /// Changes a sub-agent's budget and/or accepts a task for it, in one locked step.
-    /// `parent` is a seat, `pilot` or `sub:<orbitalID>`. Returns nil when there was only a
-    /// budget change. A task for an orbital takes in any suborbital results waiting for it.
-    func accept(parent: String, name: String, turns: Int?, task: String?, replyTo: String, hops: Int,
+    /// Accepts work in one locked step and folds in any pending child results for an orbital.
+    func accept(parent: String, name: String, task: String?, replyTo: String, hops: Int,
                 requestedBy: String? = nil, now: Date = Date()) -> Result<AcceptedTask?, SubagentFailure> {
         Self.lock.lock(); defer { Self.lock.unlock() }
         guard var agent = find(parent: parent, name: name) else {
@@ -633,26 +556,9 @@ public struct SubagentStore: Sendable {
             }
             return .failure(SubagentFailure("You have no open \(noun) called \(name)."))
         }
-        let budget = self.budget
-        let most = maxTurns(for: agent, budget: budget)
-        if let turns {
-            agent.turnLimit = min(max(turns, agent.turnsUsed, 1), most)
-        }
-        guard let task else {
-            write(agent)
-            return .success(nil)
-        }
+        guard let task else { return .success(nil) }
         guard agent.status != .working else {
-            write(agent)
             return .failure(SubagentFailure("\(agent.name) is still working. Wait for its result."))
-        }
-        guard agent.turnsUsed < agent.turnLimit else {
-            write(agent)
-            return .failure(SubagentFailure("\(agent.name) has used all \(agent.turnLimit) turns. Raise its budget (up to \(most)) or close it."))
-        }
-        if agent.isInTree, let refusal = useCrewTurn(budget) {
-            write(agent)
-            return .failure(SubagentFailure(refusal))
         }
         var fullTask = task
         var wokenBy: [String]?
@@ -667,7 +573,6 @@ public struct SubagentStore: Sendable {
         }
         let token = UUID().uuidString
         agent.status = .working
-        agent.turnsUsed += 1
         agent.currentTask = fullTask
         agent.started = now.timeIntervalSince1970
         agent.replyTo = replyTo
@@ -676,15 +581,6 @@ public struct SubagentStore: Sendable {
         if let requestedBy { agent.requestedBy = requestedBy }
         write(agent)
         return .success(AcceptedTask(agent: agent, task: fullTask, token: token, wokenBy: wokenBy))
-    }
-
-    /// Sets a sub-agent's turn budget by id, within its level's maximum and never below what it used.
-    func setTurns(id: String, turns: Int) -> Subagent? {
-        Self.lock.lock(); defer { Self.lock.unlock() }
-        guard var agent = get(id: id) else { return nil }
-        agent.turnLimit = min(max(turns, agent.turnsUsed, 1), maxTurns(for: agent, budget: budget))
-        write(agent)
-        return agent
     }
 
     private func write(_ agent: Subagent) {
@@ -725,7 +621,7 @@ public struct SubagentStore: Sendable {
         }
         let result = SubagentResult(
             subagentID: id, name: agent.name, target: agent.target, task: accepted.task, result: text,
-            succeeded: succeeded, turnsLeft: agent.turnsLeft, turnLimit: agent.turnLimit, replyTo: agent.replyTo,
+            succeeded: succeeded, replyTo: agent.replyTo,
             hops: agent.hops, level: agent.level, path: agent.path, wakes: kind != .interim, kind: kind
         )
         writeResult(result, queue: agent.resultQueue, now: now)
@@ -745,41 +641,25 @@ public struct SubagentStore: Sendable {
     }
 
     /// Wakes an orbital with its suborbitals' results, once it is free and none of them is
-    /// still working. Without turns left, or with the crew's budget used up, the results go
-    /// to the pilot instead (`.bubbled`). One locked step.
-    func pump(orbitalID: String, now: Date = Date()) -> PumpOutcome {
+    /// still working. One locked step.
+    func pump(orbitalID: String, now: Date = Date()) -> AcceptedTask? {
         Self.lock.lock(); defer { Self.lock.unlock() }
         guard var orbital = get(id: orbitalID), orbital.parentRef == .pilot, orbital.status != .working,
-              !children(of: orbitalID).contains(where: { $0.status == .working }) else { return .nothing }
+              !children(of: orbitalID).contains(where: { $0.status == .working }) else { return nil }
         let queue = Self.queueKey(forOrbital: orbitalID)
         let waiting = resultFiles(queue).compactMap { file in decodeResult(file).map { (file, $0) } }
-        guard !waiting.isEmpty else { return .nothing }
-
-        let budget = self.budget
-        var reason: String?
-        if orbital.turnsUsed >= orbital.turnLimit {
-            reason = "had no turns left to read"
-        } else if useCrewTurn(budget) != nil {
-            reason = "could not read (the crew's turn budget of \(budget.treeTurnLimit) is used up)"
-        }
-        if let reason {
-            for (file, result) in waiting {
-                bubble(result, file: file, line: "[Comms Deck: \(orbital.name) \(reason) \(result.name)’s result, so it comes to you.]", now: now)
-            }
-            return .bubbled(waiting.count)
-        }
+        guard !waiting.isEmpty else { return nil }
 
         let results = waiting.map(\.1)
         let task = Subagents.wakeTask(results: results)
         for (file, _) in waiting { try? FileManager.default.removeItem(at: file) }
         let token = UUID().uuidString
         orbital.status = .working
-        orbital.turnsUsed += 1
         orbital.currentTask = task
         orbital.started = now.timeIntervalSince1970
         orbital.token = token
         write(orbital)
-        return .wake(AcceptedTask(agent: orbital, task: task, token: token, wokenBy: results.map(\.name)))
+        return AcceptedTask(agent: orbital, task: task, token: token, wokenBy: results.map(\.name))
     }
 
     /// Moves a suborbital's result up to the pilot, with a line saying why. Call inside the lock.
@@ -952,7 +832,7 @@ public struct SubagentStore: Sendable {
                 let result = SubagentResult(
                     subagentID: agent.id, name: agent.name, target: agent.target, task: agent.currentTask ?? "",
                     result: "Interrupted when the app quit. Its work may be half done; give it the task again if needed.",
-                    succeeded: false, turnsLeft: agent.turnsLeft, turnLimit: agent.turnLimit, replyTo: Seats.owner,
+                    succeeded: false, replyTo: Seats.owner,
                     hops: 0, level: agent.level, path: agent.path, wakes: true, kind: .interrupted
                 )
                 writeResult(result, queue: agent.resultQueue, now: now)

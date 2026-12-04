@@ -212,9 +212,6 @@ struct SidebarView: View {
                     .font(.caption.weight(.medium))
                     .lineLimit(1)
                 Spacer(minLength: 2)
-                Text("\(agent.turnsLeft)/\(agent.turnLimit)")
-                    .font(.caption2.monospacedDigit())
-                    .foregroundStyle(.secondary)
                 Image(systemName: state.symbol)
                     .font(.system(size: 10, weight: .semibold))
                     .foregroundStyle(state.tint)
@@ -229,8 +226,8 @@ struct SidebarView: View {
         .highPriorityGesture(TapGesture().onEnded { model.selectedSubagentID = agent.id })
         .accessibilityAddTraits(.isButton)
         .accessibilityAction { model.selectedSubagentID = agent.id }
-        .help("\(agent.name), a \(kind.displayName) sub-agent of \(Seats.descriptor(for: agent.parent).displayName). \(state.label). \(agent.turnsLeft) of \(agent.turnLimit) turns left.")
-        .accessibilityLabel("\(agent.name), \(kind.displayName) sub-agent, \(state.label), \(agent.turnsLeft) of \(agent.turnLimit) turns left")
+        .help("\(agent.name), a \(kind.displayName) sub-agent of \(Seats.descriptor(for: agent.parent).displayName). \(state.label).")
+        .accessibilityLabel("\(agent.name), \(kind.displayName) sub-agent, \(state.label)")
         .contextMenu {
             Button("Show Details") { model.selectedSubagentID = agent.id }
             Button("Close \(agent.name)", role: .destructive) { model.closeSubagent(id: agent.id) }

@@ -98,6 +98,7 @@ let claudeChecks: [Check] = [
         try expectEqual(value(after: "--append-system-prompt", in: arguments), "Reply rules", "briefing rules")
         let session = "11111111-1111-1111-1111-111111111111"
         let resumed = ClaudeCLI.replyArguments(rules: "Reply rules", sessionID: session)
+        try expect(!(arguments + resumed).contains("--max-turns"), "neither Claude launch mode supplies a turn cap")
         try expectEqual(value(after: "--resume", in: resumed), session, "resume the saved conversation")
         try expect(!resumed.contains("--no-session-persistence"), "a resumed conversation stays saved")
         let ignored = ClaudeCLI.replyArguments(rules: "Reply rules", sessionID: "not-a-session")

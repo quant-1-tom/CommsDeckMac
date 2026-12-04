@@ -80,7 +80,6 @@ public struct GrokTurnRequest: Sendable {
     public var isNewSession: Bool
     public var workspace: URL
     public var policy: AgentToolPolicy
-    public var maxTurns: Int
     /// The Desktop folder, added as a second folder when the Desktop is allowed.
     public var desktop: URL = AgentToolPolicy.desktopFolder()
 
@@ -90,8 +89,7 @@ public struct GrokTurnRequest: Sendable {
         sessionID: String,
         isNewSession: Bool,
         workspace: URL,
-        policy: AgentToolPolicy,
-        maxTurns: Int = 12
+        policy: AgentToolPolicy
     ) {
         self.prompt = prompt
         self.rules = rules
@@ -99,7 +97,6 @@ public struct GrokTurnRequest: Sendable {
         self.isNewSession = isNewSession
         self.workspace = workspace
         self.policy = policy
-        self.maxTurns = maxTurns
     }
 
     /// The command-line arguments. Pure, so it is unit-checked.
@@ -109,7 +106,6 @@ public struct GrokTurnRequest: Sendable {
             "--output-format", "streaming-json",
             isNewSession ? "-s" : "-r", sessionID,
             "--cwd", workspace.path,
-            "--max-turns", String(maxTurns),
             "--no-auto-update",
             "--sandbox", GrokSessionStore.sandboxSetting,
             "--rules", rules,
