@@ -68,13 +68,16 @@ public struct CodexTurnRequest: Sendable {
     public var threadID: String?
     public var workspace: URL
     public var policy: AgentToolPolicy
+    /// Run without saving the conversation to disk (`--ephemeral`), for a sub-agent turn.
+    public var ephemeral: Bool
 
-    public init(prompt: String, rules: String, threadID: String?, workspace: URL, policy: AgentToolPolicy) {
+    public init(prompt: String, rules: String, threadID: String?, workspace: URL, policy: AgentToolPolicy, ephemeral: Bool = false) {
         self.prompt = prompt
         self.rules = rules
         self.threadID = threadID
         self.workspace = workspace
         self.policy = policy
+        self.ephemeral = ephemeral
     }
 
     /// The `-c` overrides for this turn: the switches, the sandbox profile and the rules.
@@ -106,6 +109,7 @@ public struct CodexTurnRequest: Sendable {
     /// The command-line arguments. Pure, so it is unit-checked.
     public func cliArguments() -> [String] {
         var arguments = ["exec", "--json", "--skip-git-repo-check", "-C", workspace.path]
+        if ephemeral { arguments.append("--ephemeral") }
         for override in configOverrides() {
             arguments += ["-c", override]
         }

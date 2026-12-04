@@ -67,7 +67,7 @@ struct AccountsView: View {
                     accounts: claudeAccounts,
                     agent: claude,
                     signInNote: "Notes you send to Claude in the Comms feed are answered here. Each answer is posted back as a note from Claude.",
-                    toolsFootnote: "A switch that is on is allowed on the next note, with no prompt, because a headless turn cannot ask. Claude Code is not in the app\u{2019}s file sandbox, so file and shell tools can reach more of this Mac than Grok or Codex. Sub-agents and other connected tools stay off.",
+                    toolsFootnote: "A switch that is on is allowed on the next note, with no prompt, because a headless turn cannot ask. Claude Code is not in the app\u{2019}s file sandbox, so file and shell tools can reach more of this Mac than Grok or Codex. Claude Code\u{2019}s own sub-agent tool and other connected tools stay off; the Sub-agents switch goes through the app instead.",
                     detail: Self.claudeCapabilityDetail
                 )
 
@@ -92,6 +92,8 @@ struct AccountsView: View {
             return "Look things up online. What it searches for leaves this Mac."
         case .memory:
             return "Claude is told it may keep notes between chats. Those notes live in Claude\u{2019}s own config folder."
+        case .subagents:
+            return AgentSwitch.subagents.detail
         }
     }
 }
@@ -422,7 +424,7 @@ private struct AgentAccountCard: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
-            Text("Sub-agents, image and video generation, and other connected tools stay off.")
+            Text("The CLI\u{2019}s own sub-agent tools, image and video generation, and other connected tools stay off.")
                 .font(.caption2)
                 .foregroundStyle(.secondary)
             if let toolsFootnote {

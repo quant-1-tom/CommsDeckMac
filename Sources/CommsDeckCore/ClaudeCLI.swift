@@ -162,7 +162,7 @@ public struct ClaudeCLI: AgentCLI {
     /// starts a conversation and returns its id.
     public static func replyArguments(
         rules: String, policy: AgentToolPolicy = .allOff, sessionID: String? = nil,
-        desktop: URL = AgentToolPolicy.desktopFolder()
+        desktop: URL = AgentToolPolicy.desktopFolder(), persistSession: Bool = true
     ) -> [String] {
         let tools = toolList(for: policy)
         var arguments = [
@@ -175,6 +175,8 @@ public struct ClaudeCLI: AgentCLI {
         if let sessionID, UUID(uuidString: sessionID) != nil {
             arguments += ["--resume", sessionID]
         }
+        // A sub-agent turn is one-off: Claude Code keeps no session file for it.
+        if !persistSession { arguments.append("--no-session-persistence") }
         if !tools.isEmpty {
             arguments += ["--allowedTools", tools]
             // The Desktop is a second working folder, so its files can be edited without a prompt.

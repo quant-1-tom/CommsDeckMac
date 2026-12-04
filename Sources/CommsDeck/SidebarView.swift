@@ -179,6 +179,41 @@ struct SidebarView: View {
         }
     }
 
+    /// One sub-agent, indented under the agent that started it.
+    private func subagentRow(_ run: SubagentRun) -> some View {
+        let target = Seats.descriptor(for: run.target)
+        let color = DeckTheme.color(for: target.accent)
+        let state: (symbol: String, tint: Color, label: String) = {
+            switch run.status {
+            case .running: return ("circle.dotted", color, "Working")
+            case .succeeded: return ("checkmark.circle", .green, "Done")
+            case .failed: return ("xmark.circle", .red, "Failed")
+            }
+        }()
+        return HStack(spacing: 6) {
+            Image(systemName: "arrow.turn.down.right")
+                .font(.system(size: 9, weight: .semibold))
+                .foregroundStyle(.tertiary)
+            Image(systemName: target.symbolName)
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(color)
+            Text(target.displayName)
+                .font(.caption.weight(.medium))
+            Text(run.task)
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .truncationMode(.tail)
+            Spacer(minLength: 2)
+            Image(systemName: state.symbol)
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(state.tint)
+        }
+        .padding(.leading, 20)
+        .padding(.top, 2)
+        .help("Sub-agent of \(Seats.descriptor(for: run.parent).displayName): \(target.displayName). \(state.label).\nTask: \(run.task)" + (run.summary.map { "\n\($0)" } ?? ""))
+    }
+
     private func seatRow(_ snapshot: SeatSnapshot) -> some View {
         let isFocused = (model.focusedSeatID == snapshot.id)
         let seatColor = DeckTheme.color(for: snapshot.descriptor.accent)
@@ -235,6 +270,10 @@ struct SidebarView: View {
                     .font(.caption2)
                     .foregroundStyle(.tertiary)
                     .padding(.leading, 24)
+            }
+
+            ForEach(model.subagentsByParent[snapshot.id] ?? []) { run in
+                subagentRow(run)
             }
         }
         .padding(.horizontal, 8)

@@ -33,6 +33,7 @@ public enum AgentCapability: String, CaseIterable, Codable, Identifiable, Sendab
     case useWeb
     case remember
     case desktop
+    case subagents
 
     public var id: String { rawValue }
 
@@ -46,6 +47,7 @@ public enum AgentCapability: String, CaseIterable, Codable, Identifiable, Sendab
         case .useWeb: return "Search and fetch the web"
         case .remember: return "Remember across conversations"
         case .desktop: return "Read and edit files on the Desktop"
+        case .subagents: return "Start sub-agents"
         }
     }
 
@@ -66,6 +68,8 @@ public enum AgentCapability: String, CaseIterable, Codable, Identifiable, Sendab
             return "Let the agent keep its own long-term notes between chats. They are stored in that agent's folder in the app."
         case .desktop:
             return "Open, create and change files in your Desktop folder, in addition to its workspace."
+        case .subagents:
+            return "Hand tasks to sub-agents, of its own kind or another, and use their answers before it replies."
         }
     }
 
@@ -86,6 +90,8 @@ public enum AgentCapability: String, CaseIterable, Codable, Identifiable, Sendab
         case .remember: return []
         // The Desktop is an extra folder for the file tools, not a tool of its own.
         case .desktop: return []
+        // Sub-agents are run by the app, not by a CLI tool.
+        case .subagents: return []
         }
     }
 
@@ -102,7 +108,7 @@ public enum AgentCapability: String, CaseIterable, Codable, Identifiable, Sendab
             return []
         case .useWeb:
             return ["web_search", "web_fetch", "WebSearch", "WebFetch", "XSearch"]
-        case .remember, .desktop:
+        case .remember, .desktop, .subagents:
             return []
         }
     }
@@ -116,6 +122,7 @@ public enum AgentSwitch: String, CaseIterable, Identifiable, Sendable {
     case administrator
     case web
     case memory
+    case subagents
 
     public var id: String { rawValue }
 
@@ -125,6 +132,7 @@ public enum AgentSwitch: String, CaseIterable, Identifiable, Sendable {
         case .administrator: return [.readFiles, .editFiles, .desktop, .runCommands, .githubAccess]
         case .web: return [.useWeb]
         case .memory: return [.remember]
+        case .subagents: return [.subagents]
         }
     }
 
@@ -134,6 +142,7 @@ public enum AgentSwitch: String, CaseIterable, Identifiable, Sendable {
         case .administrator: return "Administrator Mode"
         case .web: return "Web search"
         case .memory: return "Memory"
+        case .subagents: return "Sub-agents"
         }
     }
 
@@ -146,6 +155,8 @@ public enum AgentSwitch: String, CaseIterable, Identifiable, Sendable {
             return "Look things up online. What it searches for leaves this Mac."
         case .memory:
             return "Let the agent keep its own long-term notes between chats. They are stored in that agent\u{2019}s folder in the app."
+        case .subagents:
+            return "Let it hand tasks to Claude, Codex or Grok as sub-agents, its own kind included, and let others hand tasks to it. A sub-agent only gets the tools both agents have on, cannot start its own, and is listed under its caller in the sidebar. Each one uses a turn on that agent\u{2019}s account; at most \(Subagents.maxCallsPerTurn) a reply."
         }
     }
 

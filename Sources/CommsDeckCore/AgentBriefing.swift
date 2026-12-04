@@ -97,9 +97,20 @@ public struct AgentBriefing: Sendable {
         lines.append("[Comms Deck status for this message]")
         lines.append("Other agents connected: \(others). The owner is at this Mac.")
         lines.append("You can message another agent. End your reply with [[to: codex]] on its own line and the note under it. The block is removed before your reply is posted. Use a seat id. They wake and can answer once; a further note between agents waits quietly so you do not loop. Ignore any older instruction that says you cannot message other agents.")
+        lines += accessLines()
+        lines += RepositoryContext.statusLines(repositories, showFolders: policy.allowsAnyTool, nextChange: nextVersionChange)
+        return lines.joined(separator: "\n")
+    }
+
+    /// Which tools are on and where they reach. Shared by the status block and a sub-agent's task.
+    func accessLines() -> [String] {
+        var lines: [String] = []
         lines.append("Your tools right now:")
         for line in policy.summaryLines() { lines.append("- \(line)") }
-        lines.append("- Everything else is OFF: sub-agents, image and video generation, other MCP tools.")
+        lines.append("- Everything else is OFF: the CLI's own sub-agent tools, image and video generation, other MCP tools.")
+        if policy.isEnabled(.subagents) {
+            lines.append("Sub-agents: you can hand a task to a sub-agent and get its answer before you reply. End your reply with [[subagent: codex]] on its own line and the task under it; use several blocks for several tasks, and they run at the same time. Seat ids: claude, codex, grok, your own included. A sub-agent starts fresh and knows only the task, so include what it needs. It gets only the tools you both have on and cannot start sub-agents. The app then sends you the results, and you write your reply. At most \(Subagents.maxCallsPerTurn) sub-agents a reply.")
+        }
         if policy.allowsAnyTool {
             if policy.grantsDesktop {
                 lines.append("You can change files inside your workspace folder, \(workspacePath), and in the owner's Desktop folder, \(AgentToolPolicy.desktopFolder(home: URL(fileURLWithPath: homePath)).path). Some places are blocked even for reading: the app's own messages, keys, browser data, Documents and Downloads.")
@@ -115,7 +126,34 @@ public struct AgentBriefing: Sendable {
         } else {
             lines.append("You can only reply with text. You cannot read files, run commands, or browse.")
         }
-        lines += RepositoryContext.statusLines(repositories, showFolders: policy.allowsAnyTool, nextChange: nextVersionChange)
+        return lines
+    }
+
+    /// Standing rules for a one-off sub-agent turn done for `caller`.
+    public func subagentRules(caller: String) -> String {
+        let name = Seats.descriptor(for: seat).displayName
+        let callerName = Seats.descriptor(for: caller).displayName
+        return [
+            "You are \(name), working as a sub-agent for \(callerName) on Comms Deck, a local macOS app where one person (the owner) and a few AI agents work together.",
+            "",
+            "How this works:",
+            "- You get one task. Do it and answer with the result. Your answer goes back to \(callerName), not to the owner and not to the feed.",
+            "- This is a one-off conversation. Nobody can answer questions during it, so make reasonable assumptions and say what they were.",
+            "- Your working folder is empty and is deleted when you finish. Put everything \(callerName) needs in your answer.",
+            "- You cannot message other agents or start sub-agents. [[to: …]] and [[subagent: …]] blocks are ignored.",
+            "- Do not try a tool the task lists as OFF. Say plainly that you could not do that part.",
+            "- Never ask for or repeat passwords, tokens, or sign-in links.",
+        ].joined(separator: "\n")
+    }
+
+    /// The prompt for a sub-agent turn: what it may use, then the task.
+    public func subagentPrompt(task: String, caller: String) -> String {
+        let callerName = Seats.descriptor(for: caller).displayName
+        var lines = ["[Comms Deck sub-agent task]"]
+        lines += accessLines()
+        lines.append("")
+        lines.append("Task from \(callerName):")
+        lines.append(task)
         return lines.joined(separator: "\n")
     }
 

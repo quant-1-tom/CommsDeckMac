@@ -281,15 +281,20 @@ public struct AttachmentStore {
     /// Copies the files of `notes` into the agent's workspace. Call it only when the agent's
     /// file tools are on. The folder gets a `.gitignore`, so files attached to an agent
     /// working in a repository never show up as changes. Anything already at a target is
-    /// left alone. A copy counts as delivered only once it is recorded; if the record
+    /// left alone, and nothing is copied if `attachments` or the note's folder is a link. A copy counts as delivered only once it is recorded; if the record
     /// cannot be written, the copy is taken back.
     public func deliver(_ notes: [Note], to workspace: URL) {
         let base = workspace.appendingPathComponent(Self.folderName, isDirectory: true)
+        try? fileManager.createDirectory(at: base, withIntermediateDirectories: true)
+        // The workspace itself may be reached through a link, but `attachments` and each note's
+        // folder in it must be real folders: one that is a link could send copies anywhere.
+        guard let realWorkspace = Self.realPath(workspace.path),
+              Self.realPath(base.path) == realWorkspace + "/" + Self.folderName else { return }
         for note in notes where !note.attachments.isEmpty {
             let noteFolder = base.appendingPathComponent(note.id, isDirectory: true)
             try? fileManager.createDirectory(at: noteFolder, withIntermediateDirectories: true)
-            // Copies go to the folder's real path, so the record never goes through a link.
-            guard let realFolder = Self.realPath(noteFolder.path) else { continue }
+            let expected = realWorkspace + "/" + Self.folderName + "/" + note.id
+            guard let realFolder = Self.realPath(noteFolder.path), realFolder == expected else { continue }
             for attachment in note.attachments {
                 guard let source = file(attachment, noteID: note.id), isRegularFile(source) else { continue }
                 let target = realFolder + "/" + attachment.name

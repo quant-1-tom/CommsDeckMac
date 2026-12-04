@@ -20,6 +20,7 @@ public enum AppReset {
         "seats",
         "reasoning",
         "attachments",
+        "subagents",
         "agents",
         "config/tools",
         "config/sessions",

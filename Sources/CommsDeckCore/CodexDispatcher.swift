@@ -9,10 +9,13 @@
 
 import Foundation
 
-public final class CodexDispatcher: @unchecked Sendable, SeatTurnDispatcher {
+public final class CodexDispatcher: @unchecked Sendable, SeatTurnDispatcher, SubagentExecutor {
 
     /// The seat this dispatcher serves.
     public static let seat = "codex"
+
+    /// Runs the sub-agents a reply asks for. Set once by the app; `nil` turns them off.
+    public var subagentHub: SubagentHub?
 
     /// A reply longer than this is cut, so one runaway answer cannot flood the feed.
     public static let maxReplyCharacters = 20_000
@@ -121,9 +124,26 @@ public final class CodexDispatcher: @unchecked Sendable, SeatTurnDispatcher {
 
         switch result {
         case .reply(let rawText, let threadID, var trace):
-            let extracted = VersionChange.extractTag(from: rawText)
-            if let suggested = extracted.change { try? VersionChangeStore(root: mailbox.root).save(suggested) }
             if let threadID { try? sessions.save(threadID: threadID) }
+            // Continue the thread that just answered, by its id. With no id, the caller is not
+            // asked again (a saved thread could be another conversation), and the results are posted.
+            let active = threadID
+            let finalText = Subagents.resolve(
+                reply: rawText, caller: Self.seat, callerPolicy: briefing.policy, hub: subagentHub
+            ) { message in
+                guard let active else { return nil }
+                let request = CodexTurnRequest(
+                    prompt: message, rules: briefing.rules(), threadID: active,
+                    workspace: self.workspace, policy: briefing.policy
+                )
+                let timeout = self.turnTimeout ?? ReplyTimeLimit.seconds(root: self.mailbox.root)
+                if case .reply(let text, _, _) = self.cli.runTurn(request, timeout: timeout, onProgress: onProgress) {
+                    return text
+                }
+                return nil
+            }
+            let extracted = VersionChange.extractTag(from: finalText)
+            if let suggested = extracted.change { try? VersionChangeStore(root: mailbox.root).save(suggested) }
             trace.seconds = Date().timeIntervalSince(turnStarted)
             let plan = AgentNotes.plan(
                 text: extracted.text,
@@ -148,6 +168,31 @@ public final class CodexDispatcher: @unchecked Sendable, SeatTurnDispatcher {
             _ = try? mailbox.send(from: Self.seat, to: target, text: notice)
             _ = try? mailbox.updateSeatState(for: Self.seat, presence: .idle, statusText: .some("Last turn failed"))
             return .failed(message)
+        }
+    }
+
+    /// One fresh Codex turn for another agent, in its own empty folder, with `--ephemeral`
+    /// so Codex keeps no session for it.
+    public func runSubagentTurn(task: String, caller: String, policy: AgentToolPolicy, workspace scratch: URL) -> Result<String, SubagentFailure> {
+        var briefing = makeBriefing()
+        briefing.policy = policy
+        briefing.workspacePath = scratch.path
+        do {
+            try CodexSandbox.install(appRoot: mailbox.root, codexHome: cli.home)
+        } catch {
+            return .failure(SubagentFailure("Could not set up Codex's sandbox, so nothing was run."))
+        }
+        let request = CodexTurnRequest(
+            prompt: briefing.subagentPrompt(task: task, caller: caller),
+            rules: briefing.subagentRules(caller: caller),
+            threadID: nil,
+            workspace: scratch,
+            policy: policy,
+            ephemeral: true
+        )
+        switch cli.runTurn(request, timeout: turnTimeout ?? ReplyTimeLimit.seconds(root: mailbox.root), onProgress: nil) {
+        case .reply(let text, _, _): return .success(text)
+        case .failed(let message, _): return .failure(SubagentFailure(message))
         }
     }
 

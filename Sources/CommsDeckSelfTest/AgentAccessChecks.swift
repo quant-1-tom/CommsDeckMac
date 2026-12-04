@@ -30,7 +30,7 @@ let agentAccessChecks: [Check] = [
         for toggle in AgentSwitch.allCases { seen += toggle.capabilities }
         try expectEqual(Set(seen), Set(AgentCapability.allCases), "every capability has a switch")
         try expectEqual(seen.count, AgentCapability.allCases.count, "no capability is in two switches")
-        try expectEqual(AgentSwitch.allCases.count, 3, "three switches")
+        try expectEqual(AgentSwitch.allCases.count, 4, "four switches")
         for toggle in AgentSwitch.allCases {
             try expect(!AgentToolPolicy.allOff.isOn(toggle), "\(toggle) starts off")
         }

@@ -1,8 +1,10 @@
 import Foundation
 
 /// Answers Claude's inbox with one Claude Code turn. Tools follow the Accounts switches.
-public final class ClaudeDispatcher: SeatTurnDispatcher, @unchecked Sendable {
+public final class ClaudeDispatcher: SeatTurnDispatcher, SubagentExecutor, @unchecked Sendable {
     public let seatID = "claude"
+    /// Runs the sub-agents a reply asks for. Set once by the app; `nil` turns them off.
+    public var subagentHub: SubagentHub?
     private let mailbox: Mailbox
     private let cli: ClaudeCLI
     private let tools: AgentToolStore
@@ -102,8 +104,17 @@ public final class ClaudeDispatcher: SeatTurnDispatcher, @unchecked Sendable {
             return .failed(reason)
         }
 
-        if let sessionID = outcome.sessionID { try? sessions.save(sessionID: sessionID) }
-        let extracted = VersionChange.extractTag(from: reply)
+        var currentSession = outcome.sessionID
+        let finalReply = Subagents.resolve(
+            reply: reply, caller: seatID, callerPolicy: briefing.policy, hub: subagentHub
+        ) { message in
+            guard let session = currentSession else { return nil }
+            let (next, _) = self.runTurn(prompt: message, briefing: briefing, sessionID: session, timeout: timeout, onProgress: onProgress)
+            if let id = next.sessionID { currentSession = id }
+            return next.text
+        }
+        if let sessionID = currentSession { try? sessions.save(sessionID: sessionID) }
+        let extracted = VersionChange.extractTag(from: finalReply)
         if let suggested = extracted.change { try? VersionChangeStore(root: mailbox.root).save(suggested) }
         let plan = AgentNotes.plan(
             text: extracted.text,
@@ -122,6 +133,22 @@ public final class ClaudeDispatcher: SeatTurnDispatcher, @unchecked Sendable {
         }
         _ = try? mailbox.updateSeatState(for: seatID, presence: .idle, statusText: .some("Ready for notes"))
         return .replied(recipient: target)
+    }
+
+    /// One fresh Claude Code turn for another agent, in its own empty folder. No session is kept.
+    public func runSubagentTurn(task: String, caller: String, policy: AgentToolPolicy, workspace scratch: URL) -> Result<String, SubagentFailure> {
+        var briefing = makeBriefing()
+        briefing.policy = policy
+        briefing.workspacePath = scratch.path
+        let output = cli.run(
+            ClaudeCLI.replyArguments(rules: briefing.subagentRules(caller: caller), policy: policy, sessionID: nil, persistSession: false),
+            timeout: ReplyTimeLimit.seconds(root: mailbox.root),
+            input: briefing.subagentPrompt(task: task, caller: caller),
+            workingDirectory: policy.allowsAnyTool ? scratch : nil
+        ) { _ in }
+        let reply = ClaudeCLI.interpret(output)
+        if let text = reply.text { return .success(text) }
+        return .failure(SubagentFailure(reply.timedOut ? "Claude timed out." : "Claude Code did not return an answer."))
     }
 
     /// One Claude Code turn. `sessionID` continues the saved conversation.

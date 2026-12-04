@@ -333,4 +333,41 @@ let attachmentChecks: [Check] = [
         try expect(!FileManager.default.fileExists(atPath: copy.path), "unrecorded copy removed")
         try expectEqual(store.deliveredCopies(noteID: note.id), [], "nothing recorded")
     },
+
+    Check(name: "attachments: nothing is delivered through a linked attachments folder or note folder") {
+        let root = attachmentTempRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = try makeFile("a.txt", in: root.appendingPathComponent("source"), contents: "x")
+        let mailbox = Mailbox(root: root.appendingPathComponent("app"))
+        let store = AttachmentStore(root: mailbox.root)
+        let outside = root.appendingPathComponent("outside", isDirectory: true)
+        try FileManager.default.createDirectory(at: outside, withIntermediateDirectories: true)
+
+        // `attachments` itself is a link.
+        let wsA = root.appendingPathComponent("a", isDirectory: true)
+        try FileManager.default.createDirectory(at: wsA, withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(at: wsA.appendingPathComponent("attachments"), withDestinationURL: outside)
+        let first = try mailbox.send(from: "owner", to: "grok", text: "x", attachments: [file])
+        store.deliver([first], to: wsA)
+        try expectEqual(try FileManager.default.contentsOfDirectory(atPath: outside.path), [], "nothing written through the link")
+        try expectEqual(store.deliveredCopies(noteID: first.id), [], "nothing recorded")
+
+        // The note's folder is a link.
+        let wsB = root.appendingPathComponent("b", isDirectory: true)
+        let second = try mailbox.send(from: "owner", to: "grok", text: "x", attachments: [file])
+        try FileManager.default.createDirectory(at: wsB.appendingPathComponent("attachments"), withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(at: wsB.appendingPathComponent("attachments/\(second.id)"), withDestinationURL: outside)
+        store.deliver([second], to: wsB)
+        try expectEqual(try FileManager.default.contentsOfDirectory(atPath: outside.path), [], "nothing written through the note's link")
+        try expectEqual(store.deliveredCopies(noteID: second.id), [], "nothing recorded")
+
+        // A workspace that is itself reached through a link still works.
+        let real = root.appendingPathComponent("real", isDirectory: true)
+        try FileManager.default.createDirectory(at: real, withIntermediateDirectories: true)
+        let linked = root.appendingPathComponent("linked")
+        try FileManager.default.createSymbolicLink(at: linked, withDestinationURL: real)
+        store.deliver([second], to: linked)
+        try expectEqual(store.deliveredCopies(noteID: second.id).count, 1, "delivered and recorded")
+        try expect(FileManager.default.fileExists(atPath: real.appendingPathComponent("attachments/\(second.id)/a.txt").path), "in the real folder")
+    },
 ]

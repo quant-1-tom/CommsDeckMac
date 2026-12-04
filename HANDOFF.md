@@ -62,13 +62,25 @@ scripts/
   to 32 KB are also quoted in the prompt, so an agent without file tools can review them. Limits: 10 files,
   25 MB each, regular files only (links and Finder aliases are refused, and a link found in the store is
   never read or copied). Each file the app copies into a workspace is recorded in
-  `attachments/<noteID>/.delivered` as its file number and real path (links resolved). A copy counts only once
+  `attachments/<noteID>/.delivered` as its file number and real path (links resolved). Nothing is copied when
+  `attachments` or the note's folder in the workspace is a link. A copy counts only once
   the record is written; if that fails the copy is taken back. Deleting the note or Start over removes a
   recorded file only if its folder still resolves to the same real path and the same file is there, then
   `rmdir`s the folder (empty only). An agent's own files, a file that replaced the copy, and anything behind a
   link are left alone. A copy that cannot be removed stays recorded; Start over then keeps the attachment store
   so it can be retried. Records are changed under one lock in the app process. A narrow race remains between
   the check and the removal, since macOS has no unlink-by-file-number.
+- `CommsDeckCore/Subagents.swift`: sub-agents. A reply may end with `[[subagent: seat]]` blocks (any of
+  claude, codex, grok, its own kind included). `SubagentHub` runs them at the same time, each as a fresh,
+  one-off turn of that agent (`runSubagentTurn` on each dispatcher) in its own empty folder,
+  `agents/subagent-runs/<runID>/`, removed afterwards; never the target's workspace. Claude Code runs it with
+  `--no-session-persistence` and Codex with `exec --ephemeral`; the Grok CLI has no such option, so Grok
+  keeps its own record (the app never resumes it). The caller is then resumed by the id of the conversation
+  that just answered (never a saved one; with no id it is not asked again) and writes the real reply. Nothing a sub-agent says is posted. Rules: both
+  agents need the Sub-agents switch; the sub-agent gets the intersection of both agents' tools, without
+  memory or sub-agents (one level); at most 3 per reply across rounds. Runs are recorded in `subagents/`
+  (blocked for agents, cleared by Start over) and listed under the caller in the sidebar for 10 minutes
+  after they finish. The CLIs' own sub-agent tools stay removed, so every sub-agent goes through the app.
 - `CommsDeckCore/AgentWorkspace.swift`: the folder Grok works in (default or the owner's choice).
 - `CommsDeck/DeckViewModel.swift`: owns the mailbox, both turn models, and the accounts.
 - `CommsDeck/AccountsScreen.swift`: one collapsible card per agent (sign-in, tools, folder, reasoning).
@@ -79,7 +91,7 @@ scripts/
 All under `~/Library/Application Support/CommsDeck` (override with `COMMS_DECK_HOME`):
 `inbox/`, `delivered/`, `log/messages.jsonl`, `log/events.jsonl`, `seats/<seat>.json`,
 `config/tools/<seat>.json`, `config/sessions/<seat>.json`, `config/workspace-grok.txt`,
-`reasoning/<noteID>.json`, `attachments/<noteID>/`, `agents/<seat>/workspace/`, and the CLI homes `grok/` and `codex/`.
+`reasoning/<noteID>.json`, `attachments/<noteID>/`, `subagents/<runID>.json`, `agents/<seat>/workspace/`, and the CLI homes `grok/` and `codex/`.
 
 ## Version and reset
 
@@ -113,7 +125,7 @@ reaches agents on their next message. Folder paths are included only for agents 
 
 ```sh
 swift build --disable-sandbox                       # add --disable-sandbox when run inside another sandbox
-.build/debug/CommsDeckSelfTest                      # expect "N passed, 0 failed" (209 at last count)
+.build/debug/CommsDeckSelfTest                      # expect "N passed, 0 failed" (218 at last count)
 SWIFTPM_FLAGS="--disable-sandbox" scripts/make-app.sh
 SWIFTPM_FLAGS="--disable-sandbox" scripts/build-release.sh
 ```
@@ -167,7 +179,7 @@ Overrides used by the self-checks: `COMMS_DECK_HOME`, `COMMS_DECK_GROK_HOME`, `C
 7. **Update path not run against a published release.** The engine is checked with real `hdiutil` and a
    local release feed (install, checksum refusal, untrusted links). The live GitHub feed and a real download
    need a release newer than the running app.
-   **Not checked visually.** Includes the attach button, file chips and drag-and-drop in the composer. No one has looked at the window since the Accounts changes, and the whole
+   **Not checked visually.** Includes the sub-agent rows under each agent in the sidebar, and the attach button, file chips and drag-and-drop in the composer. No one has looked at the window since the Accounts changes, and the whole
    GitHub screen has only been compiled, never seen. Screen Recording permission was not available to
    take a screenshot. Check layout, the diff colours, and the Changes / History / Branches / PRs tabs first.
 8. **Not signed or notarized.** The download needs the first-open steps in the README.
@@ -187,5 +199,12 @@ Overrides used by the self-checks: `COMMS_DECK_HOME`, `COMMS_DECK_GROK_HOME`, `C
     read the keychain. The self-checks cover the arguments, the profile file and PATH. Nobody has checked
     that gh can read its keychain token inside Codex's sandbox, or that Grok runs `gh` through Bash.
     Check both by turning the switch on and asking each agent for `gh auth status`.
+15. **Sub-agents not run against the real CLIs.** Checked with a fake Claude Code end to end and fake
+    executors for the hub. A real Codex or Grok sub-agent turn, and a real caller resuming, have not run.
+    A sub-agent's reasoning is not kept in the caller's trace; the sidebar row's tooltip shows its first line.
+16. **Agents' workspaces are not walled off from each other.** Codex's sandbox blocks the app's message
+    folders and other CLIs' sign-ins, not `agents/<other seat>/`, and Claude Code and Grok have no file
+    sandbox. An agent with Read files can open another agent's workspace, including attachments delivered
+    there. Sub-agents no longer add a route (they use their own empty folder), but the direct one remains.
 14. **GitHub sign-in is shared with agents.** An agent with shell access can use it. A narrower token or a
     separate machine account would be safer; not built.

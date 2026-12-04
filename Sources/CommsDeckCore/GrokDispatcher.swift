@@ -52,10 +52,13 @@ extension GrokDispatcher: SeatTurnDispatcher {
     public var seatID: String { Self.seat }
 }
 
-public final class GrokDispatcher: @unchecked Sendable {
+public final class GrokDispatcher: SubagentExecutor, @unchecked Sendable {
 
     /// The seat this dispatcher serves.
     public static let seat = "grok"
+
+    /// Runs the sub-agents a reply asks for. Set once by the app; `nil` turns them off.
+    public var subagentHub: SubagentHub?
 
     /// A reply longer than this is cut, so one runaway answer cannot flood the feed.
     public static let maxReplyCharacters = 20_000
@@ -157,9 +160,26 @@ public final class GrokDispatcher: @unchecked Sendable {
 
         switch result {
         case .reply(let rawText, let sessionID, var trace):
-            let extracted = VersionChange.extractTag(from: rawText)
-            if let suggested = extracted.change { try? VersionChangeStore(root: mailbox.root).save(suggested) }
             try? sessions.save(sessionID: sessionID, seat: Self.seat)
+            // Continue the conversation that just answered, by its id, never a saved one.
+            var active = sessionID
+            let finalText = Subagents.resolve(
+                reply: rawText, caller: Self.seat, callerPolicy: briefing.policy, hub: subagentHub
+            ) { message in
+                let request = GrokTurnRequest(
+                    prompt: message, rules: briefing.rules(), sessionID: active, isNewSession: false,
+                    workspace: self.workspace, policy: briefing.policy
+                )
+                let timeout = self.turnTimeout ?? ReplyTimeLimit.seconds(root: self.mailbox.root)
+                if case .reply(let text, let next, _) = self.cli.runTurn(request, timeout: timeout, onProgress: onProgress) {
+                    active = next
+                    try? self.sessions.save(sessionID: next, seat: Self.seat)
+                    return text
+                }
+                return nil
+            }
+            let extracted = VersionChange.extractTag(from: finalText)
+            if let suggested = extracted.change { try? VersionChangeStore(root: mailbox.root).save(suggested) }
             trace.seconds = Date().timeIntervalSince(turnStarted)
             let plan = AgentNotes.plan(
                 text: extracted.text,
@@ -185,6 +205,26 @@ public final class GrokDispatcher: @unchecked Sendable {
             _ = try? mailbox.send(from: Self.seat, to: target, text: notice)
             _ = try? mailbox.updateSeatState(for: Self.seat, presence: .idle, statusText: .some("Last turn failed"))
             return .failed(message)
+        }
+    }
+
+    /// One fresh Grok turn for another agent, in its own empty folder. Grok's saved
+    /// conversation is not used or changed; the Grok CLI keeps its own record of the turn.
+    public func runSubagentTurn(task: String, caller: String, policy: AgentToolPolicy, workspace scratch: URL) -> Result<String, SubagentFailure> {
+        var briefing = makeBriefing()
+        briefing.policy = policy
+        briefing.workspacePath = scratch.path
+        let request = GrokTurnRequest(
+            prompt: briefing.subagentPrompt(task: task, caller: caller),
+            rules: briefing.subagentRules(caller: caller),
+            sessionID: UUID().uuidString.lowercased(),
+            isNewSession: true,
+            workspace: scratch,
+            policy: policy
+        )
+        switch cli.runTurn(request, timeout: turnTimeout ?? ReplyTimeLimit.seconds(root: mailbox.root), onProgress: nil) {
+        case .reply(let text, _, _): return .success(text)
+        case .failed(let message, _): return .failure(SubagentFailure(message))
         }
     }
 

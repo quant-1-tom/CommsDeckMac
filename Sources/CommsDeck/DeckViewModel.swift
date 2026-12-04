@@ -331,6 +331,11 @@ final class DeckViewModel: ObservableObject {
     /// Live operational snapshots for every agent seat.
     @Published private(set) var seatSnapshots: [SeatSnapshot] = []
 
+    /// Sub-agent runs to list under the agent that started them, by that agent's seat id.
+    @Published private(set) var subagentsByParent: [String: [SubagentRun]] = [:]
+
+    private let subagentRuns: SubagentRunStore
+
     /// Pending notes addressed to `owner`.
     @Published private(set) var ownerPendingCount: Int = 0
 
@@ -458,9 +463,21 @@ final class DeckViewModel: ObservableObject {
         self.githubAccounts = AccountsModel(cli: GitHubCLI.appOwned())
         self.github = GitHubModel(root: mailbox.root)
         self.github.start()
-        self.grok = AgentTurnModel(mailbox: mailbox, dispatcher: GrokDispatcher(mailbox: mailbox, cli: grokCLI))
-        self.codex = AgentTurnModel(mailbox: mailbox, dispatcher: CodexDispatcher(mailbox: mailbox, cli: codexCLI))
-        self.claude = AgentTurnModel(mailbox: mailbox, dispatcher: ClaudeDispatcher(mailbox: mailbox, cli: claudeCLI))
+        // Every agent can be a sub-agent of any other, through one hub.
+        let hub = SubagentHub(root: mailbox.root)
+        let grokDispatcher = GrokDispatcher(mailbox: mailbox, cli: grokCLI)
+        let codexDispatcher = CodexDispatcher(mailbox: mailbox, cli: codexCLI)
+        let claudeDispatcher = ClaudeDispatcher(mailbox: mailbox, cli: claudeCLI)
+        grokDispatcher.subagentHub = hub
+        codexDispatcher.subagentHub = hub
+        claudeDispatcher.subagentHub = hub
+        hub.register(grokDispatcher)
+        hub.register(codexDispatcher)
+        hub.register(claudeDispatcher)
+        self.subagentRuns = SubagentRunStore(root: mailbox.root)
+        self.grok = AgentTurnModel(mailbox: mailbox, dispatcher: grokDispatcher)
+        self.codex = AgentTurnModel(mailbox: mailbox, dispatcher: codexDispatcher)
+        self.claude = AgentTurnModel(mailbox: mailbox, dispatcher: claudeDispatcher)
         let taskStore = CommsTaskStore(root: mailbox.root)
         self.taskStore = taskStore
         self.tasks = taskStore.load()
@@ -574,6 +591,11 @@ final class DeckViewModel: ObservableObject {
             agentDrag = nil
         }
         ownerPendingCount = mailbox.pendingCount(for: Seats.owner)
+
+        let runs = Dictionary(grouping: subagentRuns.visibleRuns(), by: \.parent)
+        if runs != subagentsByParent {
+            subagentsByParent = runs
+        }
 
         // Which replies have reasoning to show. Cheap, since it only lists a folder.
         let traceIDs = traces.noteIDs()
