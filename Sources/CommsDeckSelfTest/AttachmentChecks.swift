@@ -193,4 +193,144 @@ let attachmentChecks: [Check] = [
         try expect(FileManager.default.fileExists(atPath: keep.path), "other files in the workspace are kept")
         try expect(FileManager.default.fileExists(atPath: file.path), "the original is untouched")
     },
+
+    Check(name: "attachments: a delete removes only files the app delivered, and retries one it could not remove") {
+        let root = attachmentTempRoot()
+        defer {
+            // Undo the read-only folder below so the temporary folder can go.
+            try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: root.appendingPathComponent("b").path)
+            try? FileManager.default.removeItem(at: root)
+        }
+        let source = root.appendingPathComponent("source", isDirectory: true)
+        let file = try makeFile("a.txt", in: source, contents: "x")
+        let mailbox = Mailbox(root: root.appendingPathComponent("app"))
+        let store = AttachmentStore(root: mailbox.root)
+        let wsA = root.appendingPathComponent("a", isDirectory: true)
+        let wsB = root.appendingPathComponent("b", isDirectory: true)
+
+        let note = try mailbox.send(from: "owner", to: "grok+codex", text: "x", attachments: [file])
+        store.deliver([note], to: wsA)
+        store.deliver([note], to: wsB)
+        try expectEqual(store.deliveredCopies(noteID: note.id).count, 2, "both deliveries recorded")
+        let copyA = AttachmentStore.workspaceFile(note.attachments[0], noteID: note.id, workspace: wsA)
+        let agentFile = try makeFile("review.md", in: copyA.deletingLastPathComponent(), contents: "notes")
+
+        // Workspace b's note folder cannot be changed, so its copy cannot be removed yet.
+        let lockedFolder = AttachmentStore.workspaceFile(note.attachments[0], noteID: note.id, workspace: wsB).deletingLastPathComponent()
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: lockedFolder.path)
+        try mailbox.deleteNote(id: note.id)
+        try expect(!FileManager.default.fileExists(atPath: copyA.path), "delivered copy removed")
+        try expect(FileManager.default.fileExists(atPath: agentFile.path), "the agent's own file is kept")
+        try expectEqual(store.deliveredCopies(noteID: note.id).map { URL(fileURLWithPath: $0.path).lastPathComponent }, ["a.txt"], "the failed copy stays recorded")
+        try expect(store.file(note.attachments[0], noteID: note.id).map { FileManager.default.fileExists(atPath: $0.path) } == false, "the app's copy is gone")
+
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: lockedFolder.path)
+        try expectEqual(try store.removeAll(), AttachmentStore.RemovalSummary(notes: 1, complete: true), "Start over retries it")
+        try expect(!FileManager.default.fileExists(atPath: lockedFolder.path), "now removed, with its empty folder")
+        try expect(!FileManager.default.fileExists(atPath: store.folder(for: note.id)!.path), "and the record")
+    },
+
+    Check(name: "attachments: a file already in the agent's folder is not overwritten or claimed") {
+        let root = attachmentTempRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = try makeFile("a.txt", in: root.appendingPathComponent("source"), contents: "new")
+        let mailbox = Mailbox(root: root.appendingPathComponent("app"))
+        let store = AttachmentStore(root: mailbox.root)
+        let ws = root.appendingPathComponent("ws", isDirectory: true)
+        let note = try mailbox.send(from: "owner", to: "grok", text: "x", attachments: [file])
+        let target = AttachmentStore.workspaceFile(note.attachments[0], noteID: note.id, workspace: ws)
+        _ = try makeFile("a.txt", in: target.deletingLastPathComponent(), contents: "theirs")
+        store.deliver([note], to: ws)
+        try expectEqual(try String(contentsOf: target, encoding: .utf8), "theirs", "not overwritten")
+        try expectEqual(store.deliveredCopies(noteID: note.id), [], "not recorded")
+        try mailbox.deleteNote(id: note.id)
+        try expect(FileManager.default.fileExists(atPath: target.path), "not removed")
+    },
+
+    Check(name: "attachments: a Finder alias is refused, and a record cannot point a delete elsewhere") {
+        let root = attachmentTempRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let source = root.appendingPathComponent("source", isDirectory: true)
+        let original = try makeFile("real.txt", in: source, contents: "x")
+        let alias = source.appendingPathComponent("real alias")
+        let bookmark = try original.bookmarkData(options: .suitableForBookmarkFile, includingResourceValuesForKeys: nil, relativeTo: nil)
+        try URL.writeBookmarkData(bookmark, to: alias)
+        try expectThrows(AttachmentError.link(name: "real alias"), "alias refused") {
+            try AttachmentStore.validate([alias])
+        }
+
+        try expect(AttachmentStore.isDeliveredCopyPath(URL(fileURLWithPath: "/w/attachments/1-2/a.txt"), noteID: "1-2"), "a real copy path")
+        try expect(!AttachmentStore.isDeliveredCopyPath(URL(fileURLWithPath: "/w/project/a.txt"), noteID: "1-2"), "elsewhere refused")
+        try expect(!AttachmentStore.isDeliveredCopyPath(URL(fileURLWithPath: "/w/attachments/9-9/a.txt"), noteID: "1-2"), "another note refused")
+        try expect(!AttachmentStore.isDeliveredCopyPath(URL(fileURLWithPath: "/w/attachments/1-2/.git"), noteID: "1-2"), "unsafe name refused")
+    },
+
+    Check(name: "attachments: a delete leaves a file that replaced the delivered one, and never follows a linked folder") {
+        let root = attachmentTempRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = try makeFile("a.txt", in: root.appendingPathComponent("source"), contents: "x")
+        let mailbox = Mailbox(root: root.appendingPathComponent("app"))
+        let store = AttachmentStore(root: mailbox.root)
+
+        // Replaced: the agent deleted the copy and wrote its own file under the same name.
+        let ws = root.appendingPathComponent("ws", isDirectory: true)
+        let first = try mailbox.send(from: "owner", to: "grok", text: "x", attachments: [file])
+        store.deliver([first], to: ws)
+        let copy = AttachmentStore.workspaceFile(first.attachments[0], noteID: first.id, workspace: ws)
+        try FileManager.default.removeItem(at: copy)
+        try "agent's work".write(to: copy, atomically: false, encoding: .utf8)
+        try mailbox.deleteNote(id: first.id)
+        try expectEqual(try String(contentsOf: copy, encoding: .utf8), "agent's work", "replacement kept")
+
+        // Linked folder: the note's folder in the workspace is swapped for a link elsewhere.
+        let elsewhere = root.appendingPathComponent("elsewhere", isDirectory: true)
+        let second = try mailbox.send(from: "owner", to: "grok", text: "x", attachments: [file])
+        store.deliver([second], to: ws)
+        let noteFolder = AttachmentStore.workspaceFile(second.attachments[0], noteID: second.id, workspace: ws).deletingLastPathComponent()
+        let victim = try makeFile("a.txt", in: elsewhere, contents: "precious")
+        try FileManager.default.removeItem(at: noteFolder)
+        try FileManager.default.createSymbolicLink(at: noteFolder, withDestinationURL: elsewhere)
+        try mailbox.deleteNote(id: second.id)
+        try expect(FileManager.default.fileExists(atPath: victim.path), "nothing removed through the link")
+        try expect(store.folder(for: second.id).map { FileManager.default.fileExists(atPath: $0.path) } == false, "the note's store is gone")
+    },
+
+    Check(name: "attachments: Start over keeps the store when a delivered copy could not be removed") {
+        let root = attachmentTempRoot()
+        let ws = root.appendingPathComponent("ws", isDirectory: true)
+        let mailbox = Mailbox(root: root.appendingPathComponent("app"))
+        let file = try makeFile("a.txt", in: root.appendingPathComponent("source"), contents: "x")
+        let note = try mailbox.send(from: "owner", to: "grok", text: "x", attachments: [file])
+        let store = AttachmentStore(root: mailbox.root)
+        store.deliver([note], to: ws)
+        let noteFolder = AttachmentStore.workspaceFile(note.attachments[0], noteID: note.id, workspace: ws).deletingLastPathComponent()
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: noteFolder.path)
+            try? FileManager.default.removeItem(at: root)
+        }
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: noteFolder.path)
+        let removed = try AppReset.run(root: mailbox.root)
+        try expect(!removed.contains(AttachmentStore.folderName), "attachments not cleared")
+        try expectEqual(store.deliveredCopies(noteID: note.id).count, 1, "the record survives for a retry")
+        try expect(removed.contains("log"), "the rest of Start over still ran")
+    },
+
+    Check(name: "attachments: a copy whose record cannot be written is taken back") {
+        let root = attachmentTempRoot()
+        let mailbox = Mailbox(root: root.appendingPathComponent("app"))
+        let file = try makeFile("a.txt", in: root.appendingPathComponent("source"), contents: "x")
+        let note = try mailbox.send(from: "owner", to: "grok", text: "x", attachments: [file])
+        let store = AttachmentStore(root: mailbox.root)
+        let storeFolder = try expectNotNil(store.folder(for: note.id), "folder")
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: storeFolder.path)
+            try? FileManager.default.removeItem(at: root)
+        }
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: storeFolder.path)
+        let ws = root.appendingPathComponent("ws", isDirectory: true)
+        store.deliver([note], to: ws)
+        let copy = AttachmentStore.workspaceFile(note.attachments[0], noteID: note.id, workspace: ws)
+        try expect(!FileManager.default.fileExists(atPath: copy.path), "unrecorded copy removed")
+        try expectEqual(store.deliveredCopies(noteID: note.id), [], "nothing recorded")
+    },
 ]

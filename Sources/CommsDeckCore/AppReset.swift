@@ -31,8 +31,10 @@ public enum AppReset {
     public static func run(root: URL, fileManager: FileManager = .default) throws -> [String] {
         var removed: [String] = []
         // Copies delivered to agents' workspaces, including a workspace outside this folder.
-        try AttachmentStore(root: root, fileManager: fileManager).removeAll()
+        // If some could not be removed, the attachment store keeps their records for a retry.
+        let attachments = try AttachmentStore(root: root, fileManager: fileManager).removeAll()
         for item in removedItems {
+            if item == AttachmentStore.folderName, !attachments.complete { continue }
             let url = root.appendingPathComponent(item)
             guard fileManager.fileExists(atPath: url.path) else { continue }
             try fileManager.removeItem(at: url)

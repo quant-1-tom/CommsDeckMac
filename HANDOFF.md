@@ -60,9 +60,15 @@ scripts/
   folders. When an agent with Read files on takes the note, the files are copied to
   `<workspace>/attachments/<noteID>/` (with a `.gitignore`), and the prompt gives that path. Text files up
   to 32 KB are also quoted in the prompt, so an agent without file tools can review them. Limits: 10 files,
-  25 MB each, regular files only (links and aliases are refused, and a link found in the store is never
-  read or copied). Each delivery is recorded in `attachments/<noteID>/.delivered`, so deleting the note or
-  Start over removes the app's copy and every delivered copy, including in a custom Grok folder.
+  25 MB each, regular files only (links and Finder aliases are refused, and a link found in the store is
+  never read or copied). Each file the app copies into a workspace is recorded in
+  `attachments/<noteID>/.delivered` as its file number and real path (links resolved). A copy counts only once
+  the record is written; if that fails the copy is taken back. Deleting the note or Start over removes a
+  recorded file only if its folder still resolves to the same real path and the same file is there, then
+  `rmdir`s the folder (empty only). An agent's own files, a file that replaced the copy, and anything behind a
+  link are left alone. A copy that cannot be removed stays recorded; Start over then keeps the attachment store
+  so it can be retried. Records are changed under one lock in the app process. A narrow race remains between
+  the check and the removal, since macOS has no unlink-by-file-number.
 - `CommsDeckCore/AgentWorkspace.swift`: the folder Grok works in (default or the owner's choice).
 - `CommsDeck/DeckViewModel.swift`: owns the mailbox, both turn models, and the accounts.
 - `CommsDeck/AccountsScreen.swift`: one collapsible card per agent (sign-in, tools, folder, reasoning).
@@ -107,7 +113,7 @@ reaches agents on their next message. Folder paths are included only for agents 
 
 ```sh
 swift build --disable-sandbox                       # add --disable-sandbox when run inside another sandbox
-.build/debug/CommsDeckSelfTest                      # expect "N passed, 0 failed" (203 at last count)
+.build/debug/CommsDeckSelfTest                      # expect "N passed, 0 failed" (209 at last count)
 SWIFTPM_FLAGS="--disable-sandbox" scripts/make-app.sh
 SWIFTPM_FLAGS="--disable-sandbox" scripts/build-release.sh
 ```

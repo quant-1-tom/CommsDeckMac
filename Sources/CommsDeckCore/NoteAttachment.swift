@@ -11,8 +11,9 @@
 //  to it. Small text files are also quoted in the prompt, so an agent without file tools
 //  can still review them.
 //
-//  Only regular files are accepted, never links. Deleting a note, or Start over, removes the
-//  app's copy and every copy it delivered, using the list kept in `.delivered`.
+//  Only regular files are accepted, never links or Finder aliases. Deleting a note, or Start
+//  over, removes the app's copy and each file it delivered, from the list kept in `.delivered`.
+//  Files an agent added next to them are kept.
 //
 
 import Foundation
@@ -104,6 +105,10 @@ public struct AttachmentStore {
             let type = attributes[.type] as? FileAttributeType
             if type == .typeSymbolicLink { throw AttachmentError.link(name: name) }
             guard type == .typeRegular else { throw AttachmentError.notAFile(name: name) }
+            // A Finder alias is a regular file that points elsewhere.
+            if (try? url.resourceValues(forKeys: [.isAliasFileKey]))?.isAliasFile == true {
+                throw AttachmentError.link(name: name)
+            }
             let size = (attributes[.size] as? NSNumber)?.int64Value ?? 0
             guard size <= maxFileBytes else { throw AttachmentError.tooLarge(name: name, limit: maxFileBytes) }
         }
@@ -137,54 +142,133 @@ public struct AttachmentStore {
         return saved
     }
 
-    /// Removes one note's files: the app's copy and every copy delivered to an agent's
-    /// workspace. Returns whether there were any.
+    /// Serializes changes to delivery records, so two agents taking the same note, or a
+    /// delete during a delivery, cannot lose an entry.
+    private static let recordLock = NSLock()
+
+    /// One file the app copied into a workspace: its real path (no links in it) and its
+    /// file number, so a file put in its place later is never mistaken for it.
+    public struct DeliveredCopy: Equatable, Sendable {
+        public let path: String
+        public let fileNumber: UInt64
+    }
+
+    /// What a cleanup left behind.
+    public struct RemovalSummary: Equatable, Sendable {
+        /// Notes that had files.
+        public var notes: Int
+        /// Whether every delivered copy was dealt with. When false, the records of what is
+        /// left are kept so a later delete or Start over can try again.
+        public var complete: Bool
+
+        public init(notes: Int, complete: Bool) {
+            self.notes = notes
+            self.complete = complete
+        }
+    }
+
+    /// Removes one note's files: the app's copy, and each file it delivered to an agent's
+    /// workspace. Only the very files the app created are removed: a recorded path whose
+    /// folder now resolves elsewhere (for example through a link), or that holds a
+    /// different file, is left alone and forgotten. The note's folder in the workspace is
+    /// removed only if empty. A copy that cannot be removed keeps its entry, and the record
+    /// is kept, so a later delete or Start over tries again. Returns whether there was anything.
     @discardableResult
     public func remove(noteID: String) throws -> Bool {
-        guard let folder = folder(for: noteID), fileManager.fileExists(atPath: folder.path) else { return false }
-        for workspace in deliveredWorkspaces(noteID: noteID) {
-            let copies = workspace.appendingPathComponent(Self.folderName, isDirectory: true)
-                .appendingPathComponent(noteID, isDirectory: true)
-            if fileManager.fileExists(atPath: copies.path) { try? fileManager.removeItem(at: copies) }
+        try removeNote(noteID).existed
+    }
+
+    private func removeNote(_ noteID: String) throws -> (existed: Bool, complete: Bool) {
+        guard let folder = folder(for: noteID), fileManager.fileExists(atPath: folder.path) else { return (false, true) }
+        Self.recordLock.lock()
+        defer { Self.recordLock.unlock() }
+
+        var failed: [DeliveredCopy] = []
+        for copy in deliveredCopies(noteID: noteID) {
+            let url = URL(fileURLWithPath: copy.path)
+            let parent = url.deletingLastPathComponent().path
+            // The folder must still be the one the copy was made in, reached without any link.
+            guard Self.isDeliveredCopyPath(url, noteID: noteID), Self.realPath(parent) == parent else { continue }
+            switch Self.fileIdentity(copy.path) {
+            case .some(let number) where number == copy.fileNumber:
+                if Darwin.unlink(copy.path) != 0 { failed.append(copy); continue }
+            default:
+                break   // already gone, or something else is there now: not the app's to remove
+            }
+            _ = Darwin.rmdir(parent)   // removes the folder only when it is empty
         }
-        try fileManager.removeItem(at: folder)
-        return true
+
+        if failed.isEmpty {
+            try fileManager.removeItem(at: folder)
+            return (true, true)
+        }
+        try writeRecord(failed, noteID: noteID)
+        for name in (try? fileManager.contentsOfDirectory(atPath: folder.path)) ?? [] where name != ".delivered" {
+            try? fileManager.removeItem(at: folder.appendingPathComponent(name))
+        }
+        return (true, false)
     }
 
     /// Removes every note's files and their delivered copies, for Start over. Each note
-    /// folder is named, not matched with a wildcard. Returns how many notes had files.
+    /// folder is named, not matched with a wildcard.
     @discardableResult
-    public func removeAll() throws -> Int {
+    public func removeAll() throws -> RemovalSummary {
         let base = root.appendingPathComponent(Self.folderName, isDirectory: true)
         let ids = ((try? fileManager.contentsOfDirectory(atPath: base.path)) ?? [])
             .filter { TurnTraceStore.isSafeNoteID($0) }
-        var count = 0
+        var summary = RemovalSummary(notes: 0, complete: true)
         for id in ids {
-            if try remove(noteID: id) { count += 1 }
+            let result = try removeNote(id)
+            if result.existed { summary.notes += 1 }
+            if !result.complete { summary.complete = false }
         }
-        return count
+        return summary
     }
 
-    /// The record of which workspaces have copies of a note's files. Its name starts with a
-    /// dot, so it can never collide with an attached file.
+    /// The record of the files the app copied into workspaces for a note: one
+    /// `<file number> <path>` a line. Its name starts with a dot, so it can never collide
+    /// with an attached file.
     private func deliveryRecord(noteID: String) -> URL? {
         folder(for: noteID)?.appendingPathComponent(".delivered")
     }
 
-    /// Workspaces the note's files were copied to.
-    func deliveredWorkspaces(noteID: String) -> [URL] {
+    /// Files the app copied into workspaces for the note.
+    public func deliveredCopies(noteID: String) -> [DeliveredCopy] {
         guard let record = deliveryRecord(noteID: noteID),
               let text = try? String(contentsOf: record, encoding: .utf8) else { return [] }
-        return text.split(separator: "\n").map { URL(fileURLWithPath: String($0), isDirectory: true) }
+        return text.split(separator: "\n").compactMap { line in
+            guard let space = line.firstIndex(of: " "), let number = UInt64(line[..<space]) else { return nil }
+            return DeliveredCopy(path: String(line[line.index(after: space)...]), fileNumber: number)
+        }
     }
 
-    private func recordDelivery(noteID: String, workspace: URL) {
-        guard let record = deliveryRecord(noteID: noteID) else { return }
-        let path = workspace.standardizedFileURL.path
-        var paths = deliveredWorkspaces(noteID: noteID).map(\.path)
-        guard !paths.contains(path) else { return }
-        paths.append(path)
-        try? (paths.joined(separator: "\n") + "\n").write(to: record, atomically: true, encoding: .utf8)
+    private func writeRecord(_ copies: [DeliveredCopy], noteID: String) throws {
+        guard let record = deliveryRecord(noteID: noteID) else { throw CocoaError(.fileWriteInvalidFileName) }
+        let text = copies.map { "\($0.fileNumber) \($0.path)" }.joined(separator: "\n") + "\n"
+        try text.write(to: record, atomically: true, encoding: .utf8)
+    }
+
+    /// The path with every link resolved, or `nil` if it does not exist.
+    static func realPath(_ path: String) -> String? {
+        guard let resolved = Darwin.realpath(path, nil) else { return nil }
+        defer { free(resolved) }
+        return String(cString: resolved)
+    }
+
+    /// The file number of a regular file at `path`, not following a link. `nil` for anything else.
+    static func fileIdentity(_ path: String) -> UInt64? {
+        var info = stat()
+        guard Darwin.lstat(path, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG else { return nil }
+        return UInt64(info.st_ino)
+    }
+
+    /// Whether `url` has the shape of a delivered copy: `…/attachments/<noteID>/<safe name>`.
+    /// A record edited by hand cannot make a delete reach anything else.
+    public static func isDeliveredCopyPath(_ url: URL, noteID: String) -> Bool {
+        let parent = url.deletingLastPathComponent()
+        return isSafeName(url.lastPathComponent)
+            && parent.lastPathComponent == noteID
+            && parent.deletingLastPathComponent().lastPathComponent == folderName
     }
 
     /// Where an agent finds a note's files: `<workspace>/attachments/<noteID>/<name>`.
@@ -196,18 +280,35 @@ public struct AttachmentStore {
 
     /// Copies the files of `notes` into the agent's workspace. Call it only when the agent's
     /// file tools are on. The folder gets a `.gitignore`, so files attached to an agent
-    /// working in a repository never show up as changes. Files already there are kept.
+    /// working in a repository never show up as changes. Anything already at a target is
+    /// left alone. A copy counts as delivered only once it is recorded; if the record
+    /// cannot be written, the copy is taken back.
     public func deliver(_ notes: [Note], to workspace: URL) {
         let base = workspace.appendingPathComponent(Self.folderName, isDirectory: true)
         for note in notes where !note.attachments.isEmpty {
+            let noteFolder = base.appendingPathComponent(note.id, isDirectory: true)
+            try? fileManager.createDirectory(at: noteFolder, withIntermediateDirectories: true)
+            // Copies go to the folder's real path, so the record never goes through a link.
+            guard let realFolder = Self.realPath(noteFolder.path) else { continue }
             for attachment in note.attachments {
                 guard let source = file(attachment, noteID: note.id), isRegularFile(source) else { continue }
-                let target = Self.workspaceFile(attachment, noteID: note.id, workspace: workspace)
-                if fileManager.fileExists(atPath: target.path) { continue }
-                try? fileManager.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
-                recordDelivery(noteID: note.id, workspace: workspace)
-                try? fileManager.copyItem(at: source, to: target)
+                let target = realFolder + "/" + attachment.name
+                var info = stat()
+                if Darwin.lstat(target, &info) == 0 { continue }   // not the app's
+                Self.recordLock.lock()
+                defer { Self.recordLock.unlock() }
+                guard (try? fileManager.copyItem(atPath: source.path, toPath: target)) != nil,
+                      let number = Self.fileIdentity(target) else { continue }
+                var copies = deliveredCopies(noteID: note.id)
+                copies.append(DeliveredCopy(path: target, fileNumber: number))
+                do {
+                    try writeRecord(copies, noteID: note.id)
+                } catch {
+                    _ = Darwin.unlink(target)
+                    _ = Darwin.rmdir(realFolder)
+                }
             }
+            _ = Darwin.rmdir(noteFolder.path)   // nothing was delivered: leave no empty folder
             let ignore = base.appendingPathComponent(".gitignore")
             if !fileManager.fileExists(atPath: ignore.path) {
                 try? "# Files attached to notes in Comms Deck.\n*\n".write(to: ignore, atomically: true, encoding: .utf8)
