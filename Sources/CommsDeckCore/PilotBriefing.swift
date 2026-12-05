@@ -187,6 +187,7 @@ extension AgentBriefing {
            budget.maxSuborbitalsTotal > 0, let kind = kinds.contains("grok") ? "grok" : kinds.first {
             lines.append("- You can start up to \(budget.maxSuborbitalsPerOrbital) suborbitals, background agents that do parts of your task: `[[subagent: \(kind) as Lint]]` with the task under it, `[[subagent: Lint]]`, `[[close: Lint]]`. Suborbitals cannot start their own. If you start any, the answer from this turn is held as interim. You will be woken with their results in a later task. Your answer then goes to the pilot.")
             lines.append("- Available suborbital kinds: \(kinds.joined(separator: ", ")). The crew can have up to \(budget.maxSuborbitalsTotal) open suborbitals.")
+            lines.append("- Put `[[subagent:]]` and `[[close:]]` tags on their own lines at the end of the FINAL message of the turn, with the task under each start or follow-up tag. Never put a tag in text before a tool call: only the final message is parsed.")
         }
         lines.append("- You cannot message other agents. `[[to: …]]` is ignored.")
         if policy.isEnabled(.editFiles) {

@@ -28,6 +28,8 @@ Markdown links for file paths so the self-check can validate them.
   Grok, Codex, Claude, and Vibe each have one. Vibe's comes from `vibe-acp`'s
   `_account/read` (the monthly Vibe Code budget from Mistral's billing API) and
   says "Usage unavailable" when the account reports no budget.
+  [AccountUsagePanel.swift](Sources/CommsDeck/AccountUsagePanel.swift) shows plan windows
+  only, never context; [AccountUsageChecks.swift](Sources/CommsDeckSelfTest/AccountUsageChecks.swift) checks this.
 - **Vibe orbital** — After `feature/vibe-orbital` merges, `Sources/CommsDeckCore/VibeDispatcher.swift`
   handles signed-in notes and delegated turns, and `Sources/CommsDeckCore/VibeTurn.swift`
   runs the headless CLI. Both files are currently on the feature branch only.

@@ -4,6 +4,15 @@ import Foundation
 private let usageNow = Date(timeIntervalSince1970: 1_796_371_200)
 
 let accountUsageChecks: [Check] = [
+    Check(name: "account usage: panel shows plan usage only, no context") {
+        let root = URL(fileURLWithPath: FileManager.default.currentDirectoryPath, isDirectory: true)
+        let panel = try String(
+            contentsOf: root.appendingPathComponent("Sources/CommsDeck/AccountUsagePanel.swift"), encoding: .utf8)
+        // Context belongs on the crew cards; the Account usage panel shows plan windows only.
+        for marker in ["ContextUsage", "contextUsage", "contextRow", "Text(\"Context\")", "windowTokens", "usedTokens"] {
+            try expect(!panel.contains(marker), "AccountUsagePanel.swift still references \(marker)")
+        }
+    },
     Check(name: "account usage: Grok reports plan, window and pay-as-you-go spend") {
         let json = #"{"status":"ok","plan":"Premium","period":"weekly","usedPercent":91.41,"resetsAt":"2026-12-05T16:13:06Z","payAsYouGo":{"mode":"unlimited","usedCents":0},"partialFailure":null}"#
         let usage = GrokUsageSource.parse(data: Data(json.utf8), now: usageNow)
