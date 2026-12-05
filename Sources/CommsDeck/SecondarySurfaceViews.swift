@@ -227,7 +227,7 @@ struct SecondarySurfaceCenterView: View {
             if task.status == .done {
                 taskField("Outcome", task.outcome)
             } else {
-                taskField("Allocations", task.allocations?.joined(separator: "\n"))
+                taskAllocations(task.allocations ?? [])
                 taskField("Blockers", task.blockers)
                 taskField("Next step", task.nextStep)
             }
@@ -276,6 +276,64 @@ struct SecondarySurfaceCenterView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
+    }
+
+    /// The task's allocations, one line each: `Crew path: instructions`. When a crew member
+    /// is live with that path, the crew path opens their detail sheet — the same navigation
+    /// as the sidebar and the sub-agent activity cards.
+    @ViewBuilder
+    private func taskAllocations(_ allocations: [String]) -> some View {
+        if !allocations.isEmpty {
+            VStack(alignment: .leading, spacing: 3) {
+                Text("Allocations").font(.caption.weight(.semibold))
+                ForEach(Array(allocations.enumerated()), id: \.offset) { _, allocation in
+                    allocationRow(allocation)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func allocationRow(_ allocation: String) -> some View {
+        let trimmed = allocation.trimmingCharacters(in: .whitespacesAndNewlines)
+        let separator = trimmed.firstIndex(of: ":")
+        let crewPath = separator.map { String(trimmed[..<$0]) } ?? trimmed
+        let instructions = separator.map {
+            String(trimmed[trimmed.index(after: $0)...]).trimmingCharacters(in: .whitespaces)
+        } ?? ""
+        if let agent = crewMember(for: crewPath) {
+            Button {
+                model.selectedSubagentID = agent.id
+            } label: {
+                HStack(alignment: .firstTextBaseline, spacing: 5) {
+                    Image(systemName: "person.crop.circle")
+                        .font(.caption2)
+                        .foregroundStyle(DeckTheme.color(for: Seats.descriptor(for: agent.target).accent))
+                    Text(instructions.isEmpty ? crewPath : "\(crewPath): \(instructions)")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .multilineTextAlignment(.leading)
+                }
+            }
+            .buttonStyle(.plain)
+            .help("View \(agent.name)’s tasks and results")
+            .accessibilityLabel(Text(instructions.isEmpty
+                ? "Open \(agent.name)’s detail"
+                : "Open \(agent.name)’s detail: \(instructions)"))
+        } else {
+            Text(allocation)
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    /// The crew member whose live path matches an allocation's crew path.
+    private func crewMember(for path: String) -> Subagent? {
+        let wanted = path.trimmingCharacters(in: .whitespaces).lowercased()
+        guard !wanted.isEmpty else { return nil }
+        return taskSubagents.first { $0.path.lowercased() == wanted }
     }
 
     // MARK: - Flight Log

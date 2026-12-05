@@ -91,7 +91,14 @@ Markdown links for file paths so the self-check can validate them.
   turn without a verdict counts as Completed in the Flight Log) or blockers on
   FAILED or TIMEOUT, while the task's stage never moves — completing it stays the
   pilot's decision. CANCELLED, interim, suborbital, and duplicate results are
-  left untouched.
+  left untouched. A successful orbital launch starts work the other way:
+  [CommsTaskBoard.starting](Sources/CommsDeckCore/CommsTask.swift), applied in
+  [SubagentStore.recordFlight](Sources/CommsDeckCore/SubagentStore.swift), moves a
+  linked To do task to Doing with no model call — never to Completed. On the Tasks
+  board, [SecondarySurfaceViews.swift](Sources/CommsDeck/SecondarySurfaceViews.swift)
+  makes each allocation's crew path clickable: it opens the crew member's detail
+  sheet through `selectedSubagentID`, the same navigation the sidebar and sub-agent
+  activity cards use.
 - **Pilot handover** — [PilotPickerView.swift](Sources/CommsDeck/PilotPickerView.swift)
   displays the elected pilot and account roster. The view model elects the pilot
   automatically (`Sources/CommsDeck/DeckViewModel.swift:648` and

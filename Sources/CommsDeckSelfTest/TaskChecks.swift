@@ -127,4 +127,30 @@ let taskChecks: [Check] = [
                                                      in: [completed], updated: "b", outcome: "Repeat event.")
         try expectEqual(repeated, [completed], "a repeated PASSED event leaves a completed task alone")
     },
+
+    Check(name: "tasks: an orbital launch starts a linked To do task without completing it") {
+        let todo = CommsTask(id: "t1", title: "Patch", detail: "", holder: "claude", status: .todo, updated: "a")
+        var doing = CommsTask(id: "t2", title: "Review", detail: "", holder: "grok", status: .doing, updated: "a")
+        doing.blockers = "Kept"
+        var done = CommsTask(id: "t3", title: "Ship", detail: "", holder: "owner", status: .done, updated: "a")
+        done.outcome = "Already landed"
+        let tasks = [todo, doing, done]
+
+        let started = CommsTaskBoard.starting(todo.id, in: tasks, updated: "b")
+        try expectEqual(started[0].status, .doing, "the linked To do task moves to Doing")
+        try expectEqual(started[0].updated, "b", "the launch is stamped")
+        try expectEqual(started[0].holder, "claude", "the holder stays")
+        try expectEqual(started[1], doing, "a task already Doing is untouched")
+        try expectEqual(started[2], done, "a Completed task is untouched")
+        try expectEqual(started[1].blockers, "Kept", "other fields survive")
+
+        try expectEqual(CommsTaskBoard.starting(todo.id, in: started, updated: "c"), started,
+                        "a launch never completes a task: Doing and beyond stay")
+        try expectEqual(CommsTaskBoard.starting(done.id, in: tasks, updated: "c"), tasks,
+                        "a launch on a Completed task changes nothing")
+        try expectEqual(CommsTaskBoard.starting("missing", in: tasks, updated: "c"), tasks,
+                        "a launch without a link changes nothing")
+        try expectEqual(CommsTaskBoard.starting("", in: tasks, updated: "c"), tasks,
+                        "an empty link changes nothing")
+    },
 ]

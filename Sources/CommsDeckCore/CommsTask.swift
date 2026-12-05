@@ -97,6 +97,21 @@ public enum CommsTaskBoard {
         }
     }
 
+    /// Moves a linked To do task to Doing when its orbital launches: work has begun, so the
+    /// board shows it. A task already Doing or Completed is untouched, the holder and every
+    /// other task stay as they are, and a launch never completes a task — that stays the
+    /// pilot's decision.
+    public static func starting(_ id: String, in tasks: [CommsTask], updated: String) -> [CommsTask] {
+        guard !id.isEmpty else { return tasks }
+        return tasks.map { task in
+            guard task.id == id, task.status == .todo else { return task }
+            var started = task
+            started.status = .doing
+            started.updated = updated
+            return started
+        }
+    }
+
     /// Applies a recorded turn result to its board task without a model decision, while
     /// keeping the parent task open: a final PASSED result (or a successful turn that gave
     /// no verdict) records the outcome, FAILED or TIMEOUT records a blocker, and the stage

@@ -1281,4 +1281,44 @@ private let orbitChecks: [Check] = [
         try expect(runs.last?.endedWithoutReport == true, "the earlier report does not cover the unfinished follow-up")
         try expect(restarted.transcript(id: audit.id).isEmpty, "conversation is still deleted")
     },
+
+    Check(name: "orbitals: a successful launch moves the linked To do task to Doing") {
+        let root = subagentTempRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let queue = WorkQueue()
+        let crew = try makeCrew(root: root, queue: queue, codex: { _ in "Verified.\nPASSED" })
+        let store = CommsTaskStore(root: root)
+        let todo = CommsTask(id: "t-todo", title: "Patch parser", detail: "", holder: Seats.pilot,
+                             status: .todo, updated: "before")
+        let doing = CommsTask(id: "t-doing", title: "Already running", detail: "", holder: Seats.pilot,
+                              status: .doing, updated: "before")
+        let scoutTodo = CommsTask(id: "t-scout", title: "Check build", detail: "", holder: Seats.pilot,
+                                  status: .todo, updated: "before")
+        var linkedScout = scoutTodo
+        linkedScout.allocations = ["Scout: check the build"]
+        try store.save([todo, doing, linkedScout])
+
+        // Explicit Task ID link: the launch is recorded and the board moves at once, before
+        // the turn even runs.
+        _ = crew.hub.handle(reply: "[[subagent: codex as Audit]]\nTask ID: t-todo",
+                            caller: asPilot, callerPolicy: subagentsOn)
+        var board = store.load()
+        try expectEqual(board.first(where: { $0.id == todo.id })?.status, .doing,
+                        "the linked To do task moves to Doing at launch")
+        try expect(board.first(where: { $0.id == todo.id })?.updated != "before",
+                   "the launch is stamped on the assignment")
+        try expectEqual(board.first(where: { $0.id == doing.id }), doing,
+                        "a task already Doing is untouched")
+        try expectEqual(board.first(where: { $0.id == scoutTodo.id })?.status, .todo,
+                        "a task with no link to this launch is untouched")
+
+        // Allocation link: the crew path in the task's allocations resolves the task.
+        _ = crew.hub.handle(reply: "[[subagent: grok as Scout]]\nCheck the build.",
+                            caller: asPilot, callerPolicy: subagentsOn)
+        board = store.load()
+        try expectEqual(board.first(where: { $0.id == scoutTodo.id })?.status, .doing,
+                        "the allocation link also starts the task")
+        try expectEqual(board.first(where: { $0.id == todo.id })?.status, .doing,
+                        "the earlier launch's move stands")
+    },
 ]

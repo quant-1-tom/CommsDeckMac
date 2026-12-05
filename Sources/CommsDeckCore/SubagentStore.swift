@@ -785,6 +785,16 @@ public struct SubagentStore: Sendable {
                 status: current ? .accepted : .cancelled,
                 detail: current ? nil : "The agent was closed before launch."
             ))
+            // A successful orbital launch begins work on its linked board task: the linked
+            // To do item moves to Doing with no model call. A launch that did not happen
+            // (the agent was closed first) changes nothing, and the task is never completed
+            // here — that stays the pilot's decision.
+            if current, accepted.agent.parentRef == .pilot,
+               let taskID = memoryTaskID(for: accepted.task, agent: accepted.agent) {
+                _ = try? CommsTaskStore(root: root).update { tasks in
+                    CommsTaskBoard.starting(taskID, in: tasks, updated: Mailbox.timestamp(for: Date()))
+                }
+            }
         }
     }
 
