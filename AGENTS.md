@@ -5,9 +5,10 @@ self-check executable. [HANDOFF.md](HANDOFF.md) provides historical context.
 
 ## Where to work
 
-Use the shared clone and a worktree per orbital. From the shared clone, run
-`git worktree add ../wt-agent-map -b docs/agent-map`, substituting your own
-worktree and branch names. Make edits and run checks from your worktree.
+Use a worktree when the destination and the clone's Git metadata are both writable.
+From that clone, run `git worktree add ../wt-agent-map -b docs/agent-map main`,
+substituting your own names and base. Otherwise clone inside your assigned workspace.
+See `Sources/CommsDeckCore/Subagents.swift:590` and `Sources/CommsDeckCore/CodexSandbox.swift:75`.
 
 Update this map in the same change when behavior moves. Use repository-relative
 Markdown links for file paths so the self-check can validate them.
@@ -46,16 +47,21 @@ Markdown links for file paths so the self-check can validate them.
   the task by ID through the existing store. [TaskChecks.swift](Sources/CommsDeckSelfTest/TaskChecks.swift)
   covers both transitions with in-memory tasks on that branch.
 - **Pilot handover** — [PilotPickerView.swift](Sources/CommsDeck/PilotPickerView.swift)
-  exposes pilot selection. [Pilot.swift](Sources/CommsDeckCore/Pilot.swift)
-  persists the epoch and pending handover. The pilot dispatcher builds the
+  displays the elected pilot and account roster. The view model elects the pilot
+  automatically (`Sources/CommsDeck/DeckViewModel.swift:648` and
+  `Sources/CommsDeckCore/Pilot.swift:42`).
+  [Pilot.swift](Sources/CommsDeckCore/Pilot.swift) persists the epoch and pending
+  handover. The pilot dispatcher builds the
   handover through the pilot briefing with the adopted crew, tasks, waiting
   results, and recent pilot conversation. It consumes the pending handover after
   posting a successful reply if the epoch still matches. See
   [PilotChecks.swift](Sources/CommsDeckSelfTest/PilotChecks.swift) and
   [BriefingChecks.swift](Sources/CommsDeckSelfTest/BriefingChecks.swift).
 - **Self-checks** — From the worktree root outside the orbital sandbox, run
-  `swift build --disable-sandbox && .build/debug/CommsDeckSelfTest`. About 151 checks
-  fail inside the orbital sandbox with fixture permission errors.
+  `swift build --disable-sandbox && .build/debug/CommsDeckSelfTest`. The orbital
+  sandbox can block build metadata, temporary fixtures, and local Git writes.
+  See `HANDOFF.md:215`, `Sources/CommsDeckSelfTest/Harness.swift:96`, and
+  `Sources/CommsDeckSelfTest/GitChecks.swift:16`.
   The runner registers checks in
   [main.swift](Sources/CommsDeckSelfTest/main.swift) and assertions live in
   [Harness.swift](Sources/CommsDeckSelfTest/Harness.swift).
@@ -63,10 +69,15 @@ Markdown links for file paths so the self-check can validate them.
   Run without `--if-changed` to bypass the clean-commit cache.
 - **Version bumps** — [VERSION](VERSION) holds the marketing version.
   [VersionChange.swift](Sources/CommsDeckCore/VersionChange.swift) defines fix
-  (patch) and feature (minor) bumps. On an in-app push,
+  (patch) and feature (minor) bumps. On an in-app Push or Publish,
   [GitHubModel.swift](Sources/CommsDeck/GitHubModel.swift) calls
-  [GitRepository.swift](Sources/CommsDeckCore/GitRepository.swift) to commit the
-  bump, push, and publish the release for a GitHub remote.
+  [GitRepository.swift](Sources/CommsDeckCore/GitRepository.swift) to commit a
+  version bump before pushing when a valid version is present. An invalid version
+  stops the push. A repository without a version can still push. After a successful
+  versioned push to a GitHub remote, the app attempts a release. It attaches the
+  disk image and checksum if the executable release script builds them. Release
+  failures are reported after the push. See `Sources/CommsDeck/GitHubModel.swift:571`
+  and `Sources/CommsDeckCore/GitRepository.swift:124` and `:255`.
   [make-app.sh](scripts/make-app.sh) packages the app and sets the build number
   from the commit count. [build-release.sh](scripts/build-release.sh) makes the
   disk image and checksum. See [VersionChecks.swift](Sources/CommsDeckSelfTest/VersionChecks.swift).
@@ -98,5 +109,8 @@ Markdown links for file paths so the self-check can validate them.
 ## Conventions
 
 - Swift 5 language mode, SwiftPM tools 5.9, macOS 13 minimum. Core code has no UI imports.
-- New behaviour that can be tested offline gets a check in [Sources/CommsDeckSelfTest](Sources/CommsDeckSelfTest). Tests use a
-  fake CLI shell script in a temporary folder, never the real CLIs or the owner's data.
+- New behaviour that can be tested offline gets a check in [Sources/CommsDeckSelfTest](Sources/CommsDeckSelfTest).
+  Normal agent CLI checks use fakes and temporary fixtures. Other checks use local
+  Git and `hdiutil` on fixtures. Live modes are opt-in. See
+  `Sources/CommsDeckSelfTest/GitChecks.swift:16`, `Sources/CommsDeckSelfTest/UpdateChecks.swift:183`,
+  and `Sources/CommsDeckSelfTest/main.swift:13`.
