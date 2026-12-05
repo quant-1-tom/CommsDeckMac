@@ -299,6 +299,7 @@ public extension CodexCLI {
         _ request: CodexTurnRequest,
         timeout: TimeInterval = 300,
         cancellation: TurnCancellation? = nil,
+        onOutput: (([String]) -> Void)? = nil,
         onProgress: ((GrokTurnProgress) -> Void)? = nil
     ) -> CodexTurnResult {
         guard isInstalled else {
@@ -310,12 +311,13 @@ public extension CodexCLI {
             timeout: timeout,
             environment: request.policy.environment(gitHubBin: GitHubCLI.appOwned().home.appendingPathComponent("bin").path),
             cancellation: cancellation,
-            onStdoutLines: onProgress.map { report in
-                { lines in
+            onStdoutLines: onProgress != nil || onOutput != nil ? { lines in
+                onOutput?(lines)
+                if let onProgress {
                     for line in lines { CodexTurnParser.applyProgress(line: line, to: &progress) }
-                    report(progress)
+                    onProgress(progress)
                 }
-            }
+            } : nil
         )
         return Self.interpret(output, request: request, timeout: timeout)
     }

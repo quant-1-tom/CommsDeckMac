@@ -218,9 +218,10 @@ public extension GrokCLI {
         _ request: GrokTurnRequest,
         timeout: TimeInterval = 300,
         cancellation: TurnCancellation? = nil,
+        onOutput: (([String]) -> Void)? = nil,
         onProgress: ((GrokTurnProgress) -> Void)? = nil
     ) -> GrokTurnResult {
-        runTurn(request, timeout: timeout, cancellation: cancellation, onProgress: onProgress, onContextUsage: nil)
+        runTurn(request, timeout: timeout, cancellation: cancellation, onProgress: onProgress, onOutput: onOutput, onContextUsage: nil)
     }
 
     internal func runTurn(
@@ -228,6 +229,7 @@ public extension GrokCLI {
         timeout: TimeInterval,
         cancellation: TurnCancellation? = nil,
         onProgress: ((GrokTurnProgress) -> Void)?,
+        onOutput: (([String]) -> Void)? = nil,
         onContextUsage: ((ContextUsage?) -> Void)?
     ) -> GrokTurnResult {
         guard isInstalled else {
@@ -239,12 +241,13 @@ public extension GrokCLI {
             timeout: timeout,
             environment: request.policy.environment(gitHubBin: GitHubCLI.appOwned().home.appendingPathComponent("bin").path),
             cancellation: cancellation,
-            onStdoutLines: onProgress.map { report in
-                { lines in
+            onStdoutLines: onProgress != nil || onOutput != nil ? { lines in
+                onOutput?(lines)
+                if let onProgress {
                     progress.apply(lines: lines)
-                    report(progress)
+                    onProgress(progress)
                 }
-            }
+            } : nil
         )
         let result = Self.interpret(output, request: request, timeout: timeout)
         if case .reply = result, let onContextUsage {

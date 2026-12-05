@@ -250,3 +250,13 @@ public struct AccountUsageStore: Sendable {
         return date.formatted(date: .abbreviated, time: .shortened)
     }
 }
+
+/// Loop warnings for crew members in the pilot's status block.
+enum OrbitalStandingState {
+    static func warningLines(tree: [OrbitNode], progress: [String: OrbitalProgress]) -> [String] {
+        let agents = tree.flatMap { [$0.agent] + $0.children.map(\.agent) }
+        return agents.compactMap { agent in
+            progress[agent.id]?.warning.map { "- \(agent.path): \($0)." }
+        }
+    }
+}

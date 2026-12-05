@@ -286,6 +286,18 @@ public struct SubagentTurnRequest: Sendable {
     public let sessionID: String?
     /// Cancelled when the agent is closed or stopped; the runner stops the CLI's process group.
     public let cancellation: TurnCancellation?
+    let wrapUpNotice: URL?
+    var onOutput: (([String]) -> Void)? {
+        guard let monitor else { return nil }
+        return { lines in monitor.apply(lines, seat: seat) }
+    }
+    private var monitor: OrbitalTurnMonitor? = nil
+    private var seat = ""
+
+    var crewTimeout: TimeInterval? {
+        guard wrapUpNotice != nil else { return nil }
+        return TimeInterval(OrbitalTurnBudget(brief: task).seconds) + OrbitalTurnBudget.grace + 60
+    }
 
     public init(role: SubagentRole, name: String, task: String, policy: AgentToolPolicy, workspace: URL,
                 sessionID: String?, cancellation: TurnCancellation? = nil) {
@@ -296,6 +308,22 @@ public struct SubagentTurnRequest: Sendable {
         self.workspace = workspace
         self.sessionID = sessionID
         self.cancellation = cancellation
+        self.wrapUpNotice = nil
+    }
+
+    init(role: SubagentRole, name: String, task: String, policy: AgentToolPolicy, workspace: URL,
+         sessionID: String?, cancellation: TurnCancellation, wrapUpNotice: URL,
+         monitor: OrbitalTurnMonitor, seat: String) {
+        self.role = role
+        self.name = name
+        self.task = task
+        self.policy = policy
+        self.workspace = workspace
+        self.sessionID = sessionID
+        self.cancellation = cancellation
+        self.wrapUpNotice = wrapUpNotice
+        self.monitor = monitor
+        self.seat = seat
     }
 }
 
@@ -344,6 +372,25 @@ public final class SubagentHub: @unchecked Sendable {
     private var executors: [String: SubagentExecutor] = [:]
     /// One stop token per running agent, so close and the stop button end its process.
     private let running = TurnCancellationRegistry()
+    private var monitors: [String: OrbitalTurnMonitor] = [:]
+
+    public func progress(id: String) -> OrbitalProgress? {
+        lock.withLock { monitors[id] }?.snapshot()
+    }
+
+    func crewProgress() -> [String: OrbitalProgress] {
+        let agents = store.all()
+        return Dictionary(uniqueKeysWithValues: agents.compactMap { agent in
+            progress(id: agent.id).map { (agent.id, $0) }
+        })
+    }
+
+    public func pruneProgress() {
+        let active = Set(store.all().map(\.id))
+        lock.withLock {
+            monitors = monitors.filter { active.contains($0.key) || running.activeKeys.contains($0.key) }
+        }
+    }
     /// Runs the work. Tests pass one that runs at once.
     private let schedule: (@escaping () -> Void) -> Void
 
@@ -527,7 +574,10 @@ public final class SubagentHub: @unchecked Sendable {
         schedule { [self] in
             guard store.isCurrent(id: agent.id, token: accepted.token) else { return }
             let cancellation = running.begin(agent.id)
-            defer { running.end(agent.id) }
+            guard store.isCurrent(id: agent.id, token: accepted.token) else {
+                running.end(agent.id)
+                return
+            }
             var outcome: Result<SubagentTurnOutput, SubagentFailure>
             switch turnSetup(for: agent) {
             case .failure(let failure):
@@ -540,10 +590,19 @@ public final class SubagentHub: @unchecked Sendable {
                     outcome = executor.runSubagentTurn(task: accepted.task, caller: caller, policy: setup.policy,
                                                        workspace: folder, sessionID: current.sessionID)
                 } else {
+                    let notice = folder.appendingPathComponent(".commsdeck-wrap-up-\(UUID().uuidString).txt")
+                    let monitor = OrbitalTurnMonitor(budget: OrbitalTurnBudget(brief: accepted.task),
+                                                     notice: notice, cancellation: cancellation)
+                    lock.withLock { monitors[agent.id] = monitor }
                     outcome = executor.runSubagentTurn(SubagentTurnRequest(
                         role: setup.role, name: agent.path, task: accepted.task, policy: setup.policy, workspace: folder,
-                        sessionID: current.sessionID, cancellation: cancellation
+                        sessionID: current.sessionID, cancellation: cancellation, wrapUpNotice: notice,
+                        monitor: monitor, seat: agent.target
                     ))
+                    monitor.finish()
+                    if store.get(id: agent.id) == nil {
+                        lock.withLock { _ = monitors.removeValue(forKey: agent.id) }
+                    }
                 }
                 if cancellation.isCancelled, case .failure(let failure) = outcome {
                     outcome = .failure(SubagentFailure(failure.message, word: .cancelled))
@@ -553,6 +612,7 @@ public final class SubagentHub: @unchecked Sendable {
                     outcome = .success(output)
                 }
             }
+            running.end(agent.id)
             store.finish(accepted, outcome: outcome)
             afterFinish(agent)
         }
@@ -672,6 +732,9 @@ public final class SubagentHub: @unchecked Sendable {
     public func close(id: String) -> (closed: [Subagent], children: Int) {
         let closed = store.closeCascade(id: id)
         for agent in closed.closed { running.cancel(agent.id) }
+        lock.withLock {
+            for agent in closed.closed { monitors.removeValue(forKey: agent.id) }
+        }
         for agent in closed.closed {
             if case .orbital(let orbitalID) = agent.parentRef, !closed.closed.contains(where: { $0.id == orbitalID }) {
                 pump(orbitalID: orbitalID)

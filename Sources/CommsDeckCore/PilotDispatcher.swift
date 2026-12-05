@@ -46,7 +46,8 @@ struct PilotDispatcher {
     func briefingText(_ briefing: AgentBriefing) -> String {
         var briefing = briefing
         briefing.accountUsage = AccountUsageStore(root: mailbox.root).load()
-        return briefing.pilotRules() + "\n\n" + briefing.pilotStatusBlock(tree: store.tree(), budget: store.budget)
+        return briefing.pilotRules() + "\n\n" + briefing.pilotStatusBlock(tree: store.tree(), budget: store.budget,
+                                                                        progress: hub?.crewProgress() ?? [:])
     }
 
     func process(
@@ -106,7 +107,8 @@ struct PilotDispatcher {
         briefing.accountUsage = AccountUsageStore(root: mailbox.root).load()
         let prompt = briefing.pilotTurnPrompt(notes: notes, earlier: earlier, results: batch.results,
                                              tree: store.tree(), budget: store.budget, handover: handover,
-                                             historyTotal: AgentBriefing.pilotHistoryCount(timeline, excluding: noteIDs))
+                                             historyTotal: AgentBriefing.pilotHistoryCount(timeline, excluding: noteIDs),
+                                             progress: hub?.crewProgress() ?? [:])
         let cancellation = TurnCancellation()
         let pilot = self.pilot
         let watcher = DispatchSource.makeTimerSource(queue: .global(qos: .utility))

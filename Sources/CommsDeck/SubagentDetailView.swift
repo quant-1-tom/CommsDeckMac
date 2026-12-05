@@ -30,6 +30,7 @@ struct SubagentDetailView: View {
                     Divider()
                 }
                 transcript(agent)
+                notes(agent)
                 Divider()
                 HStack {
                     Text("Closing deletes its conversation and working folder.")
@@ -116,6 +117,35 @@ struct SubagentDetailView: View {
                         .foregroundStyle(DeckTheme.seatColor(child.agent.target))
                 }
                 .buttonStyle(.link)
+            }
+        }
+    }
+
+    private func notes(_ agent: Subagent) -> some View {
+        TimelineView(.periodic(from: .now, by: 2)) { _ in
+            let entries = model.subagentNotes(agent)
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Step notes").font(.caption.weight(.semibold))
+                if entries.isEmpty {
+                    Text("No step notes found.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } else {
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 10) {
+                            ForEach(entries) { entry in
+                                Text(entry.file.path)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                Text(entry.text)
+                                    .font(.system(.caption, design: .monospaced))
+                                    .textSelection(.enabled)
+                            }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .frame(maxHeight: 150)
+                }
             }
         }
     }

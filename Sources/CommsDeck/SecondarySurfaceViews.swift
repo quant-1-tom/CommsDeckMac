@@ -124,14 +124,7 @@ struct SecondarySurfaceCenterView: View {
                         Button {
                             model.selectedSubagentID = agent.id
                         } label: {
-                            if agent.status == .working {
-                                SubagentActivityCard(agent: agent)
-                            } else {
-                                Label(agent.name, systemImage: Seats.descriptor(for: agent.target).symbolName)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                    .padding(10)
-                                    .background(taskCard)
-                            }
+                            SubagentActivityCard(agent: agent) { model.subagentProgress(id: agent.id) }
                         }
                         .buttonStyle(.plain)
                         .help("View \(agent.name)’s tasks and results")

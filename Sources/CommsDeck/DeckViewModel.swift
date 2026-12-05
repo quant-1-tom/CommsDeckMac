@@ -1037,6 +1037,36 @@ final class DeckViewModel: ObservableObject {
     // MARK: - Sub-agents
 
     /// The open sub-agent with `id`, read fresh from disk.
+    func subagentProgress(id: String) -> OrbitalProgress? {
+        subagentHub.progress(id: id)
+    }
+
+    struct SubagentNotes: Identifiable {
+        let file: URL
+        let text: String
+        var id: URL { file }
+    }
+
+    func subagentNotes(_ agent: Subagent) -> [SubagentNotes] {
+        let name = agent.path.replacingOccurrences(of: "/", with: "-")
+        let repositories = RepositoryStore(root: mailbox.root).load().paths.map { URL(fileURLWithPath: $0) }
+        let folders = [subagentHub.store.workFolder(id: agent.id)] + repositories
+        return folders.compactMap { folder in
+            let directory = folder.appendingPathComponent(AgentBriefing.orbitalNotesFolder)
+            let file = directory.appendingPathComponent(name + ".md")
+            guard let noteDirectory = try? directory.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey]),
+                  noteDirectory.isDirectory == true, noteDirectory.isSymbolicLink != true,
+                  let attributes = try? file.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]),
+                  attributes.isRegularFile == true, attributes.isSymbolicLink != true,
+                  let handle = try? FileHandle(forReadingFrom: file) else { return nil }
+            defer { try? handle.close() }
+            let limit = 128 * 1024
+            guard let data = try? handle.read(upToCount: limit + 1), !data.isEmpty else { return nil }
+            let text = String(decoding: data.prefix(limit), as: UTF8.self)
+            return SubagentNotes(file: file, text: data.count > limit ? text + "\n\n[Notes truncated]" : text)
+        }
+    }
+
     func subagent(id: String) -> Subagent? {
         subagentHub.store.get(id: id)
     }
@@ -1051,6 +1081,7 @@ final class DeckViewModel: ObservableObject {
     func expireLiveCrew(now: Date = Date()) {
         let retired = subagentHub.store.expire(now: now)
         guard !retired.isEmpty else { return }
+        subagentHub.pruneProgress()
         if let selected = selectedSubagentID, retired.contains(where: { $0.id == selected }) {
             selectedSubagentID = nil
         }

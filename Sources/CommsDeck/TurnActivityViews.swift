@@ -195,6 +195,7 @@ struct TurnActivityCard: View {
 struct SubagentActivityCard: View {
 
     let agent: Subagent
+    let progress: () -> OrbitalProgress?
 
     var body: some View {
         let target = Seats.descriptor(for: agent.target)
@@ -211,11 +212,42 @@ struct SubagentActivityCard: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
-                HStack(spacing: 10) {
-                    ThinkingDots(color: accent)
-                    if let started = agent.started {
-                        ElapsedTime(since: Date(timeIntervalSince1970: started))
+                if agent.status == .working {
+                    HStack(spacing: 10) {
+                        ThinkingDots(color: accent)
+                        if let started = agent.started {
+                            ElapsedTime(since: Date(timeIntervalSince1970: started))
+                        }
                     }
+                } else {
+                    Text(agent.status == .idle ? "Idle" : "Last task failed")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                TimelineView(.periodic(from: .now, by: 1)) { context in
+                    let latest = progress()
+                    VStack(alignment: .leading, spacing: 4) {
+                        if let latest {
+                            Text(latest.activityLine(now: context.date))
+                                .lineLimit(1)
+                            if let warning = latest.warning {
+                                Label(warning, systemImage: "exclamationmark.triangle")
+                                    .foregroundStyle(.orange)
+                            }
+                            if latest.wrappingUp {
+                                Text("Budget exhausted · Wrapping up")
+                            }
+                        }
+                        if let latest, let tokens = latest.tokens {
+                            ProgressView(value: Double(min(tokens, latest.budget.tokens)), total: Double(latest.budget.tokens)) {
+                                Text("Tokens \(tokens.formatted()) / \(latest.budget.tokens.formatted())")
+                            }
+                        } else {
+                            Text("Tokens unknown")
+                        }
+                    }
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
                 }
                 if let task = agent.currentTask {
                     Text(task)

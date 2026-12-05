@@ -204,11 +204,12 @@ public final class ClaudeDispatcher: SeatTurnDispatcher, SubagentExecutor, @unch
             ?? briefing.subagentRules(caller: caller)
         let output = cli.run(
             ClaudeCLI.replyArguments(rules: rules, policy: policy, sessionID: sessionID),
-            timeout: ReplyTimeLimit.seconds(root: mailbox.root),
+            timeout: roleRequest?.crewTimeout ?? ReplyTimeLimit.seconds(root: mailbox.root),
             input: prompt,
             workingDirectory: scratch,
-            cancellation: roleRequest?.cancellation
-        ) { _ in }
+            cancellation: roleRequest?.cancellation,
+            onStdoutLines: roleRequest?.onOutput
+        )
         let reply = ClaudeCLI.interpret(output)
         if let text = reply.text { return .success(SubagentTurnOutput(text: text, sessionID: reply.sessionID ?? sessionID)) }
         if output.cancelled { return .failure(SubagentFailure("Claude was stopped.", word: .cancelled)) }

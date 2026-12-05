@@ -14,6 +14,7 @@ extension AgentBriefing {
         - Assign work using the orbital tags in your immediate reply. Tell the owner who is doing what, then end the turn so you remain available. Track assignments on the Tasks board, review reports when they arrive, and assign any follow-up checks to orbitals. Give parallel orbitals separate files.
         - If delegation is unavailable, state the blocker and keep the work pending. If all slots are occupied, reuse a suitable idle orbital or defer the assignment until a slot opens.
         - Orbital tags, on a line of their own at the end of your reply: `[[subagent: codex as Audit]]` with the task under it; `[[subagent: Audit]]` with a follow-up; `[[close: Audit]]`. For an orbital's suborbitals: `[[close: Audit/Lint]]`.
+        - Each crew brief defaults to 600 seconds and 250000 tokens. Override either with its own line, e.g. Time budget seconds: 900 or Token budget: 350000.
         \(ResultWord.briefTemplate)
         - The pilot can change. If a message begins with a handover, you have taken over from another pilot: the crew is now yours, and the earlier notes show the latest part of the conversation.
         - You cannot message other agents directly. Use an orbital.
@@ -24,7 +25,7 @@ extension AgentBriefing {
     /// The pilot's current tools, crew and limits.
     public func pilotStatusBlock(
         tree: [OrbitNode], budget: OrbitBudget,
-        results: [SubagentResult] = [], now: TimeInterval = Date().timeIntervalSince1970
+        results: [SubagentResult] = [], progress: [String: OrbitalProgress] = [:], now: TimeInterval = Date().timeIntervalSince1970
     ) -> String {
         var lines = ["[Comms Deck status for this message]"]
         lines += accessLines(includeLegacySubagents: false)
@@ -41,6 +42,7 @@ extension AgentBriefing {
         let suborbitals = tree.reduce(0) { $0 + $1.children.count }
         lines.append("Crew (orbitals \(tree.count) of \(budget.maxOrbitals); suborbitals \(suborbitals) of \(budget.maxSuborbitalsTotal), at most \(budget.maxSuborbitalsPerOrbital) per orbital):")
         lines += Self.crewLines(tree, now: now)
+        lines += OrbitalStandingState.warningLines(tree: tree, progress: progress)
         for result in results where result.kind == .interim {
             lines.append("Interim: \(result.path) started suborbitals and will report when they finish.")
         }
@@ -49,9 +51,10 @@ extension AgentBriefing {
 
     public func pilotTurnPrompt(
         notes: [Note], earlier: [Note], results: [SubagentResult],
-        tree: [OrbitNode], budget: OrbitBudget, handover: PilotEvent?, historyTotal: Int? = nil
+        tree: [OrbitNode], budget: OrbitBudget, handover: PilotEvent?, historyTotal: Int? = nil,
+        progress: [String: OrbitalProgress] = [:]
     ) -> String {
-        var sections = [pilotStatusBlock(tree: tree, budget: budget, results: results)]
+        var sections = [pilotStatusBlock(tree: tree, budget: budget, results: results, progress: progress)]
         if let handover {
             sections.append(Self.handoverSection(
                 event: handover, tree: tree, tasks: tasks, waitingResults: results.count,
@@ -153,12 +156,18 @@ extension AgentBriefing {
         var briefing = self
         briefing.policy = request.policy
         briefing.workspacePath = request.workspace.path
+        let budget = OrbitalTurnBudget(brief: request.task)
+        var task = request.task
+        task += "\n\nCrew brief budget: \(budget.seconds) seconds and \(budget.tokens) tokens."
+        if let notice = request.wrapUpNotice, request.policy.isEnabled(.readFiles) {
+            task += "\nBefore starting another step, check whether \(notice.path) exists. If it does, read the wrap-up message, write a short final report, and stop. The app cancels the turn \(Int(OrbitalTurnBudget.grace)) seconds after posting it."
+        }
         switch request.role {
         case .orbital(let pilotSeat, let canLaunch, let kinds, let limit):
-            return briefing.orbitalPrompt(task: request.task, pilotSeat: pilotSeat, path: request.name,
+            return briefing.orbitalPrompt(task: task, pilotSeat: pilotSeat, path: request.name,
                                           canLaunch: canLaunch && !kinds.isEmpty && limit > 0)
         case .suborbital(let orbitalPath, let orbitalKind):
-            return briefing.suborbitalPrompt(task: request.task, orbital: orbitalPath, orbitalKind: orbitalKind,
+            return briefing.suborbitalPrompt(task: task, orbital: orbitalPath, orbitalKind: orbitalKind,
                                              path: request.name)
         }
     }
