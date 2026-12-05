@@ -73,7 +73,7 @@ struct AccountsView: View {
     private static func signInNote(for seat: String, name: String) -> String {
         switch seat {
         case "vibe":
-            return "Vibe’s setup opens a browser sign-in. Finish there, or open the link if one is shown here. The account stays in Vibe’s own files for Comms Deck, and this app never reads the key. Notes are not answered from here yet."
+            return "Vibe’s setup opens a browser sign-in. Finish there, or open the link if one is shown here. The account stays in Vibe’s own files for Comms Deck, and this app never reads the key. Vibe answers notes and can work as an orbital or suborbital."
         case "gravity":
             return "This is the Gravity sign-in in the Mac keychain, the same one Terminal uses. Open the page and check that the code matches. This app never reads the token. Notes are not answered from here yet."
         case "devin":
@@ -85,6 +85,8 @@ struct AccountsView: View {
 
     private static func toolsFootnote(for seat: String) -> String? {
         switch seat {
+        case "vibe":
+            return "Vibe runs outside the app’s file sandbox. Its file and shell tools use Vibe’s own access rules and may reach files outside the working folder."
         case "grok":
             return "Grok runs without a file sandbox, because its sign-in file must stay readable. If you turn on \u{201C}Administrator Mode\u{201D}, Grok can reach any file your Mac account can, including this app\u{2019}s messages and Grok\u{2019}s sign-in."
         case "codex":

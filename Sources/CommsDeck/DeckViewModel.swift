@@ -116,6 +116,7 @@ private protocol DeckSubagentDispatcher: SubagentExecutor {
 extension GrokDispatcher: DeckSubagentDispatcher {}
 extension CodexDispatcher: DeckSubagentDispatcher {}
 extension ClaudeDispatcher: DeckSubagentDispatcher {}
+extension VibeDispatcher: DeckSubagentDispatcher {}
 
 /// Coordinates disk polling, Comms filtering, message composition, and delivery inspection.
 @MainActor
@@ -501,7 +502,7 @@ final class DeckViewModel: ObservableObject {
             (grokCLI, GrokDispatcher(mailbox: mailbox, cli: grokCLI), GrokUsageSource(cli: grokCLI)),
             (codexCLI, CodexDispatcher(mailbox: mailbox, cli: codexCLI), CodexUsageSource(cli: codexCLI)),
             (claudeCLI, ClaudeDispatcher(mailbox: mailbox, cli: claudeCLI), ClaudeUsageSource(cli: claudeCLI)),
-            (vibeCLI, SignInSeatDispatcher(seatID: "vibe"), nil),
+            (vibeCLI, VibeDispatcher(mailbox: mailbox, cli: vibeCLI), nil),
             (gravityCLI, SignInSeatDispatcher(seatID: "gravity"), nil),
             (devinCLI, SignInSeatDispatcher(seatID: "devin"), nil)
         ]
@@ -783,7 +784,6 @@ final class DeckViewModel: ObservableObject {
         refreshPilotReadiness(configured: configured)
 
         // A note waiting for an answering agent is answered here, once its account is signed in.
-        // Vibe, Gravity, and Devin can be signed in and still do not take notes.
         for runtime in runtimes where Seats.answeringAgents.contains(runtime.seat) {
             let isSignedIn: Bool
             if case .signedIn = runtime.accounts.status {

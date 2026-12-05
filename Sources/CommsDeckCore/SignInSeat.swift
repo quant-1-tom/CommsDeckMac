@@ -3,7 +3,7 @@
 //  CommsDeckCore
 //
 //  A seat that can be connected from Accounts and does not answer notes.
-//  Vibe, Gravity, and Devin use this until a turn runner exists for them.
+//  Gravity and Devin use this until a turn runner exists for them.
 //  `hasWork` stays false, so notes waiting for the seat are left where they are.
 //
 

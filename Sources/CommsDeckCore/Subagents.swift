@@ -77,7 +77,7 @@ public enum Subagents {
     /// A sub-agent's answer longer than this is cut before it goes back to its creator.
     public static let maxResultCharacters = 40_000
     /// The agents that can work as sub-agents, for any creator, its own kind included.
-    public static let kinds = ["claude", "codex", "grok"]
+    public static let kinds = ["claude", "codex", "grok", "vibe"]
 
     private static let tagPattern = #"\[\[\s*(subagent|close|to)\s*:\s*([^\]\n]*?)\s*\]\]"#
 
