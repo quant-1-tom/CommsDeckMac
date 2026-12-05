@@ -15,7 +15,7 @@ extension AgentBriefing {
         - If delegation is unavailable, state the blocker and keep the work pending. If all slots are occupied, reuse a suitable idle orbital or defer the assignment until a slot opens.
         - Orbital tags, on a line of their own at the end of your reply: `[[subagent: codex as Audit]]` with the task under it; `[[subagent: Audit]]` with a follow-up; `[[close: Audit]]`. For an orbital's suborbitals: `[[close: Audit/Lint]]`.
         \(ResultWord.briefTemplate)
-        - The pilot can change. If a message begins with a handover, you have taken over from another pilot: the crew is now yours, and the earlier notes show the conversation so far.
+        - The pilot can change. If a message begins with a handover, you have taken over from another pilot: the crew is now yours, and the earlier notes show the latest part of the conversation.
         - You cannot message other agents directly. Use an orbital.
         - Do not try a tool the status block lists as OFF; say so. Do not use a tool to ask the owner a question; put it in your reply. Never ask for or repeat passwords, tokens, or sign-in links.
         """
@@ -29,6 +29,7 @@ extension AgentBriefing {
         var lines = ["[Comms Deck status for this message]"]
         lines += accessLines(includeLegacySubagents: false)
         lines += RepositoryContext.statusLines(repositories, showFolders: policy.allowsAnyTool, nextChange: nextVersionChange)
+        lines += AccountUsageStore.statusLines(accountUsage, now: Date(timeIntervalSince1970: now))
         lines += taskBoardLines(forPilot: true)
         lines.append(PilotTaskUpdate.instructions)
         if policy.isEnabled(.subagents) {
@@ -46,14 +47,20 @@ extension AgentBriefing {
         return lines.joined(separator: "\n")
     }
 
-    func pilotTurnPrompt(
+    public func pilotTurnPrompt(
         notes: [Note], earlier: [Note], results: [SubagentResult],
-        tree: [OrbitNode], budget: OrbitBudget, handover: PilotEvent?
+        tree: [OrbitNode], budget: OrbitBudget, handover: PilotEvent?, historyTotal: Int? = nil
     ) -> String {
         var sections = [pilotStatusBlock(tree: tree, budget: budget, results: results)]
-        if let handover { sections.append(Self.handoverSection(event: handover, tree: tree)) }
+        if let handover {
+            sections.append(Self.handoverSection(
+                event: handover, tree: tree, tasks: tasks, waitingResults: results.count,
+                history: (shown: earlier.count, total: historyTotal ?? earlier.count)))
+        }
         if !earlier.isEmpty {
-            sections.append(Self.notesSection(earlier, header: "Earlier Pilot conversation, oldest first:"))
+            let header = handover == nil ? "Earlier Pilot conversation, oldest first:"
+                : "Latest Pilot conversation (the last \(earlier.count) messages), oldest first:"
+            sections.append(Self.notesSection(earlier, header: header))
         }
         if !notes.isEmpty {
             var attachmentBudget = AttachmentStore.inlineTurnBudget
@@ -70,8 +77,12 @@ extension AgentBriefing {
     }
 
     /// What the new pilot inherits on its first turn.
+    /// How many earlier pilot messages a handover carries. The full log stays in the app.
+    public static let handoverHistoryLimit = 6
+
     public static func handoverSection(
-        event: PilotEvent, tree: [OrbitNode], addendum: String? = nil
+        event: PilotEvent, tree: [OrbitNode], addendum: String? = nil, tasks: [CommsTask] = [],
+        waitingResults: Int = 0, history: (shown: Int, total: Int)? = nil
     ) -> String {
         let time = Date(timeIntervalSince1970: event.time).formatted(date: .abbreviated, time: .standard)
         var lines: [String] = []
@@ -81,14 +92,38 @@ extension AgentBriefing {
         } else {
             lines.append("[Handover] You were chosen as pilot at \(time).")
         }
-        lines.append("You have adopted every running orbital listed in the status block. Each one keeps its conversation, so give it follow-ups by name. Results already waiting are included below. The earlier notes are the conversation between the owner and the pilot so far.")
+        lines.append("You have adopted every running orbital listed in the status block. Each one keeps its conversation, so give it follow-ups by name. Results already waiting are included below. The status block above already has the Tasks board, each repository's git state and self-check result, and account usage: trust it and do not send an orbital to find those out again.")
+        lines.append(stateSummary(tree: tree, tasks: tasks, waitingResults: waitingResults))
         lines.append("Adopted crew:")
         lines += crewLines(tree, now: Date().timeIntervalSince1970, handover: true)
+        if let history {
+            if history.total > history.shown {
+                lines.append("Conversation: only the last \(history.shown) of \(history.total) messages between the owner and the pilot are included below. The full log is kept in the app (the owner's Comms feed); ask the owner if you need something older.")
+            } else {
+                lines.append("Conversation: the \(history.total) earlier messages between the owner and the pilot are included below.")
+            }
+        }
         if let addendum, !addendum.isEmpty {
             lines.append(addendum)
         }
         lines.append("Tell the owner in one line that you have taken over, then carry on with what was in progress.")
         return lines.joined(separator: "\n")
+    }
+
+    /// One line on what is in flight, for a pilot taking over.
+    static func stateSummary(tree: [OrbitNode], tasks: [CommsTask], waitingResults: Int) -> String {
+        let open = tasks.filter { $0.status != .done }
+        let nodes = tree.flatMap { [$0.agent] + $0.children.map(\.agent) }
+        let working = nodes.filter { $0.status == .working }.count
+        var parts = ["\(open.count) open \(open.count == 1 ? "task" : "tasks") on the board"]
+        parts.append("\(tree.count) \(tree.count == 1 ? "orbital" : "orbitals") and \(nodes.count - tree.count) suborbitals adopted, \(working) working")
+        parts.append("\(waitingResults) \(waitingResults == 1 ? "result" : "results") waiting")
+        return "State at handover: " + parts.joined(separator: "; ") + "."
+    }
+
+    /// Every pilot note that `pilotHistory` chooses from.
+    public static func pilotHistoryCount(_ timeline: [Note], excluding: Set<String> = []) -> Int {
+        timeline.filter { $0.via == Seats.pilot && !$0.isPrivate && !excluding.contains($0.id) }.count
     }
 
     /// Recent pilot notes, oldest first, across all seats that held the role.
@@ -144,9 +179,15 @@ extension AgentBriefing {
             lines.append("- Available suborbital kinds: \(kinds.joined(separator: ", ")). The crew can have up to \(budget.maxSuborbitalsTotal) open suborbitals.")
         }
         lines.append("- You cannot message other agents. `[[to: …]]` is ignored.")
+        if policy.isEnabled(.editFiles) {
+            lines.append("- Keep a step log while you work: after each step, append one line saying what you did or found to `\(Self.orbitalNotesFolder)/<your name>.md` in the repository you are working in (your name from the task header, with / written as -). Create it if needed. Never stage or commit it. Give its path in your answer.")
+        }
         lines.append(ResultWord.replyRule)
         return lines.joined(separator: "\n")
     }
+
+    /// Where orbitals keep their step logs, inside the repository they work in. Git status ignores it.
+    public static let orbitalNotesFolder = ".commsdeck-notes"
 
     /// The task and current pilot for an orbital turn.
     public func orbitalPrompt(

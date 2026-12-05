@@ -3,8 +3,9 @@
 //  CommsDeckCore
 //
 //  What the agents are told about the GitHub repositories the owner has loaded in the
-//  GitHub tab: names, the GitHub address, the branch, and which one is open. It is read
-//  from the files git keeps (no git command runs), so it is cheap enough to read every turn.
+//  GitHub tab: names, the GitHub address, the branch, and which one is open. Most of it is read
+//  from the files git keeps. One `git status` per repository (with a short timeout, failing
+//  silently) adds uncommitted files and ahead/behind, so it is cheap enough to read every turn.
 //
 
 import Foundation
@@ -22,18 +23,26 @@ public struct RepositoryContext: Equatable, Sendable {
     public var isOpen: Bool
     /// The version in its `VERSION` file, if it has one.
     public var version: String?
+    /// Branch, uncommitted files and ahead/behind, when `git status` answered in time.
+    public var git: GitStatusSummary?
+    /// The last self-check run in this repository, if it keeps one.
+    public var selfCheck: SelfCheckRecord?
 
-    public init(name: String, folder: String, gitHubAddress: String?, branch: String?, isOpen: Bool, version: String? = nil) {
+    public init(name: String, folder: String, gitHubAddress: String?, branch: String?, isOpen: Bool, version: String? = nil,
+                git: GitStatusSummary? = nil, selfCheck: SelfCheckRecord? = nil) {
         self.name = name
         self.folder = folder
         self.gitHubAddress = gitHubAddress
         self.branch = branch
         self.isOpen = isOpen
         self.version = version
+        self.git = git
+        self.selfCheck = selfCheck
     }
 
     /// Reads the owner's saved list from `root` and describes each repository.
-    public static func load(root: URL) -> [RepositoryContext] {
+    /// `readGitStatus` runs one `git status` per repository; it fails silently.
+    public static func load(root: URL, readGitStatus: Bool = true) -> [RepositoryContext] {
         let list = RepositoryStore(root: root).load()
         return list.paths.map { path in
             let folder = URL(fileURLWithPath: path, isDirectory: true)
@@ -49,7 +58,9 @@ public struct RepositoryContext: Equatable, Sendable {
                 gitHubAddress: address,
                 branch: branch(inHead: head),
                 isOpen: path == list.selected,
-                version: VersionChange.version(in: folder)
+                version: VersionChange.version(in: folder),
+                git: readGitStatus ? GitStatusSummary.read(folder: path) : nil,
+                selfCheck: SelfCheckCache(folder: folder).load()
             )
         }
     }
@@ -98,6 +109,10 @@ public struct RepositoryContext: Equatable, Sendable {
             if let version = repository.version { parts.append("version \(version)") }
             if showFolders { parts.append("folder \(repository.folder)") }
             lines.append("- " + parts.joined(separator: ", "))
+            if let git = repository.git { lines.append("  " + git.statusText + ".") }
+            if let selfCheck = SelfCheckRecord.statusText(repository.selfCheck, current: repository.git) {
+                lines.append("  " + selfCheck + ".")
+            }
         }
         lines.append("Next push: the owner has set it to \(nextChange.title.lowercased()). A feature raises the middle number of the version and resets the last; a fix raises the last number.")
         lines.append("When you finish a change, you may end your reply with [[version-change: feature]] or [[version-change: fix]] to set that for the next push. Use feature for a new capability or a visible change in how the app works; use fix for a correction or a small improvement. The tag is removed before your reply is posted. Leave it out when it does not matter.")

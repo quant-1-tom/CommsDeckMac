@@ -25,6 +25,7 @@ public enum AppReset {
         "config/tools",
         "config/sessions",
         "config/context",
+        AccountUsageStore.path,
         "config/pilot.json",
         "config/orbit-budget.json",
         "config/pilot-handover-addendum.json",

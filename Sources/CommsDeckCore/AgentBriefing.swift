@@ -48,6 +48,9 @@ public struct AgentBriefing: Sendable {
     /// Seats that can run sub-agent turns.
     public var subagentKinds: [String]
 
+    /// The account usage the app last read, shown in the pilot's status block.
+    public var accountUsage: [AccountUsage] = []
+
     public init(
         seat: String,
         otherAgents: [String],

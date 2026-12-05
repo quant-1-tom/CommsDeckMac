@@ -44,7 +44,9 @@ struct PilotDispatcher {
     }
 
     func briefingText(_ briefing: AgentBriefing) -> String {
-        briefing.pilotRules() + "\n\n" + briefing.pilotStatusBlock(tree: store.tree(), budget: store.budget)
+        var briefing = briefing
+        briefing.accountUsage = AccountUsageStore(root: mailbox.root).load()
+        return briefing.pilotRules() + "\n\n" + briefing.pilotStatusBlock(tree: store.tree(), budget: store.budget)
     }
 
     func process(
@@ -95,9 +97,16 @@ struct PilotDispatcher {
 
         briefing.deliverAttachments(notes)
         // Fresh Pilot turns use the shared history and cannot inherit a seat's legacy rules.
-        let earlier = AgentBriefing.pilotHistory(mailbox.timeline(), excluding: noteIDs)
+        // A handover carries only the latest messages; the status block carries the rest of the state.
+        let timeline = mailbox.timeline()
+        let earlier = handover == nil
+            ? AgentBriefing.pilotHistory(timeline, excluding: noteIDs)
+            : AgentBriefing.pilotHistory(timeline, excluding: noteIDs, limit: AgentBriefing.handoverHistoryLimit)
+        var briefing = briefing
+        briefing.accountUsage = AccountUsageStore(root: mailbox.root).load()
         let prompt = briefing.pilotTurnPrompt(notes: notes, earlier: earlier, results: batch.results,
-                                             tree: store.tree(), budget: store.budget, handover: handover)
+                                             tree: store.tree(), budget: store.budget, handover: handover,
+                                             historyTotal: AgentBriefing.pilotHistoryCount(timeline, excluding: noteIDs))
         let cancellation = TurnCancellation()
         let pilot = self.pilot
         let watcher = DispatchSource.makeTimerSource(queue: .global(qos: .utility))

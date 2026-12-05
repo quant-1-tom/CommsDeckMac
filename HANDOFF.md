@@ -146,7 +146,8 @@ reaches agents on their next message. Folder paths are included only for agents 
 
 ```sh
 swift build --disable-sandbox                       # add --disable-sandbox when run inside another sandbox
-.build/debug/CommsDeckSelfTest                      # expect "N passed, 0 failed" (235 at last count)
+.build/debug/CommsDeckSelfTest                      # expect "N passed, 0 failed" (303 at last count)
+.build/debug/CommsDeckSelfTest --if-changed         # skips when this clean commit already passed (.build/commsdeck-selfcheck.json)
 SWIFTPM_FLAGS="--disable-sandbox" scripts/make-app.sh
 SWIFTPM_FLAGS="--disable-sandbox" scripts/build-release.sh
 ```

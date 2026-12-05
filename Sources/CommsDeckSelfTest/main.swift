@@ -7,6 +7,7 @@
 //  Usage:  swift run CommsDeckSelfTest
 //
 
+import CommsDeckCore
 import Foundation
 
 if CommandLine.arguments.contains("--live-update") {
@@ -17,5 +18,23 @@ if CommandLine.arguments.contains("--live-grok") {
     exit(runLiveGrokCheck())
 }
 
-let failures = runChecks(mailboxChecks + mcpChecks + systemChecks + seatConfigurationChecks + grokChecks + dispatchChecks + codexChecks + claudeChecks + workspaceChecks + githubChecks + gitChecks + agentGitHubChecks + agentAccessChecks + pilotChecks + resetChecks + repositoryContextChecks + versionChecks + updateChecks + messageDeleteChecks + agentOrderChecks + replyTimeLimitChecks + warpCoreChecks + taskChecks + attachmentChecks + subagentChecks + accountUsageChecks + contextUsageChecks + cancellationChecks + briefingChecks + accountSignInChecks + installCommandChecks)
+// Results are cached per commit in `.build/commsdeck-selfcheck.json`. With `--if-changed`,
+// a clean tree whose commit already passed is not checked again.
+let packageFolder = URL(fileURLWithPath: FileManager.default.currentDirectoryPath, isDirectory: true)
+let isPackageRoot = FileManager.default.fileExists(atPath: packageFolder.appendingPathComponent("Package.swift").path)
+let gitBefore = isPackageRoot ? GitStatusSummary.read(folder: packageFolder.path, timeout: 10) : nil
+let cache = SelfCheckCache(folder: packageFolder)
+if CommandLine.arguments.contains("--if-changed"), let record = cache.load(), record.covers(gitBefore) {
+    print("Self-checks already passed at \(record.commit.prefix(7)) on a clean tree (\(record.passed) checks). Skipped; run without --if-changed to force.")
+    exit(0)
+}
+
+let allChecks = mailboxChecks + mcpChecks + systemChecks + seatConfigurationChecks + grokChecks + dispatchChecks + codexChecks + claudeChecks + workspaceChecks + githubChecks + gitChecks + agentGitHubChecks + agentAccessChecks + pilotChecks + resetChecks + repositoryContextChecks + versionChecks + updateChecks + messageDeleteChecks + agentOrderChecks + replyTimeLimitChecks + warpCoreChecks + taskChecks + attachmentChecks + subagentChecks + accountUsageChecks + contextUsageChecks + cancellationChecks + briefingChecks + accountSignInChecks + installCommandChecks + standingStateChecks
+let failures = runChecks(allChecks)
+if let commit = gitBefore?.commit {
+    // A tree that changed during the run is recorded as not clean, so it is never reused.
+    let gitAfter = GitStatusSummary.read(folder: packageFolder.path, timeout: 10)
+    let clean = gitBefore?.isClean == true && gitAfter == gitBefore
+    try? cache.save(SelfCheckRecord(commit: commit, clean: clean, passed: allChecks.count - failures, failed: failures))
+}
 exit(failures == 0 ? 0 : 1)

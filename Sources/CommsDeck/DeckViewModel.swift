@@ -696,6 +696,8 @@ final class DeckViewModel: ObservableObject {
             guard self.pilotReadinessGeneration == readinessGeneration else { return }
             self.usageRefreshFinishedAt = Date()
             self.accountUsage = results
+            // Saved for the pilot's status block, so agents see the same meters.
+            try? AccountUsageStore(root: self.mailbox.root).save(Array(results.values))
             self.reconcilePilot()
         }
     }
