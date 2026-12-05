@@ -71,7 +71,10 @@ let vibeChecks: [Check] = [
         try expect(args.contains("--prompt\n--output\ntext\n"), "headless text output")
         try expect(args.contains("--time-limit\n17\n") && args.contains("--max-tokens\n12345\n"), "brief limits passed to Vibe")
         try expect(args.contains("--workdir\n\(folder.path)\n"), "explicit orbital working directory")
-        try expectEqual(try fake.read("folder", in: folder).trimmingCharacters(in: .newlines),
+        // Resolve both sides: `pwd -P` reports /private/var, while Foundation's
+        // resolvingSymlinksInPath() maps /private/var back to /var.
+        let startedIn = URL(fileURLWithPath: try fake.read("folder", in: folder).trimmingCharacters(in: .newlines))
+        try expectEqual(startedIn.resolvingSymlinksInPath().path,
                         folder.resolvingSymlinksInPath().path, "process started in the orbital folder")
         try expect(!args.contains("\nbash\n") && !args.contains("\nread_file\n") && !args.contains("\ntask\n"),
                    "off-policy tools and native delegation stay disabled")
