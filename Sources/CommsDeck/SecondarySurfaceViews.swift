@@ -251,6 +251,14 @@ struct SecondarySurfaceCenterView: View {
                 }
                 .pickerStyle(.menu)
             }
+            HStack(spacing: 8) {
+                Button("Complete") { model.setTaskStatus(task.id, .done) }
+                    .disabled(task.status == .done)
+                    .accessibilityLabel(Text("Complete task: \(task.title)"))
+                Button("Delete", role: .destructive) { model.confirmAndDeleteTask(task) }
+                    .accessibilityLabel(Text("Delete task: \(task.title)"))
+            }
+            .buttonStyle(.bordered)
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
