@@ -85,6 +85,8 @@ public struct Subagent: Codable, Equatable, Identifiable, Sendable {
     public var path: String
     /// Stays in the live crew. Kept across restart and pilot handover.
     public var pinned: Bool
+    /// Whether the latest launch used Codex full access.
+    public var fullAccess = false
     /// When it became idle, unpinned, and free of unfinished dependencies.
     /// The expiry clock starts here, not at `created`. Nil while it is not eligible.
     public var eligibleSince: TimeInterval?
@@ -143,7 +145,7 @@ public struct Subagent: Codable, Equatable, Identifiable, Sendable {
     private enum CodingKeys: String, CodingKey {
         case id, parent, target, name, status, sessionID, replyTo, hops, currentTask, token
         case created, started, level, requestedBy, adoptedEpoch, lastResultPreview, path
-        case pinned, eligibleSince, latestOutcome, lastSuccessfulOutcome
+        case pinned, eligibleSince, latestOutcome, lastSuccessfulOutcome, fullAccess
     }
 
     /// Records from before the tree have no level, requester, epoch, preview or path.
@@ -167,6 +169,7 @@ public struct Subagent: Codable, Equatable, Identifiable, Sendable {
         lastResultPreview = try c.decodeIfPresent(String.self, forKey: .lastResultPreview)
         path = try c.decodeIfPresent(String.self, forKey: .path) ?? name
         pinned = try c.decodeIfPresent(Bool.self, forKey: .pinned) ?? false
+        fullAccess = try c.decodeIfPresent(Bool.self, forKey: .fullAccess) ?? false
         eligibleSince = try c.decodeIfPresent(TimeInterval.self, forKey: .eligibleSince)
         latestOutcome = try c.decodeIfPresent(SubagentOutcome.self, forKey: .latestOutcome)
         lastSuccessfulOutcome = try c.decodeIfPresent(SubagentOutcome.self, forKey: .lastSuccessfulOutcome)
@@ -192,6 +195,7 @@ public struct Subagent: Codable, Equatable, Identifiable, Sendable {
         try c.encodeIfPresent(lastResultPreview, forKey: .lastResultPreview)
         try c.encode(path, forKey: .path)
         try c.encode(pinned, forKey: .pinned)
+        if fullAccess { try c.encode(fullAccess, forKey: .fullAccess) }
         try c.encodeIfPresent(eligibleSince, forKey: .eligibleSince)
         try c.encodeIfPresent(latestOutcome, forKey: .latestOutcome)
         try c.encodeIfPresent(lastSuccessfulOutcome, forKey: .lastSuccessfulOutcome)
@@ -602,6 +606,17 @@ public struct SubagentStore: Sendable {
         Self.lock.lock(); defer { Self.lock.unlock() }
         guard let agent = get(id: id) else { return false }
         return agent.status == .working && agent.token == token
+    }
+
+    /// Records the launch mode for a still-current Codex task before starting its CLI.
+    func recordCodexLaunch(id: String, token: String, fullAccess: Bool) throws -> Bool {
+        Self.lock.lock(); defer { Self.lock.unlock() }
+        guard var agent = get(id: id), agent.status == .working, agent.token == token else { return false }
+        if agent.fullAccess != fullAccess {
+            agent.fullAccess = fullAccess
+            try JSONEncoder().encode(agent).write(to: recordFile(id), options: .atomic)
+        }
+        return true
     }
 
     // MARK: Starting and giving work

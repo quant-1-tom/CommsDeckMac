@@ -254,6 +254,7 @@ extension AgentBriefing {
         let kind = Seats.descriptor(for: agent.target).displayName
         let label = handover ? agent.path : agent.name
         var line = "- \(label) (\(kind)), \(agent.status.rawValue)"
+        if agent.fullAccess { line += " · Full access" }
         if agent.status == .working, let started = agent.started {
             let elapsed = max(0, now - started)
             line += elapsed >= 60 ? " \(Int(elapsed / 60))m" : " \(Int(elapsed))s"
