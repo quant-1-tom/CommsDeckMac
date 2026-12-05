@@ -24,7 +24,25 @@ Markdown links for file paths so the self-check can validate them.
   Vibe, Gravity, and Devin use [SignInSeatDispatcher](Sources/CommsDeckCore/SignInSeat.swift).
   These sign-in-only placeholders can appear connected in Accounts while having
   no turn runner or orbital executor.
-- **Vibe orbital** — Placeholder for the Vibe dispatcher and registration map.
+- **Vibe orbital** — After `feature/vibe-orbital` merges, `Sources/CommsDeckCore/VibeDispatcher.swift`
+  handles signed-in notes and delegated turns, and `Sources/CommsDeckCore/VibeTurn.swift`
+  runs the headless CLI. Both files are currently on the feature branch only.
+  Enable Sub-agents for the Pilot and Vibe. Use `[[subagent: vibe as Smoke]]`
+  followed by the brief. The hub runs it in its orbital workspace and queues the
+  result for the Pilot. Use `[[subagent: Smoke]]` to resume the exported session
+  and `[[close: Smoke]]` to close it.
+  `VibeCLI` finds `vibe` in the usual install paths or PATH, with
+  `COMMS_DECK_VIBE_HOME/bin/vibe` as the test override. Its sibling `vibe-acp`
+  handles auth. The turn sends the prompt on stdin with `--workdir`,
+  `--prompt --output text`, `--system-prompt-file`, `--output-dir`,
+  `--time-limit`, and `--approval-policy accept-edits`. It adds cumulative
+  `--max-tokens`, `--resume`, and Desktop `--add-dir` when applicable.
+  Keep the `--enabled-tools` allowlist nonempty to exclude configured MCP tools
+  and Vibe's own subagents. Vibe uses its native file rules and returns final text
+  without streaming tool events. Deadlines, token limits, and cancellation surface
+  as turn failures. `DeckViewModel` registers the executor, `Subagents.kinds`
+  adds `vibe`, and `Seats.answeringAgents` derives from it. The Pilot candidate
+  list stays unchanged.
 - **Orbital kinds and dispatchers** — [Subagents.swift](Sources/CommsDeckCore/Subagents.swift)
   parses commands and runs the hub. [SubagentStore.swift](Sources/CommsDeckCore/SubagentStore.swift)
   persists crew and results. The view model registers runtimes conforming to
