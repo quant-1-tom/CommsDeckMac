@@ -39,7 +39,11 @@ private struct WarpCoreReactor: View {
     @ObservedObject var picker: PilotPickerPresentation
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    @State private var hoveredBodyID: String?
+    @StateObject private var hover = OrbitHover()
+
+    private final class OrbitHover: ObservableObject {
+        @Published var bodyID: String?
+    }
 
     private var pilotWorking: Bool {
         model.activePilotSeat.map { model.workingSeats.contains($0) } ?? false
@@ -159,11 +163,11 @@ private struct WarpCoreReactor: View {
         .accessibilityLabel(agentSummary(agent, parent: parentName))
         .help(agentHelp(agent, parent: parentName))
         .onHover { hovering in
-            if hovering { hoveredBodyID = body.id }
-            else if hoveredBodyID == body.id { hoveredBodyID = nil }
+            if hovering { hover.bodyID = body.id }
+            else if hover.bodyID == body.id { hover.bodyID = nil }
         }
         .onDisappear {
-            if hoveredBodyID == body.id { hoveredBodyID = nil }
+            if hover.bodyID == body.id { hover.bodyID = nil }
         }
         .position(body.center)
     }
@@ -232,7 +236,7 @@ private struct WarpCoreReactor: View {
             var link = Path()
             link.move(to: origin)
             link.addLine(to: body.center)
-            let highlighted = hoveredBodyID == body.id || body.parent.map { $0.id == hoveredBodyID } == true
+            let highlighted = hover.bodyID == body.id || body.parent.map { $0.id == hover.bodyID } == true
             context.stroke(link, with: .color(color.opacity(highlighted ? 0.95 : 0.4)),
                            lineWidth: highlighted ? 1.6 : 0.9)
         }

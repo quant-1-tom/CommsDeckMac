@@ -36,6 +36,9 @@ struct SubagentDetailView: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                     Spacer()
+                    if agent.status == .working {
+                        Button("Stop") { model.stopSubagent(id: agent.id) }
+                    }
                     Button("Close \(agent.name)", role: .destructive) {
                         model.closeSubagent(id: agent.id)
                         dismiss()

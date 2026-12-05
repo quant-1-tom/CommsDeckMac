@@ -1067,6 +1067,10 @@ final class DeckViewModel: ObservableObject {
         refresh()
     }
 
+    func stopSubagent(id: String) {
+        subagentHub.cancel(id: id)
+    }
+
     /// Closes a sub-agent: its conversation, folder and any result still waiting.
     func closeSubagent(id: String) {
         let name = subagentHub.store.get(id: id)?.name ?? "The sub-agent"
