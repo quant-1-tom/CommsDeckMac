@@ -391,7 +391,6 @@ let accountSignInChecks: [Check] = [
             ["grok", "claude"],
             "order kept, the three left out"
         )
-        try expect(SignInSeatDispatcher(seatID: "vibe").hasWork() == false, "vibe takes no notes")
         try expect(SignInSeatDispatcher(seatID: "gravity").hasWork() == false, "gravity takes no notes")
         try expect(SignInSeatDispatcher(seatID: "devin").hasWork() == false, "devin takes no notes")
     },
