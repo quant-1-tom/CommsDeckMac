@@ -53,7 +53,7 @@ private struct WarpCoreReactor: View {
         GeometryReader { geo in
             TimelineView(.animation(minimumInterval: 1.0 / 30, paused: reduceMotion)) { timeline in
                 let time = reduceMotion ? 0 : timeline.date.timeIntervalSinceReferenceDate
-                let nodes = model.presentedOrbitals
+                let nodes = WarpOrbitLayout.crewNodes(groups: model.subagentsByParent)
                 let layout = WarpOrbitLayout(nodes: nodes, size: geo.size, time: time)
                 ZStack {
                     Canvas { context, size in

@@ -127,6 +127,36 @@ let warpCoreChecks: [Check] = [
                         "ordered waypoints")
     },
 
+    Check(name: "warp core: sub-agents a seat started while answering a note orbit the core") {
+        func record(_ id: String, parent: String, target: String, created: TimeInterval) throws -> Subagent {
+            let json: [String: Any] = [
+                "id": id, "parent": parent, "target": target, "name": id, "status": "working",
+                "replyTo": "owner", "hops": 0, "created": created,
+            ]
+            return try JSONDecoder().decode(Subagent.self, from: JSONSerialization.data(withJSONObject: json))
+        }
+        let orbital = try record("Orbital", parent: Seats.pilot, target: "claude", created: 10)
+        let suborbital = try record("Sub", parent: SubagentStore.parentValue(forOrbital: orbital.id), target: "grok", created: 11)
+        // Vibe is never the pilot, so its sub-agents hang off the seat, not the tree.
+        let vibeCrew = try record("VibeCrew", parent: "vibe", target: "codex", created: 12)
+        let nodes = WarpOrbitLayout.crewNodes(groups: [
+            Seats.pilot: [orbital],
+            SubagentStore.parentValue(forOrbital: orbital.id): [suborbital],
+            "vibe": [vibeCrew],
+        ])
+        try expectEqual(nodes.map(\.agent.id), ["Orbital", "VibeCrew"], "tree orbitals first, then the seat's crew")
+        try expectEqual(nodes.first { $0.agent.id == "Orbital" }?.children.map(\.agent.id), ["Sub"],
+                        "tree suborbitals stay under their orbital")
+        try expect(nodes.contains { $0.agent.id == "VibeCrew" && $0.children.isEmpty },
+                   "the seat's sub-agent orbits the core directly")
+        // A key that is neither the pilot nor a sub: prefix is a seat, so nothing is dropped.
+        let layout = WarpOrbitLayout(nodes: nodes, size: CGSize(width: 720, height: 240), time: 0)
+        try expectEqual(Set(layout.bodies.map(\.id)), Set(["Orbital", "Sub", "VibeCrew"]),
+                        "every record gets a body")
+        try expectEqual(layout.bodies.first { $0.id == "VibeCrew" }?.parent?.id, nil,
+                        "the seat's sub-agent has no tree parent, so it renders as a planet")
+    },
+
     Check(name: "warp core: multiple recipients produce one broadcast even if a recipient is offline") {
         let scene = WarpCoreScene(
             seats: [.init(id: "grok", presence: .idle, pendingCount: 0)],

@@ -66,6 +66,29 @@ public struct WarpOrbitLayout {
     /// Each ring past the second opens this much wider than the gap before it.
     private static let outerRingGrowth: CGFloat = 1.5
 
+    /// The crew the warp core shows: the pilot's tree, plus the sub-agents a seat started
+    /// while answering a note. Those records hang off the seat (their parent is a seat id),
+    /// not the pilot's tree — Vibe is never the pilot, so this is where its suborbitals
+    /// live — and without this they would never appear in the core. They orbit the center
+    /// like tree orbitals. Tree keys are `"pilot"` and `"sub:<orbitalID>"`; every other
+    /// key is a seat.
+    public static func crewNodes(groups: [String: [Subagent]]) -> [OrbitNode] {
+        let tree = (groups[SubagentStore.pilotQueue] ?? []).map { parent in
+            OrbitNode(
+                agent: parent,
+                children: (groups[SubagentStore.parentValue(forOrbital: parent.id)] ?? [])
+                    .map { OrbitNode(agent: $0, children: []) }
+            )
+        }
+        let seatCrew = groups
+            .filter { $0.key != SubagentStore.pilotQueue && !$0.key.hasPrefix(SubagentStore.orbitalParentPrefix) }
+            .values
+            .flatMap { $0 }
+            .sorted { ($0.created, $0.id) < ($1.created, $1.id) }
+            .map { OrbitNode(agent: $0, children: []) }
+        return tree + seatCrew
+    }
+
     /// Pitch of the gap that reaches ring `index`. The first two rings share a pitch of 1.
     private static func ringGapWeight(index: Int) -> CGFloat {
         guard index >= 2 else { return 1 }
