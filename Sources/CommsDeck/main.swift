@@ -1,5 +1,6 @@
 //
 //  main.swift
+// Test change: staged by pilot for owner build/commit check (2026-12-05).
 //  CommsDeck
 //
 //  Entry point. Two modes:
