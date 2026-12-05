@@ -79,7 +79,7 @@ and the Warp Core shows a card for each agent that is working. **All** shows eve
 2. Drag **Comms Deck** onto **Applications**.
 3. Double-click **Set Up Comms Deck.command** in the disk image. If macOS won't open it, right-click it and
    choose **Open**.
-4. Click **Install**. The script checks your Mac and installs whichever of the Codex, Grok and GitHub
+4. If prompted, click **Install**. The script checks your Mac and installs whichever of the Codex, Grok and GitHub
    command-line tools are missing. It asks before downloading anything. GitHub's tool is checked against its
    published checksum, and if you already have a copy, the script links to it instead.
 5. The script removes the download warning from the copy in Applications, then opens Comms Deck.
@@ -90,6 +90,7 @@ and the Warp Core shows a card for each agent that is working. **All** shows eve
 
 1. Open **Accounts** in the sidebar. Each agent has a card. Click **Sign in to …** on the ones you use. Sign-in happens in your
    browser through the agent's own tool. When the tool shows a one-time code, the app shows it too.
+   Accounts cards offer **Install in Terminal** for supported missing CLIs.
    For Claude, the card has an **Install Claude Code** button if the tool is missing.
 2. Leave the switches off for now. Each agent starts with no tools, so it can only reply with text.
    Turn on **Administrator Mode**, **Web search** or **Memory** for an agent only when you need them.

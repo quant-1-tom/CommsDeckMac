@@ -101,6 +101,52 @@ final class AccountsModel: ObservableObject {
         if let status { apply(status) }
     }
 
+    /// The install command from `CLIInstallCommands` for this CLI, when one is known.
+    func installCommand(seat: String) -> String? {
+        CLIInstallCommands.command(for: seat, home: cli.home)
+    }
+
+    /// A message from the last failed attempt to open Terminal, if any.
+    @Published private(set) var terminalInstallError: String?
+
+    /// Opens Terminal and runs the install command there, so the owner sees every step.
+    /// Writes a private `.command` file that removes itself when Terminal starts it.
+    func installInTerminal(seat: String, name: String) {
+        terminalInstallError = nil
+        guard let command = installCommand(seat: seat),
+              let script = CLIInstallCommands.terminalScript(name: name, command: command) else {
+            terminalInstallError = "No install command is known for \(name)."
+            return
+        }
+        do {
+            let directory = FileManager.default.temporaryDirectory
+                .appendingPathComponent("commsdeck-install-\(UUID().uuidString)", isDirectory: true)
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false,
+                                                    attributes: [.posixPermissions: 0o700])
+            let file = directory.appendingPathComponent("Install \(seat).command")
+            try Data(script.utf8).write(to: file, options: .withoutOverwriting)
+            try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: file.path)
+            let terminal = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.Terminal")
+                ?? URL(fileURLWithPath: "/System/Applications/Utilities/Terminal.app")
+            NSWorkspace.shared.open([file], withApplicationAt: terminal,
+                                    configuration: NSWorkspace.OpenConfiguration()) { [weak self] _, error in
+                guard let error else { return }
+                Task { @MainActor [weak self] in
+                    self?.terminalInstallError = "Terminal did not open: \(error.localizedDescription)"
+                }
+            }
+        } catch {
+            terminalInstallError = "Could not prepare the install: \(error.localizedDescription)"
+        }
+    }
+
+    /// Copies the install command, for running it by hand.
+    func copyInstallCommand(seat: String) {
+        guard let command = installCommand(seat: seat) else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(command, forType: .string)
+    }
+
     // MARK: - Sign In
 
     /// Starts a sign-in attempt.

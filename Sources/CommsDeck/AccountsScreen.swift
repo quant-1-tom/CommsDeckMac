@@ -62,6 +62,12 @@ struct AccountsView: View {
             }
             githubAccounts.refresh()
         }
+        // Coming back from a Terminal install re-checks, so a new CLI shows as installed.
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            for runtime in runtimes {
+                if case .cliMissing = runtime.accounts.status { runtime.accounts.refresh() }
+            }
+        }
     }
 
     private static func signInNote(for seat: String, name: String) -> String {
@@ -309,6 +315,9 @@ private struct AgentAccountCard: View {
                         .font(.caption.monospaced())
                         .textSelection(.enabled)
                 }
+                if let command = accounts.installCommand(seat: seat) {
+                    terminalInstall(command)
+                }
             }
 
         case .signedOut:
@@ -496,6 +505,46 @@ private struct AgentAccountCard: View {
     }
 
     // MARK: - Pieces
+
+    /// The install command, with a button that runs it in Terminal and one that copies it.
+    /// Shown only while the CLI is missing, so it disappears once the CLI is found.
+    private func terminalInstall(_ command: String) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(accounts.canInstallCLI ? "Or install it in Terminal:" : "Install command:")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            Text(command)
+                .font(.caption.monospaced())
+                .textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(6)
+                .background(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(Color.primary.opacity(0.05))
+                )
+            HStack(spacing: 10) {
+                if accounts.canInstallCLI {
+                    Button("Install in Terminal") { accounts.installInTerminal(seat: seat, name: name) }
+                } else {
+                    Button("Install") { accounts.installInTerminal(seat: seat, name: name) }
+                        .buttonStyle(.borderedProminent)
+                        .tint(DeckTheme.brandPurple)
+                }
+                Button("Copy command") { accounts.copyInstallCommand(seat: seat) }
+                Button("Check again") { accounts.refresh() }
+            }
+            .disabled(accounts.isInstalling)
+            Text("Opens Terminal and runs the command above. When it finishes, come back here.")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+            if let error = accounts.terminalInstallError {
+                Text(error)
+                    .font(.caption)
+                    .foregroundStyle(.red)
+            }
+        }
+        .padding(.top, 4)
+    }
 
     private var cancelButton: some View {
         Button("Cancel") { accounts.cancelSignIn() }
