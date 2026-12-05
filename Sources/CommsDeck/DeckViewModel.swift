@@ -630,7 +630,6 @@ final class DeckViewModel: ObservableObject {
 
     // MARK: - Account Usage
 
-    @Published var contextUsage: [String: ContextUsage] = [:]
     @Published var accountUsage: [String: AccountUsage] = [:]
     @Published var isRefreshingUsage = false
     var usageSources: [AccountUsageSource] { runtimes.compactMap(\.usage) }
@@ -733,14 +732,6 @@ final class DeckViewModel: ObservableObject {
         // until it checks in over MCP or is connected from the Accounts screen.
         let configured = mailbox.configuredSeatIDs()
         let ordered = AgentOrder.applying(configured, preferred: agentOrder)
-        let contextStore = ContextUsageStore(root: mailbox.root)
-        var readings: [String: ContextUsage] = [:]
-        for seat in ["claude", "codex", "grok"] where configured.contains(seat) {
-            readings[seat] = contextStore.load(seat: seat)
-        }
-        if readings != contextUsage {
-            contextUsage = readings
-        }
         let next = ordered.map { seatID in
             SeatSnapshot(
                 descriptor: Seats.descriptor(for: seatID),

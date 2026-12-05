@@ -111,55 +111,9 @@ struct AccountUsagePanel: View {
                 case .notInstalled:
                     secondaryLine("Not installed")
                 }
-
-                contextRow(model.contextUsage[usage.seat], accent: accent)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    private func contextRow(_ usage: ContextUsage?, accent: Color) -> some View {
-        let fraction = usage?.fraction
-        let color: Color = (fraction ?? 0) > 0.9 ? .red : (fraction ?? 0) >= 0.7 ? .orange : accent
-
-        return VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 8) {
-                Text("Context")
-                Spacer()
-                if let usage {
-                    if let window = usage.windowTokens, fraction != nil {
-                        Text("\(tokenText(usage.usedTokens)) of \(tokenText(window))")
-                            .foregroundStyle(color)
-                    } else {
-                        Text("\(tokenText(usage.usedTokens)) used")
-                    }
-                } else {
-                    Text("Unknown")
-                }
-            }
-            .font(.caption.monospacedDigit())
-            .foregroundStyle(.secondary)
-            .accessibilityElement(children: .combine)
-
-            if let fraction {
-                GeometryReader { geometry in
-                    Capsule()
-                        .fill(DeckTheme.subtleBorder)
-                        .overlay(alignment: .leading) {
-                            Capsule()
-                                .fill(color)
-                                .frame(width: geometry.size.width * min(max(fraction, 0), 1))
-                        }
-                }
-                .frame(height: 4)
-                .accessibilityHidden(true)
-            }
-        }
-    }
-
-    private func tokenText(_ count: Int) -> String {
-        guard count >= 1_000 else { return count.formatted() }
-        return "\((Double(count) / 1_000).formatted(.number.precision(.fractionLength(0))))k"
     }
 
     private func windowRow(_ window: UsageWindow, now: Date) -> some View {

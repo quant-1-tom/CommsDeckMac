@@ -56,8 +56,7 @@ Markdown links for file paths so the self-check can validate them.
   [CodexDispatcher.swift](Sources/CommsDeckCore/CodexDispatcher.swift), and
   [GrokDispatcher.swift](Sources/CommsDeckCore/GrokDispatcher.swift).
   When adding a kind, register its executor and check the hard-coded `Subagents.kinds`
-  fallback, `Seats.answeringAgents`, the view model's context-usage list, and
-  [SubagentChecks.swift](Sources/CommsDeckSelfTest/SubagentChecks.swift).
+  fallback, `Seats.answeringAgents`, and [SubagentChecks.swift](Sources/CommsDeckSelfTest/SubagentChecks.swift).
 - **Tasks board** — [CommsTask.swift](Sources/CommsDeckCore/CommsTask.swift) owns
   stages, mutations, and persistence. [SecondarySurfaceViews.swift](Sources/CommsDeck/SecondarySurfaceViews.swift)
   renders the board and routes owner actions through the view model.

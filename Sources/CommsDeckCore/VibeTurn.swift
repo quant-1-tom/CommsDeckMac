@@ -25,6 +25,19 @@
 //    to `always`. MCP servers, connectors and Vibe's own subagents are off.
 //  * Vibe's own `sudo` rule and its guardrails on some git options still ask, so
 //    they stay refused in a headless turn.
+//  * Even with `bash` set to `always`, Vibe's bash rules still ask (and a headless
+//    turn then refuses with "Tool execution denied by approval callback") for:
+//    - a recursive read such as `grep -rn x .`, when `sensitive_file_patterns` is
+//      not empty ("dynamic sensitive-file read", core/tools/builtins/bash.py
+//      `resolve_permission`). With the shell on that list protects nothing
+//      (`python3 -c` reads any file), so an on shell switch sends it empty.
+//    - any file redirection (`>`, `>>`) and any `$(...)`, `<(...)` or here-doc
+//      ("shell syntax requiring approval", _shell_permission_analysis.py). This
+//      rule has no setting, and the only way past it (auto-approve) also lifts
+//      the denylist and `outside_workdir = deny`, so the turn rules tell Vibe to
+//      write with `tee -a` or its file tools instead (`turnRules`).
+//  * Vibe 3.2.1 has no separate `grep` tool ("matches no tool"; it searches
+//    through `bash`), so the read switch offers only `read_file`.
 //
 
 import Foundation
@@ -48,7 +61,7 @@ extension VibeCLI {
     /// Vibe tools each switch turns on. GitHub access works through the shell.
     static func toolNames(for capability: AgentCapability) -> [String] {
         switch capability {
-        case .readFiles: return ["read_file", "grep"]
+        case .readFiles: return ["read_file"]
         case .editFiles: return ["edit", "write_file"]
         case .runCommands: return ["bash"]
         case .useWeb: return ["web_search", "web_fetch"]
@@ -93,9 +106,33 @@ extension VibeCLI {
         return tools
     }
 
+    /// The per-tool settings sent as `VIBE_TOOLS`. With the shell on, `bash` also
+    /// gets an empty `sensitive_file_patterns`, so a recursive `grep` is not refused.
+    public static func toolSettings(for policy: AgentToolPolicy) -> [String: [String: Any]] {
+        var tools: [String: [String: Any]] = toolPermissions(for: policy).mapValues { ["permission": $0] }
+        if policy.grantsShell { tools["bash"]?["sensitive_file_patterns"] = [String]() }
+        return tools
+    }
+
+    /// Shell advice added to the turn rules when the shell is on: what Vibe's
+    /// built-in bash rules refuse in a headless turn whatever the switches say.
+    public static let shellRules = """
+    Vibe shell rules for this turn: shell commands run without asking, but Vibe itself refuses any \
+    file redirection (`>` or `>>`) and any `$(...)`, `<(...)` or here-doc, because a headless turn \
+    cannot approve them. Write files with `tee` instead, for example \
+    `mkdir -p .commsdeck-notes && date -u "+- [%Y-%m-%dT%H:%M:%SZ] Did X" | tee -a .commsdeck-notes/NAME.md >/dev/null` or \
+    `printf '%s\\n' "text" | tee -a FILE >/dev/null`, or use the file tools when they are on. \
+    Redirecting to /dev/null (`2>/dev/null`) is fine.
+    """
+
+    /// The rules file for one turn: the app's rules, plus `shellRules` when the shell is on.
+    public static func turnRules(_ rules: String, policy: AgentToolPolicy) -> String {
+        policy.grantsShell ? rules + "\n\n" + shellRules : rules
+    }
+
     /// The `VIBE_*` settings for one turn, read by Vibe's environment config layer.
     public static func configEnvironment(for policy: AgentToolPolicy) -> [String: String] {
-        let tools = toolPermissions(for: policy).mapValues { ["permission": $0] }
+        let tools = toolSettings(for: policy)
         let json = (try? JSONSerialization.data(withJSONObject: tools, options: [.sortedKeys]))
             .flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
         return [
@@ -137,7 +174,7 @@ extension VibeCLI {
         do {
             try files.createDirectory(at: outputDirectory, withIntermediateDirectories: false,
                                       attributes: [.posixPermissions: 0o700])
-            try rules.write(to: rulesFile, atomically: false, encoding: .utf8)
+            try Self.turnRules(rules, policy: policy).write(to: rulesFile, atomically: false, encoding: .utf8)
         } catch {
             return .failure(SubagentFailure("Could not prepare the Vibe turn."))
         }

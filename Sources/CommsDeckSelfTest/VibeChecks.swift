@@ -50,7 +50,7 @@ let vibeChecks: [Check] = [
     Check(name: "vibe permissions: each switch maps to Vibe tool permissions, off stays blocked") {
         let desktop = URL(fileURLWithPath: "/Users/someone/Desktop", isDirectory: true)
         let switchTools: [AgentCapability: [String]] = [
-            .readFiles: ["read_file", "grep"], .editFiles: ["edit", "write_file"],
+            .readFiles: ["read_file"], .editFiles: ["edit", "write_file"],
             .runCommands: ["bash"], .useWeb: ["web_search", "web_fetch"],
         ]
         let allSwitchTools = Set(switchTools.values.flatMap { $0 })
@@ -81,8 +81,18 @@ let vibeChecks: [Check] = [
 
             let environment = VibeCLI.configEnvironment(for: policy)
             let decoded = try JSONSerialization.jsonObject(with: Data((environment["VIBE_TOOLS"] ?? "").utf8))
-                as? [String: [String: String]]
-            try expectEqual(decoded?.mapValues { $0["permission"] ?? "" }, permissions, "VIBE_TOOLS is the same map")
+                as? [String: [String: Any]]
+            try expectEqual(decoded?.mapValues { ($0["permission"] as? String) ?? "" }, permissions, "VIBE_TOOLS is the same map")
+            // Vibe's bash rules ask about a recursive read while this list has entries,
+            // and a headless turn refuses every ask: an on shell sends it empty.
+            let sensitive = decoded?["bash"]?["sensitive_file_patterns"] as? [String]
+            try expectEqual(sensitive, policy.grantsShell ? [] : nil, "recursive grep is not refused when the shell is on")
+            try expect(decoded?.keys.contains("grep") == false && !enabled.contains("grep"),
+                       "Vibe has no separate grep tool; it searches through bash")
+            let rules = VibeCLI.turnRules("BASE", policy: policy)
+            try expect(rules.hasPrefix("BASE"), "the app's rules come first")
+            try expectEqual(rules.contains("tee -a .commsdeck-notes/"), policy.grantsShell,
+                            "the shell advice (tee, not redirection) is added only when the shell is on")
             try expectEqual(environment["VIBE_OUTSIDE_WORKDIR"], "deny", "outside paths refused")
             try expectEqual(environment["VIBE_BYPASS_TOOL_PERMISSIONS"], "false", "no bypass")
             try expectEqual(environment["VIBE_ENABLE_AUTO_APPROVE"], "false", "auto-approve unavailable")
@@ -153,6 +163,7 @@ let vibeChecks: [Check] = [
         try expect(prompt.contains("Check a greeting."), "brief sent over stdin")
         let rules = try fake.read("rules", in: folder)
         try expect(rules.contains("orbital"), "orbital rules supplied to Vibe")
+        try expect(!rules.contains(VibeCLI.shellRules), "no shell advice when the shell switch is off")
 
         _ = hub.handle(reply: "[[subagent: Smoke]]\nFollow up.", caller: .pilot(seat: "claude"), callerPolicy: policy)
         let followupArgs = try fake.read("arguments", in: folder)
