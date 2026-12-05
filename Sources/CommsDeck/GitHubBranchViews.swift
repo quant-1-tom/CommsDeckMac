@@ -199,8 +199,9 @@ struct PullRequestsList: View {
         }
     }
 
-    private func row(_ pullRequest: PullRequest) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
+    private func row(_ review: PullRequestReview) -> some View {
+        let pullRequest = review.request
+        return VStack(alignment: .leading, spacing: 2) {
             HStack(spacing: 6) {
                 Text(pullRequest.title)
                     .font(.subheadline)
@@ -217,6 +218,9 @@ struct PullRequestsList: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
+            Text(review.checks.rawValue)
+                .font(.caption)
+                .foregroundColor(review.checks == .failing ? .red : .secondary)
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 7)
@@ -232,45 +236,76 @@ struct PullRequestDetail: View {
     @ObservedObject var model: GitHubModel
 
     var body: some View {
-        if let pullRequest = model.pullRequests.first(where: { $0.number == model.selectedPullRequest }) {
-            VStack(alignment: .leading, spacing: 12) {
-                Text("\(pullRequest.title) #\(pullRequest.number)")
-                    .font(.title3.weight(.semibold))
-                    .textSelection(.enabled)
-                Text("\(pullRequest.author) wants to merge \(pullRequest.headRef) into \(pullRequest.baseRef)")
+        Group {
+            if let review = model.pullRequests.first(where: { $0.id == model.selectedPullRequest }) {
+                detail(review)
+            } else {
+                Text("Select a pull request to read it.")
                     .font(.callout)
                     .foregroundStyle(.secondary)
-                if let updated = pullRequest.updated {
-                    Text("Updated \(updated.formatted(.relative(presentation: .named)))")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-                HStack {
-                    Button("Open on GitHub") {
-                        if let url = URL(string: pullRequest.url) { model.open(url) }
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .tint(DeckTheme.brandPurple)
-                    Button("Check Out Branch") { model.checkOutPullRequest(pullRequest.number) }
-                        .disabled(model.isWorking)
-                }
-                Divider().overlay(DeckTheme.subtleBorder)
-                ScrollView {
-                    Text(pullRequest.body.isEmpty ? "No description." : pullRequest.body)
-                        .font(.callout)
-                        .foregroundStyle(pullRequest.body.isEmpty ? .secondary : .primary)
-                        .textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-            .padding(18)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        } else {
-            Text("Select a pull request to read it.")
+        }
+        .alert("Merge pull request?", isPresented: mergeBinding, presenting: model.pendingMerge) { _ in
+            Button("Merge", role: .destructive) { model.confirmMerge() }
+            Button("Cancel", role: .cancel) { model.pendingMerge = nil }
+        } message: { review in
+            Text("Merge #\(review.id) “\(review.request.title)” into \(review.request.baseRef) on GitHub?")
+        }
+    }
+
+    private var mergeBinding: Binding<Bool> {
+        Binding(get: { model.pendingMerge != nil }, set: { if !$0 { model.pendingMerge = nil } })
+    }
+
+    private func detail(_ review: PullRequestReview) -> some View {
+        let pullRequest = review.request
+        return VStack(alignment: .leading, spacing: 12) {
+            Text("\(pullRequest.title) #\(pullRequest.number)")
+                .font(.title3.weight(.semibold))
+                .textSelection(.enabled)
+            Text("\(pullRequest.author) wants to merge \(pullRequest.headRef) into \(pullRequest.baseRef)")
                 .font(.callout)
                 .foregroundStyle(.secondary)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            if let updated = pullRequest.updated {
+                Text("Updated \(updated.formatted(.relative(presentation: .named)))")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            HStack {
+                Button("Open on GitHub") {
+                    if let url = URL(string: pullRequest.url) { model.open(url) }
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(DeckTheme.brandPurple)
+                Button("Check Out Branch") { model.checkOutPullRequest(pullRequest.number) }
+                    .disabled(model.isWorking)
+            }
+            HStack {
+                Button("Ready for Review") { model.performPullRequestAction(.ready, on: review) }
+                    .disabled(!model.canReview(.ready, review))
+                Button("Approve") { model.performPullRequestAction(.approve, on: review) }
+                    .disabled(!model.canReview(.approve, review))
+                Button("Merge…") { model.pendingMerge = review }
+                    .disabled(!model.canReview(.merge, review))
+            }
+            if let error = model.pullRequestViewerError {
+                Text(error)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .textSelection(.enabled)
+            }
+            Divider().overlay(DeckTheme.subtleBorder)
+            ScrollView {
+                Text(pullRequest.body.isEmpty ? "No description." : pullRequest.body)
+                    .font(.callout)
+                    .foregroundStyle(pullRequest.body.isEmpty ? .secondary : .primary)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
         }
+        .padding(18)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 }
 
