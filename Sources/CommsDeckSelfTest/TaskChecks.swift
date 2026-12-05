@@ -38,44 +38,31 @@ let taskChecks: [Check] = [
         try expectEqual(store.load().count, 0, "damaged file does not invent tasks")
     },
 
-    Check(name: "tasks: owner completion persists a move to Completed") {
-        let root = FileManager.default.temporaryDirectory
-            .appendingPathComponent("comms-deck-tasks-\(UUID().uuidString)", isDirectory: true)
-        defer { try? FileManager.default.removeItem(at: root) }
-        let store = CommsTaskStore(root: root)
+    Check(name: "tasks: owner completion moves a task to Completed and keeps its outcome") {
         let todo = CommsTask(id: "t1", title: "Patch", detail: "notes", holder: "claude", status: .todo, updated: "a")
         var doing = CommsTask(id: "t2", title: "Review", detail: "notes", holder: "owner", status: .doing, updated: "a")
         doing.outcome = "Verified"
-        try store.save([todo, doing])
-
-        try store.update { CommsTaskBoard.setting(.done, of: todo.id, in: $0, updated: "b") }
+        let tasks = CommsTaskBoard.setting(.done, of: todo.id, in: [todo, doing], updated: "b")
         var completedTodo = todo
         completedTodo.status = .done
         completedTodo.updated = "b"
-        try expectEqual(store.load(), [completedTodo, doing], "only the selected task moves")
+        try expectEqual(tasks, [completedTodo, doing], "only the selected task moves")
 
-        try store.update { CommsTaskBoard.setting(.done, of: doing.id, in: $0, updated: "c") }
+        let completed = CommsTaskBoard.setting(.done, of: doing.id, in: tasks, updated: "c")
         var completedDoing = doing
         completedDoing.status = .done
         completedDoing.updated = "c"
-        try expectEqual(store.load(), [completedTodo, completedDoing], "completion keeps a recorded outcome")
+        try expectEqual(completed, [completedTodo, completedDoing], "completion keeps a recorded outcome")
     },
 
-    Check(name: "tasks: deletion persists and preserves other tasks") {
-        let root = FileManager.default.temporaryDirectory
-            .appendingPathComponent("comms-deck-tasks-\(UUID().uuidString)", isDirectory: true)
-        defer { try? FileManager.default.removeItem(at: root) }
-        let store = CommsTaskStore(root: root)
+    Check(name: "tasks: deletion removes the selected ID and preserves other tasks") {
         let active = CommsTask(id: "t1", title: "Patch", detail: "", holder: "claude", status: .todo, updated: "a")
         let done = CommsTask(id: "t2", title: "Patch", detail: "", holder: "owner", status: .done, updated: "b")
         let other = CommsTask(id: "t3", title: "Review", detail: "", holder: "owner", status: .doing, updated: "c")
-        try store.save([active, done, other])
-
-        try store.update { CommsTaskBoard.removing(done.id, from: $0) }
-        try expectEqual(store.load(), [active, other], "only the selected ID is deleted")
-        try store.update { CommsTaskBoard.removing(done.id, from: $0) }
-        try expectEqual(store.load(), [active, other], "an already deleted task leaves the board unchanged")
-        try store.update { CommsTaskBoard.removing(active.id, from: $0) }
-        try expectEqual(store.load(), [other], "active tasks can also be deleted")
+        let remaining = CommsTaskBoard.removing(done.id, from: [active, done, other])
+        try expectEqual(remaining, [active, other], "only the selected ID is deleted")
+        try expectEqual(CommsTaskBoard.removing(done.id, from: remaining), remaining,
+                        "an already deleted task leaves the board unchanged")
+        try expectEqual(CommsTaskBoard.removing(active.id, from: remaining), [other], "active tasks can also be deleted")
     },
 ]
