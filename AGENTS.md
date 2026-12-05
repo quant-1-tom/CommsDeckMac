@@ -23,6 +23,7 @@ Markdown links for file paths so the self-check can validate them.
   Vibe, Gravity, and Devin use [SignInSeatDispatcher](Sources/CommsDeckCore/SignInSeat.swift).
   These sign-in-only placeholders can appear connected in Accounts while having
   no turn runner or orbital executor.
+- **Vibe orbital** — Placeholder for the Vibe dispatcher and registration map.
 - **Orbital kinds and dispatchers** — [Subagents.swift](Sources/CommsDeckCore/Subagents.swift)
   parses commands and runs the hub. [SubagentStore.swift](Sources/CommsDeckCore/SubagentStore.swift)
   persists crew and results. The view model registers runtimes conforming to
@@ -39,7 +40,11 @@ Markdown links for file paths so the self-check can validate them.
   renders the board and routes owner actions through the view model.
   [PilotTasks.swift](Sources/CommsDeckCore/PilotTasks.swift) decodes and applies pilot
   updates. [PilotDispatcher.swift](Sources/CommsDeckCore/PilotDispatcher.swift)
-  writes them through the same store. See [TaskChecks.swift](Sources/CommsDeckSelfTest/TaskChecks.swift).
+  writes them through the same store. The `tasks-delete-complete` branch
+  (`71883d5`) adds Complete and Delete buttons in the task row. Complete uses the
+  view model's status setter. Delete confirms in the view model, then removes
+  the task by ID through the existing store. [TaskChecks.swift](Sources/CommsDeckSelfTest/TaskChecks.swift)
+  covers both transitions with in-memory tasks on that branch.
 - **Pilot handover** — [PilotPickerView.swift](Sources/CommsDeck/PilotPickerView.swift)
   exposes pilot selection. [Pilot.swift](Sources/CommsDeckCore/Pilot.swift)
   persists the epoch and pending handover. The pilot dispatcher builds the
@@ -48,8 +53,10 @@ Markdown links for file paths so the self-check can validate them.
   posting a successful reply if the epoch still matches. See
   [PilotChecks.swift](Sources/CommsDeckSelfTest/PilotChecks.swift) and
   [BriefingChecks.swift](Sources/CommsDeckSelfTest/BriefingChecks.swift).
-- **Self-checks** — From the worktree root, run `swift build --disable-sandbox`
-  followed by `.build/debug/CommsDeckSelfTest`. The runner registers checks in
+- **Self-checks** — From the worktree root outside the orbital sandbox, run
+  `swift build --disable-sandbox && .build/debug/CommsDeckSelfTest`. About 151 checks
+  fail inside the orbital sandbox with fixture permission errors.
+  The runner registers checks in
   [main.swift](Sources/CommsDeckSelfTest/main.swift) and assertions live in
   [Harness.swift](Sources/CommsDeckSelfTest/Harness.swift).
   [AgentMapChecks.swift](Sources/CommsDeckSelfTest/AgentMapChecks.swift) checks this map.
