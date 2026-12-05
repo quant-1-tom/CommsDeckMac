@@ -1,6 +1,68 @@
-# Rules for agents working on Comms Deck
+# Comms Deck agent map
 
-Read `HANDOFF.md` first. It describes the layout, the commands, and the open items.
+[Package.swift](Package.swift) defines the SwiftUI app, the UI-free core, and the
+self-check executable. [HANDOFF.md](HANDOFF.md) provides historical context.
+
+## Where to work
+
+Use the shared clone and a worktree per orbital. From the shared clone, run
+`git worktree add ../wt-agent-map -b docs/agent-map`, substituting your own
+worktree and branch names. Make edits and run checks from your worktree.
+
+Update this map in the same change when behavior moves. Use repository-relative
+Markdown links for file paths so the self-check can validate them.
+
+## Where to look
+
+- **Seats and sign-in** — [Seats.swift](Sources/CommsDeckCore/Seats.swift) defines
+  seat descriptors and the note-answering set. [AccountsScreen.swift](Sources/CommsDeck/AccountsScreen.swift)
+  and [AccountsModel.swift](Sources/CommsDeck/AccountsModel.swift) handle Accounts UI and state.
+  [AgentCLI.swift](Sources/CommsDeckCore/AgentCLI.swift) contains shared CLI support.
+  [VibeCLI.swift](Sources/CommsDeckCore/VibeCLI.swift) checks ACP auth status.
+  [DeckViewModel.swift](Sources/CommsDeck/DeckViewModel.swift) wires the runtimes.
+  Vibe, Gravity, and Devin use [SignInSeatDispatcher](Sources/CommsDeckCore/SignInSeat.swift).
+  These sign-in-only placeholders can appear connected in Accounts while having
+  no turn runner or orbital executor.
+- **Orbital kinds and dispatchers** — [Subagents.swift](Sources/CommsDeckCore/Subagents.swift)
+  parses commands and runs the hub. [SubagentStore.swift](Sources/CommsDeckCore/SubagentStore.swift)
+  persists crew and results. The view model registers runtimes conforming to
+  `DeckSubagentDispatcher`. The hub's `registeredSeats` supplies the kinds in
+  [PilotBriefing.swift](Sources/CommsDeckCore/PilotBriefing.swift). Turn runners live in
+  [ClaudeDispatcher.swift](Sources/CommsDeckCore/ClaudeDispatcher.swift),
+  [CodexDispatcher.swift](Sources/CommsDeckCore/CodexDispatcher.swift), and
+  [GrokDispatcher.swift](Sources/CommsDeckCore/GrokDispatcher.swift).
+  When adding a kind, register its executor and check the hard-coded `Subagents.kinds`
+  fallback, `Seats.answeringAgents`, the view model's context-usage list, and
+  [SubagentChecks.swift](Sources/CommsDeckSelfTest/SubagentChecks.swift).
+- **Tasks board** — [CommsTask.swift](Sources/CommsDeckCore/CommsTask.swift) owns
+  stages, mutations, and persistence. [SecondarySurfaceViews.swift](Sources/CommsDeck/SecondarySurfaceViews.swift)
+  renders the board and routes owner actions through the view model.
+  [PilotTasks.swift](Sources/CommsDeckCore/PilotTasks.swift) decodes and applies pilot
+  updates. [PilotDispatcher.swift](Sources/CommsDeckCore/PilotDispatcher.swift)
+  writes them through the same store. See [TaskChecks.swift](Sources/CommsDeckSelfTest/TaskChecks.swift).
+- **Pilot handover** — [PilotPickerView.swift](Sources/CommsDeck/PilotPickerView.swift)
+  exposes pilot selection. [Pilot.swift](Sources/CommsDeckCore/Pilot.swift)
+  persists the epoch and pending handover. The pilot dispatcher builds the
+  handover through the pilot briefing with the adopted crew, tasks, waiting
+  results, and recent pilot conversation. It consumes the pending handover after
+  posting a successful reply if the epoch still matches. See
+  [PilotChecks.swift](Sources/CommsDeckSelfTest/PilotChecks.swift) and
+  [BriefingChecks.swift](Sources/CommsDeckSelfTest/BriefingChecks.swift).
+- **Self-checks** — From the worktree root, run `swift build --disable-sandbox`
+  followed by `.build/debug/CommsDeckSelfTest`. The runner registers checks in
+  [main.swift](Sources/CommsDeckSelfTest/main.swift) and assertions live in
+  [Harness.swift](Sources/CommsDeckSelfTest/Harness.swift).
+  [AgentMapChecks.swift](Sources/CommsDeckSelfTest/AgentMapChecks.swift) checks this map.
+  Run without `--if-changed` to bypass the clean-commit cache.
+- **Version bumps** — [VERSION](VERSION) holds the marketing version.
+  [VersionChange.swift](Sources/CommsDeckCore/VersionChange.swift) defines fix
+  (patch) and feature (minor) bumps. On an in-app push,
+  [GitHubModel.swift](Sources/CommsDeck/GitHubModel.swift) calls
+  [GitRepository.swift](Sources/CommsDeckCore/GitRepository.swift) to commit the
+  bump, push, and publish the release for a GitHub remote.
+  [make-app.sh](scripts/make-app.sh) packages the app and sets the build number
+  from the commit count. [build-release.sh](scripts/build-release.sh) makes the
+  disk image and checksum. See [VersionChecks.swift](Sources/CommsDeckSelfTest/VersionChecks.swift).
 
 ## Never
 
@@ -29,5 +91,5 @@ Read `HANDOFF.md` first. It describes the layout, the commands, and the open ite
 ## Conventions
 
 - Swift 5 language mode, SwiftPM tools 5.9, macOS 13 minimum. Core code has no UI imports.
-- New behaviour that can be tested offline gets a check in `Sources/CommsDeckSelfTest`. Tests use a
+- New behaviour that can be tested offline gets a check in [Sources/CommsDeckSelfTest](Sources/CommsDeckSelfTest). Tests use a
   fake CLI shell script in a temporary folder, never the real CLIs or the owner's data.
