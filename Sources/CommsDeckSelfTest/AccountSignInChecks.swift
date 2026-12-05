@@ -40,28 +40,37 @@ private struct FakeVibe {
         exit 2
         """#
         let acp = #"""
-        #!/bin/sh
-        ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-        input=$(cat)
-        # Like the real vibe-acp: auth methods are extensions, named with a leading underscore.
-        if ! printf '%s' "$input" | grep -q '"_auth/'; then
-          echo '{"jsonrpc":"2.0","id":2,"error":{"code":-32601,"message":"Method not found"}}'
-          sleep 30
-          exit 0
-        fi
-        if printf '%s' "$input" | grep -q '"_auth/signOut"'; then
-          rm -f "$ROOT/signed-in"
-          echo '{"jsonrpc":"2.0","id":2,"result":{}}'
-          sleep 30
-          exit 0
-        fi
-        if [ -f "$ROOT/signed-in" ]; then
-          echo '{"jsonrpc":"2.0","id":2,"result":{"authenticated":true,"authState":"os_keyring","signOutAvailable":true}}'
-        else
-          echo '{"jsonrpc":"2.0","id":2,"result":{"authenticated":false,"authState":"signed_out","signOutAvailable":false}}'
-        fi
-        sleep 30
-        exit 0
+        #!/usr/bin/perl
+        # Like the real vibe-acp: auth methods are extensions named with a leading underscore,
+        # requests are answered a moment after they arrive, and at end of input it quits
+        # without answering, so a caller must keep stdin open until it has its answer.
+        use strict; use warnings; use IO::Select; use File::Basename;
+        $| = 1;
+        my $root = dirname(dirname(__FILE__));
+        my $select = IO::Select->new(\*STDIN);
+        my ($buffer, @pending) = ('');
+        while (1) {
+            if ($select->can_read(0.3)) {
+                my $read = sysread(STDIN, my $chunk, 4096);
+                exit 0 unless $read;
+                $buffer .= $chunk;
+                push @pending, $1 while $buffer =~ s/^(.*)\n//;
+                next;
+            }
+            for my $line (@pending) {
+                if ($line =~ /"_auth\/signOut"/) {
+                    unlink "$root/signed-in";
+                    print qq({"jsonrpc":"2.0","id":2,"result":{}}\n);
+                } elsif ($line =~ /"_auth\/status"/) {
+                    my $in = -e "$root/signed-in" ? 'true,"authState":"os_keyring","signOutAvailable":true'
+                                                  : 'false,"authState":"signed_out","signOutAvailable":false';
+                    print qq({"jsonrpc":"2.0","id":2,"result":{"authenticated":$in}}\n);
+                } elsif ($line =~ /"auth\//) {
+                    print qq({"jsonrpc":"2.0","id":2,"error":{"code":-32601,"message":"Method not found"}}\n);
+                }
+            }
+            @pending = ();
+        }
         """#
         try writeExecutable(setup, bin.appendingPathComponent("vibe"))
         try writeExecutable(acp, bin.appendingPathComponent("vibe-acp"))

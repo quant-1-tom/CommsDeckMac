@@ -82,7 +82,8 @@ public struct VibeCLI: AgentCLI {
             ["--acp"],
             timeout: 20,
             input: Self.acpInput(method: "_auth/status", id: 2),
-            stopWhenStdoutContains: "\"authenticated\""
+            stopWhenStdoutContains: "\"authenticated\"",
+            holdInputOpen: true
         )
         return Self.parseAuthStatus(output)
     }
@@ -94,7 +95,8 @@ public struct VibeCLI: AgentCLI {
             ["--acp"],
             timeout: 20,
             input: Self.acpInput(method: "_auth/signOut", id: 2),
-            stopWhenStdoutContains: "\"id\":2"
+            stopWhenStdoutContains: "\"id\":2",
+            holdInputOpen: true
         )
         let printed = (output.stdout + output.stderr).lowercased()
         return !printed.contains("failed to sign out") && !output.timedOut

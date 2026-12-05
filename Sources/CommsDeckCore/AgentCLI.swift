@@ -76,7 +76,8 @@ public extension AgentCLI {
         workingDirectory: URL? = nil,
         cancellation: TurnCancellation? = nil,
         onStdoutLines: (([String]) -> Void)? = nil,
-        stopWhenStdoutContains marker: String? = nil
+        stopWhenStdoutContains marker: String? = nil,
+        holdInputOpen: Bool = false
     ) -> CommandOutput {
         if cancellation?.isCancelled == true {
             return CommandOutput(status: -1, stdout: "", stderr: "", cancelled: true)
@@ -116,7 +117,20 @@ public extension AgentCLI {
                 try? FileManager.default.removeItem(at: inputURL)
             }
         }
-        if let input, let inputURL {
+        // A server that reads requests from stdin (such as an ACP agent) quits at end of
+        // input before it answers. For one, the input goes through a pipe whose write end
+        // stays open here until the command is stopped.
+        var inputPipe: Pipe?
+        defer { try? inputPipe?.fileHandleForWriting.close() }
+        if holdInputOpen, let input {
+            let pipe = Pipe()
+            inputPipe = pipe
+            do {
+                try pipe.fileHandleForWriting.write(contentsOf: Data(input.utf8))
+            } catch {
+                return CommandOutput(status: -1, stdout: "", stderr: "Could not write the command input.")
+            }
+        } else if let input, let inputURL {
             guard let handle = openAgentTempFile(inputURL) else {
                 return CommandOutput(status: -1, stdout: "", stderr: "Could not create the command input.")
             }
@@ -131,7 +145,7 @@ public extension AgentCLI {
         let pid: pid_t
         do {
             pid = try spawnAgent(
-                process, input: inputHandle ?? (process.standardInput as? FileHandle),
+                process, input: inputPipe?.fileHandleForReading ?? inputHandle ?? (process.standardInput as? FileHandle),
                 output: outHandle, error: errHandle
             )
         } catch {
