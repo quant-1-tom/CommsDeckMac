@@ -228,6 +228,22 @@ final class DeckViewModel: ObservableObject {
         storeTasks { CommsTaskBoard.setting(status, of: id, in: $0, updated: Mailbox.timestamp(for: Date())) }
     }
 
+    /// Confirms before removing a task from the board.
+    func confirmAndDeleteTask(_ task: CommsTask) {
+        let question = NSAlert()
+        question.messageText = "Delete this task?"
+        question.informativeText = "“\(task.title)” will be removed from the Tasks board."
+        question.alertStyle = .warning
+        let cancel = question.addButton(withTitle: "Cancel")
+        cancel.keyEquivalent = "\u{1b}"
+        let delete = question.addButton(withTitle: "Delete")
+        delete.keyEquivalent = ""
+        delete.hasDestructiveAction = true
+        guard question.runModal() == .alertSecondButtonReturn else { return }
+
+        storeTasks { CommsTaskBoard.removing(task.id, from: $0) }
+    }
+
     @discardableResult
     private func storeTasks(_ update: ([CommsTask]) -> [CommsTask]) -> Bool {
         do {

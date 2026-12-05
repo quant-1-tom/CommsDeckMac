@@ -80,6 +80,11 @@ public enum CommsTaskBoard {
         }
     }
 
+    /// Removes the task with this ID, leaving the other tasks in order.
+    public static func removing(_ id: String, from tasks: [CommsTask]) -> [CommsTask] {
+        tasks.filter { $0.id != id }
+    }
+
     /// Moves a task between To do, Doing, and Done.
     public static func setting(_ status: TaskStage, of id: String, in tasks: [CommsTask], updated: String) -> [CommsTask] {
         tasks.map { task in

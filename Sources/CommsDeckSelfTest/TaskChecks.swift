@@ -37,4 +37,32 @@ let taskChecks: [Check] = [
         try "not json".write(to: store.fileURL, atomically: true, encoding: .utf8)
         try expectEqual(store.load().count, 0, "damaged file does not invent tasks")
     },
+
+    Check(name: "tasks: owner completion moves a task to Completed and keeps its outcome") {
+        let todo = CommsTask(id: "t1", title: "Patch", detail: "notes", holder: "claude", status: .todo, updated: "a")
+        var doing = CommsTask(id: "t2", title: "Review", detail: "notes", holder: "owner", status: .doing, updated: "a")
+        doing.outcome = "Verified"
+        let tasks = CommsTaskBoard.setting(.done, of: todo.id, in: [todo, doing], updated: "b")
+        var completedTodo = todo
+        completedTodo.status = .done
+        completedTodo.updated = "b"
+        try expectEqual(tasks, [completedTodo, doing], "only the selected task moves")
+
+        let completed = CommsTaskBoard.setting(.done, of: doing.id, in: tasks, updated: "c")
+        var completedDoing = doing
+        completedDoing.status = .done
+        completedDoing.updated = "c"
+        try expectEqual(completed, [completedTodo, completedDoing], "completion keeps a recorded outcome")
+    },
+
+    Check(name: "tasks: deletion removes the selected ID and preserves other tasks") {
+        let active = CommsTask(id: "t1", title: "Patch", detail: "", holder: "claude", status: .todo, updated: "a")
+        let done = CommsTask(id: "t2", title: "Patch", detail: "", holder: "owner", status: .done, updated: "b")
+        let other = CommsTask(id: "t3", title: "Review", detail: "", holder: "owner", status: .doing, updated: "c")
+        let remaining = CommsTaskBoard.removing(done.id, from: [active, done, other])
+        try expectEqual(remaining, [active, other], "only the selected ID is deleted")
+        try expectEqual(CommsTaskBoard.removing(done.id, from: remaining), remaining,
+                        "an already deleted task leaves the board unchanged")
+        try expectEqual(CommsTaskBoard.removing(active.id, from: remaining), [other], "active tasks can also be deleted")
+    },
 ]
