@@ -23,7 +23,11 @@ Markdown links for file paths so the self-check can validate them.
   [DeckViewModel.swift](Sources/CommsDeck/DeckViewModel.swift) wires the runtimes.
   Vibe, Gravity, and Devin use [SignInSeatDispatcher](Sources/CommsDeckCore/SignInSeat.swift).
   These sign-in-only placeholders can appear connected in Accounts while having
-  no turn runner or orbital executor.
+  no turn runner or orbital executor. Plan usage comes from a source per seat in
+  [AccountUsageSources.swift](Sources/CommsDeckCore/AccountUsageSources.swift):
+  Grok, Codex, Claude, and Vibe each have one. Vibe's comes from `vibe-acp`'s
+  `_account/read` (the monthly Vibe Code budget from Mistral's billing API) and
+  says "Usage unavailable" when the account reports no budget.
 - **Vibe orbital** — After `feature/vibe-orbital` merges, `Sources/CommsDeckCore/VibeDispatcher.swift`
   handles signed-in notes and delegated turns, and `Sources/CommsDeckCore/VibeTurn.swift`
   runs the headless CLI. Both files are currently on the feature branch only.

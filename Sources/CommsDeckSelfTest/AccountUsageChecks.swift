@@ -82,4 +82,92 @@ let accountUsageChecks: [Check] = [
         try expect(usage.windows[2].resetsAt == nil, "no reset given")
         try expectEqual(ClaudeUsageSource.parse(usageText: "Something else", now: now).state, .failed, "unreadable")
     },
+
+    Check(name: "account usage: Vibe reads the monthly Vibe Code budget from _account/read") {
+        let json = #"{"jsonrpc":"2.0","id":4,"result":{"status":"ready","plan":{"kind":"chat","name":"FREE","title":"Free"},"apiKey":{"preview":"sk-TEST"},"budget":{"usagePercentage":4.39,"resetAt":"2027-01-01T00:00:00Z","paygEnabled":false}}}"#
+        let usage = VibeUsageSource.parse(rpcResult: Data(json.utf8), now: usageNow)
+        try expectEqual(usage.seat, "vibe", "seat")
+        try expectEqual(usage.state, .ok, "state")
+        try expectEqual(usage.plan, "Free", "plan title")
+        try expectEqual(usage.windows.count, 1, "one window")
+        try expectEqual(usage.windows.first?.label, "Monthly", "window label")
+        try expectEqual(usage.windows.first?.usedPercent, 4.39, "used percent")
+        try expectEqual(usage.windows.first?.resetsAt, ISO8601DateFormatter().date(from: "2027-01-01T00:00:00Z"), "reset")
+        try expect(usage.detail == nil, "no pay-as-you-go line")
+        try expect(!"\(usage)".contains("sk-TEST"), "the key preview is never kept")
+
+        let payg = #"{"id":4,"result":{"status":"ready","plan":{"name":"PRO"},"budget":{"usagePercentage":120.5,"resetAt":"2027-01-01T00:00:00.000Z","paygEnabled":true}}}"#
+        let paid = VibeUsageSource.parse(rpcResult: Data(payg.utf8), now: usageNow)
+        try expectEqual(paid.plan, "Pro", "plan name without title")
+        try expectEqual(paid.windows.first?.remainingPercent, 0, "over the allowance")
+        try expect(paid.windows.first?.resetsAt != nil, "fractional reset")
+        try expectEqual(paid.detail, "Pay as you go past the allowance", "pay-as-you-go line")
+    },
+    Check(name: "account usage: Vibe says usage is unavailable rather than inventing numbers") {
+        let noBudget = VibeUsageSource.parse(rpcResult: Data(#"{"id":4,"result":{"status":"ready","plan":{"name":"FREE","title":"Free"},"budget":null}}"#.utf8), now: usageNow)
+        try expectEqual(noBudget.state, .unsupported, "no budget")
+        try expect(noBudget.detail?.contains("Usage unavailable") == true, "no budget says unavailable")
+        try expect(noBudget.windows.isEmpty, "no budget has no windows")
+        try expectEqual(noBudget.lowestRemainingPercent, nil as Double?, "no summary percentage")
+        try expectEqual(noBudget.plan, "Free", "plan still shown")
+
+        for (json, state): (String, AccountUsage.State) in [
+            (#"{"id":4,"result":{"status":"unavailable","plan":null}}"#, .unsupported),
+            (#"{"id":4,"result":{"status":"missing_key"}}"#, .signedOut),
+            (#"{"id":4,"result":{"status":"unauthorized"}}"#, .signedOut),
+            (#"{"id":4,"error":{"code":-32602,"message":"Unknown session"}}"#, .failed),
+            ("not json", .failed),
+        ] {
+            let usage = VibeUsageSource.parse(rpcResult: Data(json.utf8), now: usageNow)
+            try expectEqual(usage.state, state, json)
+            try expect(usage.windows.isEmpty, "\(json) has no windows")
+        }
+        let unavailable = VibeUsageSource.unavailable(now: usageNow)
+        try expect(unavailable.detail?.hasPrefix("Usage unavailable") == true, "default detail")
+        try expectEqual(unavailable.fetched, usageNow, "fetch time")
+    },
+    Check(name: "account usage: Vibe distinguishes a missing CLI and a signed-out account") {
+        let missing = VibeCLI(home: URL(fileURLWithPath: "/nonexistent-commsdeck-vibe"),
+                              executableURL: URL(fileURLWithPath: "/nonexistent-commsdeck-vibe/bin/vibe"))
+        try expectEqual(VibeUsageSource(cli: missing).fetch(now: usageNow).state, .notInstalled, "missing CLI")
+
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("commsdeck-vibe-usage-check-\(UUID())")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let executable = root.appendingPathComponent("vibe")
+        try "placeholder".write(to: executable, atomically: false, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: executable.path)
+        // No vibe-acp next to the executable, so the account cannot be checked.
+        let installed = VibeCLI(home: root.appendingPathComponent("home"), executableURL: executable)
+        try expectEqual(VibeUsageSource(cli: installed).fetch(now: usageNow).state, .unsupported, "installed, account unchecked")
+
+        // A fake vibe-acp answers line by line, as the real one does; it never sees a key.
+        let acp = root.appendingPathComponent("vibe-acp")
+        func fakeACP(authenticated: Bool) throws {
+            let auth = authenticated
+                ? #"{"jsonrpc":"2.0","id":2,"result":{"authenticated":true,"authState":"os_keyring"}}"#
+                : #"{"jsonrpc":"2.0","id":2,"result":{"authenticated":false,"authState":"signed_out"}}"#
+            try """
+            #!/bin/sh
+            while IFS= read -r line; do
+              case "$line" in
+                *'"id":1'*) printf '%s\\n' '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}' ;;
+                *'"id":2'*) printf '%s\\n' '\(auth)' ;;
+                *'"id":3'*) printf '%s\\n' '{"jsonrpc":"2.0","id":3,"result":{"sessionId":"check-session"}}' ;;
+                *'check-session'*) printf '%s\\n' '{"jsonrpc":"2.0","method":"session/update","params":{}}' '{"jsonrpc":"2.0","id":4,"result":{"status":"ready","plan":{"name":"PRO","title":"Pro"},"budget":{"usagePercentage":37.5,"resetAt":"2027-01-01T00:00:00Z","paygEnabled":false}}}' ;;
+              esac
+            done
+            """.write(to: acp, atomically: false, encoding: .utf8)
+            try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: acp.path)
+        }
+        try fakeACP(authenticated: false)
+        try expectEqual(VibeUsageSource(cli: installed).fetch(now: usageNow).state, .signedOut, "signed out")
+
+        try fakeACP(authenticated: true)
+        let signedIn = VibeUsageSource(cli: installed).fetch(now: usageNow)
+        try expectEqual(signedIn.state, .ok, "signed in")
+        try expectEqual(signedIn.plan, "Pro", "plan")
+        try expectEqual(signedIn.windows.first?.usedPercent, 37.5, "used percent from vibe-acp")
+    },
 ]

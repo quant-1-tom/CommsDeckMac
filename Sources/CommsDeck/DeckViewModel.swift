@@ -503,7 +503,7 @@ final class DeckViewModel: ObservableObject {
             (grokCLI, GrokDispatcher(mailbox: mailbox, cli: grokCLI), GrokUsageSource(cli: grokCLI)),
             (codexCLI, CodexDispatcher(mailbox: mailbox, cli: codexCLI), CodexUsageSource(cli: codexCLI)),
             (claudeCLI, ClaudeDispatcher(mailbox: mailbox, cli: claudeCLI), ClaudeUsageSource(cli: claudeCLI)),
-            (vibeCLI, VibeDispatcher(mailbox: mailbox, cli: vibeCLI), nil),
+            (vibeCLI, VibeDispatcher(mailbox: mailbox, cli: vibeCLI), VibeUsageSource(cli: vibeCLI)),
             (gravityCLI, SignInSeatDispatcher(seatID: "gravity"), nil),
             (devinCLI, DevinDispatcher(mailbox: mailbox, cli: devinCLI), nil)
         ]

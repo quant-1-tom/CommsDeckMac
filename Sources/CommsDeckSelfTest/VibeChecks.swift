@@ -16,6 +16,8 @@ private struct FakeVibeTurn {
         set -eu
         printf '%s\\n' "$@" > ./arguments
         /bin/pwd -P > ./folder
+        printf '%s' "${VIBE_TOOLS:-}" > ./vibe-tools
+        printf '%s' "${VIBE_OUTSIDE_WORKDIR:-}" > ./vibe-outside
         /bin/cat > ./prompt
         rules=
         export_dir=
@@ -45,6 +47,66 @@ private struct FakeVibeTurn {
 }
 
 let vibeChecks: [Check] = [
+    Check(name: "vibe permissions: each switch maps to Vibe tool permissions, off stays blocked") {
+        let desktop = URL(fileURLWithPath: "/Users/someone/Desktop", isDirectory: true)
+        let switchTools: [AgentCapability: [String]] = [
+            .readFiles: ["read_file", "grep"], .editFiles: ["edit", "write_file"],
+            .runCommands: ["bash"], .useWeb: ["web_search", "web_fetch"],
+        ]
+        let allSwitchTools = Set(switchTools.values.flatMap { $0 })
+        let everyPolicy: [AgentToolPolicy] = [.allOff] + AgentCapability.allCases.map { AgentToolPolicy(enabled: [$0]) }
+            + [AgentToolPolicy(enabled: Set(AgentCapability.allCases))]
+        for policy in everyPolicy {
+            let permissions = VibeCLI.toolPermissions(for: policy)
+            let enabled = VibeCLI.enabledTools(for: policy)
+            for name in Set(permissions.keys).union(enabled) {
+                try expect(VibeCLI.builtinToolNames.contains(name), "\(name) is spelled as Vibe spells it")
+            }
+            try expect(Set(permissions.values).isSubset(of: ["always", "never"]), "only always or never, never ask")
+            for tool in allSwitchTools {
+                try expect(permissions[tool] != nil, "\(tool) always gets an explicit permission")
+            }
+            for (capability, tools) in switchTools {
+                let isOn = capability == .runCommands ? policy.grantsShell : policy.isEnabled(capability)
+                for tool in tools {
+                    try expectEqual(permissions[tool], isOn ? "always" : "never", "\(tool) follows \(capability.rawValue)")
+                    try expectEqual(enabled.contains(tool), isOn, "\(tool) is offered only when \(capability.rawValue) is on")
+                }
+            }
+            for tool in ["task", "skill", "git_bash", "powershell", "ask_user_question"] {
+                try expectEqual(permissions[tool], "never", "\(tool) has no switch and stays off")
+                try expect(!enabled.contains(tool), "\(tool) is never offered")
+            }
+            try expect(enabled.contains("todo"), "the to-do list is always there")
+
+            let environment = VibeCLI.configEnvironment(for: policy)
+            let decoded = try JSONSerialization.jsonObject(with: Data((environment["VIBE_TOOLS"] ?? "").utf8))
+                as? [String: [String: String]]
+            try expectEqual(decoded?.mapValues { $0["permission"] ?? "" }, permissions, "VIBE_TOOLS is the same map")
+            try expectEqual(environment["VIBE_OUTSIDE_WORKDIR"], "deny", "outside paths refused")
+            try expectEqual(environment["VIBE_BYPASS_TOOL_PERMISSIONS"], "false", "no bypass")
+            try expectEqual(environment["VIBE_ENABLE_AUTO_APPROVE"], "false", "auto-approve unavailable")
+            try expectEqual(environment["VIBE_ENABLE_MCP"], "false", "no MCP servers")
+            try expectEqual(environment["VIBE_ENABLE_CONNECTORS"], "false", "no connectors")
+            try expectEqual(environment["VIBE_ENABLE_SUBAGENTS"], "false", "no Vibe-native subagents")
+
+            let args = VibeCLI.turnArguments(workspace: URL(fileURLWithPath: "/tmp/w"), rulesFile: URL(fileURLWithPath: "/tmp/r"),
+                                             outputDirectory: URL(fileURLWithPath: "/tmp/o"), seconds: 30,
+                                             policy: policy, desktop: desktop)
+            try expect(args.contains("--approval-policy") && args[args.firstIndex(of: "--approval-policy")! + 1] == "ask",
+                       "approval policy is ask")
+            try expect(!args.contains("--auto-approve") && !args.contains("--yolo") && !args.contains("--trust"), "no bypass flags")
+            try expectEqual(args.contains(desktop.path), policy.isEnabled(.desktop), "Desktop is added only when its switch is on")
+            let offered = args.indices.filter { args[$0] == "--enabled-tools" }.map { args[$0 + 1] }
+            try expectEqual(offered, enabled, "--enabled-tools matches the switches")
+        }
+        try expectEqual(VibeCLI.toolPermissions(for: AgentToolPolicy(enabled: [.githubAccess]))["bash"], "always",
+                        "GitHub access brings shell commands, as for the other agents")
+        try expectEqual(VibeCLI.toolPermissions(for: .allOff).values.filter { $0 == "always" }.count, 0,
+                        "everything off grants nothing")
+        try expect(!VibeCLI.supportedCapabilities.contains(.remember), "no long-term memory switch")
+    },
+
     Check(name: "vibe kinds: a Vibe orbital is offered and its result reaches the Pilot") {
         let fake = try FakeVibeTurn()
         defer { try? FileManager.default.removeItem(at: fake.root) }
@@ -80,6 +142,13 @@ let vibeChecks: [Check] = [
                         folder.resolvingSymlinksInPath().path, "process started in the orbital folder")
         try expect(!args.contains("\nbash\n") && !args.contains("\nread_file\n") && !args.contains("\ntask\n"),
                    "off-policy tools and native delegation stay disabled")
+        try expect(args.contains("--approval-policy\nask\n") && !args.contains("accept-edits")
+                   && !args.contains("auto-approve") && !args.contains("--yolo"),
+                   "the approval policy grants nothing; the per-turn permissions decide")
+        let toolsJSON = try fake.read("vibe-tools", in: folder)
+        let sent = try JSONSerialization.jsonObject(with: Data(toolsJSON.utf8)) as? [String: [String: String]]
+        try expectEqual(sent?["bash"]?["permission"], "never", "the turn's environment carries an off shell switch")
+        try expectEqual(try fake.read("vibe-outside", in: folder), "deny", "paths outside the workspace are refused")
         let prompt = try fake.read("prompt", in: folder)
         try expect(prompt.contains("Check a greeting."), "brief sent over stdin")
         let rules = try fake.read("rules", in: folder)

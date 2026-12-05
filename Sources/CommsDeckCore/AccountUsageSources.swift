@@ -85,6 +85,208 @@ public struct GrokUsageSource: AccountUsageSource {
     }
 }
 
+// MARK: - Vibe
+
+/// Reads Vibe's monthly Vibe Code allowance through `vibe-acp`. The `vibe` CLI has
+/// no usage command, but `vibe-acp`'s `_account/read` extension returns the plan
+/// and the budget Mistral's billing API reports (`/v1/billing/budget`, documented
+/// as a 0...100 percentage of the period's allowance). It needs a session, so the
+/// exchange is: initialize, `_auth/status`, `session/new`, `_account/read`. No
+/// model turn runs and the empty session writes no history. The answer also holds
+/// a preview of the API key; it is never decoded, shown, or kept.
+public struct VibeUsageSource: AccountUsageSource {
+    public let seat = "vibe"
+    private let cli: VibeCLI
+
+    public init(cli: VibeCLI) {
+        self.cli = cli
+    }
+
+    public func fetch(now: Date) -> AccountUsage {
+        guard cli.isInstalled else {
+            return AccountUsage(seat: seat, state: .notInstalled, fetched: now)
+        }
+        guard FileManager.default.isExecutableFile(atPath: cli.acpExecutableURL.path) else {
+            return Self.unavailable(now: now, reason: "vibe-acp is not installed, so the account cannot be read.")
+        }
+        do {
+            let exchange = try VibeUsageRPC.readAccount(cli: cli)
+            if let auth = exchange.auth, case .signedOut = VibeCLI.parseAuthStatus(
+                CommandOutput(status: 0, stdout: String(decoding: auth, as: UTF8.self), stderr: "")) {
+                return AccountUsage(seat: seat, state: .signedOut, fetched: now)
+            }
+            guard let account = exchange.account else {
+                return AccountUsage(seat: seat, state: .failed, detail: "Vibe did not start a session to read usage.", fetched: now)
+            }
+            return Self.parse(rpcResult: account, now: now)
+        } catch {
+            return AccountUsage(seat: seat, state: .failed, detail: error.localizedDescription, fetched: now)
+        }
+    }
+
+    private struct RPCResponse: Decodable {
+        struct Account: Decodable {
+            struct Plan: Decodable {
+                let name: String?
+                let title: String?
+            }
+
+            struct Budget: Decodable {
+                let usagePercentage: Double?
+                let resetAt: String?
+                let paygEnabled: Bool?
+            }
+
+            let status: String?
+            let plan: Plan?
+            let budget: Budget?
+        }
+
+        struct Failure: Decodable {
+            let message: String?
+        }
+
+        let result: Account?
+        let error: Failure?
+    }
+
+    /// Interprets the JSON-RPC answer to `_account/read`.
+    public static func parse(rpcResult: Data, now: Date) -> AccountUsage {
+        let seat = "vibe"
+        guard let response = try? JSONDecoder().decode(RPCResponse.self, from: rpcResult) else {
+            return AccountUsage(seat: seat, state: .failed, detail: "Vibe returned unrecognized usage data.", fetched: now)
+        }
+        if response.error != nil {
+            return AccountUsage(seat: seat, state: .failed, detail: "Vibe could not read the account.", fetched: now)
+        }
+        guard let account = response.result else {
+            return AccountUsage(seat: seat, state: .failed, detail: "Vibe returned unrecognized usage data.", fetched: now)
+        }
+        let plan = account.plan.flatMap { plan -> String? in
+            if let title = plan.title, !title.isEmpty { return title }
+            return plan.name.map { $0.prefix(1).uppercased() + $0.dropFirst().lowercased() }
+        }
+        switch account.status {
+        case "ready":
+            guard let budget = account.budget, let used = budget.usagePercentage else {
+                var usage = unavailable(now: now, reason: "Vibe reports no Vibe Code budget for this account.")
+                usage.plan = plan
+                return usage
+            }
+            let resetsAt = budget.resetAt.flatMap { value -> Date? in
+                let formatter = ISO8601DateFormatter()
+                if let date = formatter.date(from: value) { return date }
+                formatter.formatOptions.insert(.withFractionalSeconds)
+                return formatter.date(from: value)
+            }
+            return AccountUsage(seat: seat, state: .ok, plan: plan,
+                                windows: [UsageWindow(label: "Monthly", usedPercent: used, resetsAt: resetsAt)],
+                                detail: budget.paygEnabled == true ? "Pay as you go past the allowance" : nil,
+                                fetched: now)
+        case "missing_key", "unauthorized":
+            return AccountUsage(seat: seat, state: .signedOut, fetched: now)
+        case "unavailable":
+            var usage = unavailable(now: now, reason: "Vibe's active model is not a Mistral model.")
+            usage.plan = plan
+            return usage
+        default:
+            return AccountUsage(seat: seat, state: .failed, detail: "Vibe returned unrecognized usage data.", fetched: now)
+        }
+    }
+
+    /// What the panel shows when Vibe reports no plan usage for this account.
+    public static func unavailable(now: Date, reason: String = "Vibe reports no plan usage to read.") -> AccountUsage {
+        AccountUsage(seat: "vibe", state: .unsupported, detail: "Usage unavailable — \(reason)", fetched: now)
+    }
+}
+
+private enum VibeUsageRPC {
+    struct Exchange {
+        /// The `_auth/status` answer line, if Vibe gave one.
+        var auth: Data?
+        /// The `_account/read` answer line; nil when no session could be started.
+        var account: Data?
+    }
+
+    /// Runs the account exchange under a single deadline. No key is sent.
+    static func readAccount(cli: VibeCLI) throws -> Exchange {
+        let deadline = ProcessInfo.processInfo.systemUptime + 25
+        let process = cli.makeProcess(arguments: ["--acp"], extraEnvironment: [:])
+        let work = process.currentDirectoryURL ?? cli.home
+        let input = Pipe()
+        let output = Pipe()
+        // Keep a read end open in the parent to avoid SIGPIPE if Vibe exits during a write.
+        process.standardInput = input.fileHandleForReading
+        process.standardOutput = output
+        process.standardError = FileHandle.nullDevice
+        do { try process.run() } catch { throw VibeFailure.io }
+        defer {
+            try? input.fileHandleForWriting.close()
+            if process.isRunning { process.terminate() }
+        }
+
+        var pending = Data()
+        let writer = input.fileHandleForWriting
+        let reader = output.fileHandleForReading.fileDescriptor
+        func call(_ line: String, id: Int) throws -> Data {
+            do {
+                try writer.write(contentsOf: Data((line + "\n").utf8))
+                return try CodexUsageRPC.response(id: id, from: reader, pending: &pending, deadline: deadline)
+            } catch let failure as CodexUsageRPC.Failure {
+                throw VibeFailure(failure)
+            } catch {
+                throw VibeFailure.io
+            }
+        }
+
+        let initialize = VibeCLI.acpInput(method: "_auth/status", id: 2)
+            .split(separator: "\n").map(String.init)
+        _ = try call(initialize[0], id: 1)
+        let auth = try call(initialize[1], id: 2)
+        if case .signedOut = VibeCLI.parseAuthStatus(CommandOutput(status: 0, stdout: String(decoding: auth, as: UTF8.self), stderr: "")) {
+            return Exchange(auth: auth, account: nil)
+        }
+
+        let newSession: [String: Any] = [
+            "jsonrpc": "2.0", "id": 3, "method": "session/new",
+            "params": ["cwd": work.path, "mcpServers": [Any]()],
+        ]
+        let sessionLine = String(decoding: try JSONSerialization.data(withJSONObject: newSession), as: UTF8.self)
+        let session = try call(sessionLine, id: 3)
+        guard let message = (try? JSONSerialization.jsonObject(with: session)) as? [String: Any],
+              let result = message["result"] as? [String: Any],
+              let sessionID = result["sessionId"] as? String, !sessionID.isEmpty else {
+            return Exchange(auth: auth, account: nil)
+        }
+
+        let read: [String: Any] = [
+            "jsonrpc": "2.0", "id": 4, "method": "_account/read", "params": ["sessionId": sessionID],
+        ]
+        let readLine = String(decoding: try JSONSerialization.data(withJSONObject: read), as: UTF8.self)
+        return Exchange(auth: auth, account: try call(readLine, id: 4))
+    }
+
+    private enum VibeFailure: LocalizedError {
+        case timedOut, closed, io
+
+        init(_ failure: CodexUsageRPC.Failure) {
+            switch failure {
+            case .timedOut: self = .timedOut
+            case .closed: self = .closed
+            case .io: self = .io
+            }
+        }
+
+        var errorDescription: String? {
+            switch self {
+            case .timedOut: return "Reading Vibe usage timed out."
+            case .closed: return "Vibe closed its usage connection before replying."
+            case .io: return "Could not communicate with vibe-acp."
+            }
+        }
+    }
+}
+
 /// Reads Codex's plan limits from the app-server or a recent rollout.
 public struct CodexUsageSource: AccountUsageSource {
     public let seat = "codex"
@@ -210,7 +412,7 @@ public struct CodexUsageSource: AccountUsageSource {
 }
 
 private enum CodexUsageRPC {
-    private enum Failure: LocalizedError {
+    fileprivate enum Failure: LocalizedError {
         case timedOut, closed, io
 
         var errorDescription: String? {
@@ -253,7 +455,7 @@ private enum CodexUsageRPC {
         return try response(id: 1, from: reader, pending: &pending, deadline: deadline)
     }
 
-    private static func response(id: Int, from descriptor: Int32, pending: inout Data, deadline: TimeInterval) throws -> Data {
+    fileprivate static func response(id: Int, from descriptor: Int32, pending: inout Data, deadline: TimeInterval) throws -> Data {
         var buffer = [UInt8](repeating: 0, count: 8192)
         while true {
             let remaining = deadline - ProcessInfo.processInfo.systemUptime
