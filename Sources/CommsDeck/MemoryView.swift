@@ -5,12 +5,18 @@ import SwiftUI
 struct MemoryView: View {
     let root: URL
 
-    @State private var snapshot = MemorySnapshot()
-    @State private var loaded = false
-    @State private var orbital: String?
-    @State private var taskID: String?
-    @State private var showClosed = false
-    @State private var selection: Selection?
+    // Held in an ObservableObject rather than `@State`, which needs the SwiftUI
+    // macro plugin that Command Line Tools do not ship (see DeckViewModel.swift).
+    @StateObject private var state = MemoryViewState()
+
+    private final class MemoryViewState: ObservableObject {
+        @Published var snapshot = MemorySnapshot()
+        @Published var loaded = false
+        @Published var orbital: String?
+        @Published var taskID: String?
+        @Published var showClosed = false
+        @Published var selection: Selection?
+    }
 
     private struct Selection: Identifiable {
         let id = UUID()
@@ -19,7 +25,7 @@ struct MemoryView: View {
     }
 
     private var availableSteps: [OrbitalMemoryEntry] {
-        snapshot.steps.filter { showClosed || $0.run?.closed != true }
+        state.snapshot.steps.filter { state.showClosed || $0.run?.closed != true }
     }
 
     var body: some View {
@@ -27,7 +33,7 @@ struct MemoryView: View {
         let orbitals = Set(available.map(\.orbital)).sorted()
         let taskIDs = Set(available.compactMap(\.taskID)).sorted()
         let visible = available.filter {
-            (orbital == nil || $0.orbital == orbital) && (taskID == nil || $0.taskID == taskID)
+            (state.orbital == nil || $0.orbital == state.orbital) && (state.taskID == nil || $0.taskID == state.taskID)
         }
 
         VStack(alignment: .leading, spacing: 0) {
@@ -37,7 +43,7 @@ struct MemoryView: View {
                 LazyVStack(alignment: .leading, spacing: 0) {
                     heading("Orbital steps")
                     if visible.isEmpty {
-                        empty(loaded ? "No matching step notes." : "Loading step notes…")
+                        empty(state.loaded ? "No matching step notes." : "Loading step notes…")
                     }
                     ForEach(visible) { entry in
                         stepRow(entry)
@@ -45,10 +51,10 @@ struct MemoryView: View {
                     }
 
                     heading("Shared memory")
-                    if snapshot.shared.isEmpty {
-                        empty(loaded ? "No shared memory files." : "Loading shared memory…")
+                    if state.snapshot.shared.isEmpty {
+                        empty(state.loaded ? "No shared memory files." : "Loading shared memory…")
                     }
-                    ForEach(snapshot.shared) { document in
+                    ForEach(state.snapshot.shared) { document in
                         sharedRow(document)
                         Divider().overlay(DeckTheme.subtleBorder)
                     }
@@ -60,14 +66,14 @@ struct MemoryView: View {
             while !Task.isCancelled {
                 let latest = await Task.detached(priority: .utility) { MemorySnapshot.load(root: root) }.value
                 guard !Task.isCancelled else { return }
-                snapshot = latest
-                loaded = true
+                state.snapshot = latest
+                state.loaded = true
                 clearMissingFilters()
                 try? await Task.sleep(nanoseconds: 5_000_000_000)
             }
         }
-        .onChange(of: showClosed) { _ in clearMissingFilters() }
-        .sheet(item: $selection) { selected in
+        .onChange(of: state.showClosed) { _ in clearMissingFilters() }
+        .sheet(item: $state.selection) { selected in
             MemoryFileView(document: selected.document, line: selected.line)
         }
     }
@@ -77,12 +83,12 @@ struct MemoryView: View {
             HStack(spacing: 12) {
                 orbitalPicker(orbitals)
                 taskPicker(taskIDs)
-                Toggle("Show closed orbitals", isOn: $showClosed)
+                Toggle("Show closed orbitals", isOn: $state.showClosed)
             }
             VStack(alignment: .leading, spacing: 6) {
                 orbitalPicker(orbitals)
                 taskPicker(taskIDs)
-                Toggle("Show closed orbitals", isOn: $showClosed)
+                Toggle("Show closed orbitals", isOn: $state.showClosed)
             }
         }
         .controlSize(.small)
@@ -91,7 +97,7 @@ struct MemoryView: View {
     }
 
     private func orbitalPicker(_ names: [String]) -> some View {
-        Picker("Orbital", selection: $orbital) {
+        Picker("Orbital", selection: $state.orbital) {
             Text("All orbitals").tag(nil as String?)
             ForEach(names, id: \.self) { Text($0).tag(Optional($0)) }
         }
@@ -99,10 +105,10 @@ struct MemoryView: View {
     }
 
     private func taskPicker(_ ids: [String]) -> some View {
-        Picker("Task", selection: $taskID) {
+        Picker("Task", selection: $state.taskID) {
             Text("All tasks").tag(nil as String?)
             ForEach(ids, id: \.self) { id in
-                let title = snapshot.tasks.first { $0.id == id }?.title ?? id
+                let title = state.snapshot.tasks.first { $0.id == id }?.title ?? id
                 Text(title == id ? id : "\(title) (\(id))").tag(Optional(id))
             }
         }
@@ -111,15 +117,15 @@ struct MemoryView: View {
 
     private func clearMissingFilters() {
         let available = availableSteps
-        if let orbital, !available.contains(where: { $0.orbital == orbital }) { self.orbital = nil }
-        if let taskID, !available.contains(where: { $0.taskID == taskID }) { self.taskID = nil }
+        if let orbital = state.orbital, !available.contains(where: { $0.orbital == orbital }) { state.orbital = nil }
+        if let taskID = state.taskID, !available.contains(where: { $0.taskID == taskID }) { state.taskID = nil }
     }
 
     private func stepRow(_ entry: OrbitalMemoryEntry) -> some View {
         let missingReport = entry.run?.endedWithoutReport == true
-        let selected = selection?.document == entry.document && selection?.line == entry.step.number
+        let selected = state.selection?.document == entry.document && state.selection?.line == entry.step.number
         return Button {
-            selection = Selection(document: entry.document, line: entry.step.number)
+            state.selection = Selection(document: entry.document, line: entry.step.number)
         } label: {
             VStack(alignment: .leading, spacing: 2) {
                 Text(entry.step.text)
@@ -155,7 +161,7 @@ struct MemoryView: View {
 
     private func sharedRow(_ document: MemoryDocument) -> some View {
         Button {
-            selection = Selection(document: document, line: nil)
+            state.selection = Selection(document: document, line: nil)
         } label: {
             VStack(alignment: .leading, spacing: 2) {
                 Text(document.file.lastPathComponent)
@@ -170,7 +176,7 @@ struct MemoryView: View {
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
             }
-            .modifier(HistoryRowStyle(isSelected: selection?.document == document))
+            .modifier(HistoryRowStyle(isSelected: state.selection?.document == document))
         }
         .buttonStyle(.plain)
         .help(document.file.path)
@@ -198,8 +204,12 @@ private struct MemoryFileView: View {
     let line: Int?
 
     @Environment(\.dismiss) private var dismiss
-    @State private var text: String?
-    @State private var loaded = false
+    @StateObject private var file = FileState()
+
+    private final class FileState: ObservableObject {
+        @Published var text: String?
+        @Published var loaded = false
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -219,10 +229,10 @@ private struct MemoryFileView: View {
                     .keyboardShortcut(.defaultAction)
             }
             Divider()
-            if let text {
+            if let text = file.text {
                 ReadOnlyMemoryText(text: text, line: line)
             } else {
-                Text(loaded ? "This file could not be read." : "Loading file…")
+                Text(file.loaded ? "This file could not be read." : "Loading file…")
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
@@ -233,8 +243,8 @@ private struct MemoryFileView: View {
             let document = document
             let contents = await Task.detached(priority: .utility) { document.read() }.value
             guard !Task.isCancelled else { return }
-            text = contents
-            loaded = true
+            file.text = contents
+            file.loaded = true
         }
     }
 }
