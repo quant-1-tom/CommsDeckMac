@@ -43,6 +43,7 @@ final class AccountsModel: ObservableObject {
     private var session: GrokLoginSession?
     /// Identifies the current attempt so a late update from an older one is ignored.
     private var attemptID = 0
+    private var openedBrowserForAttempt = false
 
     init(cli: any AgentCLI) {
         self.cli = cli
@@ -154,6 +155,7 @@ final class AccountsModel: ObservableObject {
         guard !login.isInProgress else { return }
         attemptID += 1
         let thisAttempt = attemptID
+        openedBrowserForAttempt = false
         login = .starting
         signOutError = nil
 
@@ -172,6 +174,11 @@ final class AccountsModel: ObservableObject {
     private func handle(_ state: GrokLoginState, attempt: Int) {
         guard attempt == attemptID else { return }
         login = state
+        if case .awaitingBrowser = state,
+           !openedBrowserForAttempt, cli is VibeCLI || cli is DevinCLI {
+            openedBrowserForAttempt = true
+            openSignInPage()
+        }
         if case .signedIn(let summary) = state {
             status = .signedIn(summary: summary)
             onSignedIn?()
