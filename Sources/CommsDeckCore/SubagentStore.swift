@@ -9,6 +9,7 @@
 //      subagents/open/<id>.transcript.json      its tasks and results
 //      subagents/retired/<id>.json              left the live crew; record, transcript and workspace stay
 //      subagents/retired/<id>.transcript.json
+//      subagents/closed-memory/<id>.json        brief metadata only, for repository step notes
 //      subagents/results/pilot/                 results for the pilot (orbitals, bubbled, interrupted)
 //      subagents/results/pilot/.claimed/<seat>/ results a pilot turn has taken, until acknowledged
 //      subagents/results/sub-<orbitalID>/       suborbital results waiting for their orbital
@@ -229,15 +230,22 @@ public struct SubagentExchange: Codable, Equatable, Sendable {
     public let wokenBy: [String]?
     /// What the result became for the level above. Nil in old transcripts.
     public let kind: SubagentResultKind?
+    public let started: TimeInterval?
+    public let report: ResultWord?
+    public let taskID: String?
 
     public init(task: String, result: String, succeeded: Bool, time: TimeInterval,
-                wokenBy: [String]? = nil, kind: SubagentResultKind? = nil) {
+                wokenBy: [String]? = nil, kind: SubagentResultKind? = nil,
+                started: TimeInterval? = nil, report: ResultWord? = nil, taskID: String? = nil) {
         self.task = task
         self.result = result
         self.succeeded = succeeded
         self.time = time
         self.wokenBy = wokenBy
         self.kind = kind
+        self.started = started
+        self.report = report
+        self.taskID = taskID
     }
 }
 
@@ -414,6 +422,7 @@ public struct SubagentStore: Sendable {
     private var folder: URL { root.appendingPathComponent(Self.folderName, isDirectory: true) }
     private var agentsFolder: URL { folder.appendingPathComponent("open", isDirectory: true) }
     private var retiredFolder: URL { folder.appendingPathComponent("retired", isDirectory: true) }
+    private var closedMemoryFolder: URL { folder.appendingPathComponent("closed-memory", isDirectory: true) }
     private var resultsRoot: URL { folder.appendingPathComponent("results", isDirectory: true) }
     private func recordFile(_ id: String) -> URL { agentsFolder.appendingPathComponent("\(id).json") }
     private func transcriptFile(_ id: String) -> URL { agentsFolder.appendingPathComponent("\(id).transcript.json") }
@@ -435,7 +444,11 @@ public struct SubagentStore: Sendable {
 
     /// Every open sub-agent, oldest first.
     public func all() -> [Subagent] {
-        let files = (try? FileManager.default.contentsOfDirectory(at: agentsFolder, includingPropertiesForKeys: nil)) ?? []
+        records(in: agentsFolder)
+    }
+
+    private func records(in directory: URL) -> [Subagent] {
+        let files = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
         let decoder = JSONDecoder()
         return files
             .filter { $0.pathExtension == "json" && !$0.lastPathComponent.hasSuffix(".transcript.json") }
@@ -470,6 +483,51 @@ public struct SubagentStore: Sendable {
         let file = FileManager.default.fileExists(atPath: open.path) ? open : retiredTranscriptFile(id)
         guard let data = try? Data(contentsOf: file) else { return [] }
         return (try? JSONDecoder().decode([SubagentExchange].self, from: data)) ?? []
+    }
+
+    /// Current, expired and closed briefs for attributing repository step notes.
+    public func memoryRuns(tasks: [CommsTask]) -> [OrbitalMemoryRun] {
+        Self.lock.withLock {
+            let open = all().filter(\.isInTree).flatMap { memoryRuns(for: $0, closed: false, tasks: tasks) }
+            let retired = records(in: retiredFolder).filter(\.isInTree).flatMap { memoryRuns(for: $0, closed: true, tasks: tasks) }
+            let decoder = JSONDecoder()
+            let archived = (try? FileManager.default.contentsOfDirectory(at: closedMemoryFolder, includingPropertiesForKeys: nil)) ?? []
+            let closed = archived.filter { $0.pathExtension == "json" }.flatMap { file in
+                (try? decoder.decode([OrbitalMemoryRun].self, from: Data(contentsOf: file))) ?? []
+            }
+            return open + retired + closed
+        }
+    }
+
+    private func memoryRuns(for agent: Subagent, closed: Bool, tasks: [CommsTask],
+                            closedAt: TimeInterval? = nil) -> [OrbitalMemoryRun] {
+        let exchanges = transcript(id: agent.id)
+        var runs: [OrbitalMemoryRun] = []
+        var nextReport: ResultWord?
+        for index in exchanges.indices.reversed() {
+            let exchange = exchanges[index]
+            let previousEnd = index > 0 ? exchanges[index - 1].time : agent.created
+            let started = exchange.started ?? min(previousEnd, exchange.time)
+            let interim = exchange.kind == .interim
+            if !interim {
+                nextReport = exchange.report ?? (exchange.succeeded ? ResultWord.parse(exchange.result) : nil)
+            }
+            let taskID = exchange.taskID ?? OrbitalMemoryRun.taskID(for: exchange.task, path: agent.path, tasks: tasks)
+            runs.append(OrbitalMemoryRun(path: agent.path, seat: agent.target, started: started,
+                                         ended: interim ? nil : exchange.time,
+                                         closed: closed, report: nextReport, taskID: taskID))
+        }
+        if agent.status == .working || runs.isEmpty {
+            let taskID = OrbitalMemoryRun.taskID(for: agent.currentTask ?? "", path: agent.path, tasks: tasks)
+            let outcome = agent.latestOutcome
+            let ended: TimeInterval? = closedAt ?? outcome?.time ?? (agent.status == .failed ? agent.created : nil)
+            runs.append(OrbitalMemoryRun(path: agent.path, seat: agent.target, started: agent.started ?? agent.created,
+                                         ended: agent.status == .working ? closedAt : ended,
+                                         closed: closed,
+                                         report: agent.status == .working ? nil : outcome.flatMap { ResultWord.parse($0.text) },
+                                         taskID: taskID))
+        }
+        return runs
     }
 
     /// The open orbitals, oldest first.
@@ -689,6 +747,11 @@ public struct SubagentStore: Sendable {
         try? JSONEncoder().encode(agent).write(to: recordFile(agent.id), options: .atomic)
     }
 
+    private func memoryTaskID(for brief: String, agent: Subagent) -> String? {
+        guard agent.isInTree else { return nil }
+        return OrbitalMemoryRun.taskID(for: brief, path: agent.path, tasks: CommsTaskStore(root: root).load())
+    }
+
     // MARK: Finishing
 
     /// Records a finished task: first the result for the level above, then the transcript,
@@ -703,12 +766,14 @@ public struct SubagentStore: Sendable {
         let text: String
         let succeeded: Bool
         var runnerWord: ResultWord?
+        var reportWord: ResultWord?
         switch outcome {
         case .success(let output):
             text = output.text.count > Subagents.maxResultCharacters
                 ? String(output.text.prefix(Subagents.maxResultCharacters)) + "\n[Result cut: it was longer than \(Subagents.maxResultCharacters) characters.]"
                 : output.text
             succeeded = true
+            reportWord = output.reportWord
             if let session = output.sessionID { agent.sessionID = session }
         case .failure(let failure):
             text = "Failed: \(failure.message)"
@@ -734,7 +799,8 @@ public struct SubagentStore: Sendable {
         var exchanges = transcript(id: id)
         exchanges.append(SubagentExchange(task: accepted.task, result: text, succeeded: succeeded,
                                           time: now.timeIntervalSince1970, wokenBy: accepted.wokenBy,
-                                          kind: agent.isInTree ? kind : nil))
+                                          kind: agent.isInTree ? kind : nil, started: agent.started,
+                                          report: runnerWord ?? reportWord, taskID: memoryTaskID(for: accepted.task, agent: agent)))
         try? JSONEncoder().encode(exchanges).write(to: transcriptFile(id), options: .atomic)
 
         agent.status = succeeded ? .idle : .failed
@@ -904,6 +970,14 @@ public struct SubagentStore: Sendable {
         guard let agent = get(id: id) else { return ([], 0) }
         let kids = agent.parentRef == .pilot ? children(of: id) : []
         var closed: [Subagent] = []
+        let tasks = CommsTaskStore(root: root).load()
+        let closedAt = Date().timeIntervalSince1970
+        for item in kids + [agent] where item.isInTree {
+            let runs = memoryRuns(for: item, closed: true, tasks: tasks, closedAt: closedAt)
+            try? FileManager.default.createDirectory(at: closedMemoryFolder, withIntermediateDirectories: true)
+            let file = closedMemoryFolder.appendingPathComponent("\(item.id).json")
+            try? JSONEncoder().encode(runs).write(to: file, options: .atomic)
+        }
         for kid in kids {
             removeRecord(kid)
             closed.append(kid)
@@ -960,7 +1034,9 @@ public struct SubagentStore: Sendable {
                 writeResult(result, queue: agent.resultQueue, now: now)
                 var exchanges = transcript(id: agent.id)
                 exchanges.append(SubagentExchange(task: agent.currentTask ?? "", result: result.result, succeeded: false,
-                                                  time: now.timeIntervalSince1970, kind: .interrupted))
+                                                  time: now.timeIntervalSince1970, kind: .interrupted,
+                                                  started: agent.started,
+                                                  taskID: memoryTaskID(for: result.task, agent: agent)))
                 try? JSONEncoder().encode(exchanges).write(to: transcriptFile(agent.id), options: .atomic)
             }
             agent.status = .failed

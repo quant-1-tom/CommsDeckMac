@@ -14,6 +14,7 @@ extension AgentBriefing {
         - Assign work using the orbital tags in your immediate reply. Tell the owner who is doing what, then end the turn so you remain available. Track assignments on the Tasks board, review reports when they arrive, and assign any follow-up checks to orbitals. Give parallel orbitals separate files.
         - If delegation is unavailable, state the blocker and keep the work pending. If all slots are occupied, reuse a suitable idle orbital or defer the assignment until a slot opens.
         - Orbital tags, on a line of their own at the end of your reply: `[[subagent: codex as Audit]]` with the task under it; `[[subagent: Audit]]` with a follow-up; `[[close: Audit]]`. For an orbital's suborbitals: `[[close: Audit/Lint]]`.
+        - Include a Task ID: board-id line when the brief belongs to a board task.
         - Each crew brief defaults to 600 seconds and 250000 tokens. Override either with its own line, e.g. Time budget seconds: 900 or Token budget: 350000.
         \(ResultWord.briefTemplate)
         - The pilot can change. If a message begins with a handover, you have taken over from another pilot: the crew is now yours, and the earlier notes show the latest part of the conversation.
@@ -159,6 +160,12 @@ extension AgentBriefing {
         let budget = OrbitalTurnBudget(brief: request.task)
         var task = request.task
         task += "\n\nCrew brief budget: \(budget.seconds) seconds and \(budget.tokens) tokens."
+        if let taskID = OrbitalMemoryRun.taskID(for: request.task, path: request.name, tasks: tasks) {
+            task += "\nBoard task ID: \(taskID). Use [task: \(taskID)] after the timestamp in each step note."
+        }
+        if case .suborbital = request.role, request.policy.isEnabled(.editFiles) {
+            task += "\n" + Self.stepLogRule
+        }
         if let notice = request.wrapUpNotice, request.policy.isEnabled(.readFiles) {
             task += "\nBefore starting another step, check whether \(notice.path) exists. If it does, read the wrap-up message, write a short final report, and stop. The app cancels the turn \(Int(OrbitalTurnBudget.grace)) seconds after posting it."
         }
@@ -189,7 +196,7 @@ extension AgentBriefing {
         }
         lines.append("- You cannot message other agents. `[[to: …]]` is ignored.")
         if policy.isEnabled(.editFiles) {
-            lines.append("- Keep a step log while you work: after each step, append one line saying what you did or found to `\(Self.orbitalNotesFolder)/<your name>.md` in the repository you are working in (your name from the task header, with / written as -). Create it if needed. Never stage or commit it. Give its path in your answer.")
+            lines.append(Self.stepLogRule)
         }
         lines.append(ResultWord.replyRule)
         return lines.joined(separator: "\n")
@@ -197,6 +204,8 @@ extension AgentBriefing {
 
     /// Where orbitals keep their step logs, inside the repository they work in. Git status ignores it.
     public static let orbitalNotesFolder = ".commsdeck-notes"
+
+    private static let stepLogRule = "- Keep a step log while you work. After each step, append one line saying what you did or found to `\(Self.orbitalNotesFolder)/<your name>.md` in the repository you are working in (use the name from the task header and replace / with -). Start the line with the current ISO 8601 timestamp, for example `- [2026-01-15T13:45:00Z] Edited the status view`. Create the file if needed. Never stage or commit it. Give its path in your answer."
 
     /// The task and current pilot for an orbital turn.
     public func orbitalPrompt(

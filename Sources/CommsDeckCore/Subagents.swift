@@ -242,9 +242,13 @@ public struct SubagentTurnOutput: Equatable, Sendable {
     public var text: String
     /// The conversation to continue next time.
     public var sessionID: String?
+    /// Captured before orchestration adds notices or truncates the text.
+    let reportWord: ResultWord?
+
     public init(text: String, sessionID: String?) {
         self.text = text
         self.sessionID = sessionID
+        self.reportWord = ResultWord.parse(text)
     }
 }
 

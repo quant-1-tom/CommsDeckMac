@@ -23,6 +23,7 @@ enum DeckSection: String, CaseIterable, Identifiable {
     case flightLog = "Flight Log"
     case system = "System"
     case github = "GitHub"
+    case memory = "Memory"
     case accounts = "Accounts"
     case settings = "Settings"
 
@@ -41,6 +42,8 @@ enum DeckSection: String, CaseIterable, Identifiable {
             return "gauge"
         case .github:
             return "arrow.triangle.branch"
+        case .memory:
+            return "books.vertical"
         case .accounts:
             return "key.fill"
         case .settings:
@@ -1047,23 +1050,17 @@ final class DeckViewModel: ObservableObject {
         var id: URL { file }
     }
 
+    var memoryRoot: URL { mailbox.root }
+
     func subagentNotes(_ agent: Subagent) -> [SubagentNotes] {
-        let name = agent.path.replacingOccurrences(of: "/", with: "-")
-        let repositories = RepositoryStore(root: mailbox.root).load().paths.map { URL(fileURLWithPath: $0) }
-        let folders = [subagentHub.store.workFolder(id: agent.id)] + repositories
+        let name = OrbitalMemoryRun.notesName(for: agent.path)
+        let folders = [subagentHub.store.workFolder(id: agent.id)]
+            + RepositoryStore(root: mailbox.root).load().paths.map { URL(fileURLWithPath: $0) }
         return folders.compactMap { folder in
-            let directory = folder.appendingPathComponent(AgentBriefing.orbitalNotesFolder)
-            let file = directory.appendingPathComponent(name + ".md")
-            guard let noteDirectory = try? directory.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey]),
-                  noteDirectory.isDirectory == true, noteDirectory.isSymbolicLink != true,
-                  let attributes = try? file.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]),
-                  attributes.isRegularFile == true, attributes.isSymbolicLink != true,
-                  let handle = try? FileHandle(forReadingFrom: file) else { return nil }
-            defer { try? handle.close() }
-            let limit = 128 * 1024
-            guard let data = try? handle.read(upToCount: limit + 1), !data.isEmpty else { return nil }
-            let text = String(decoding: data.prefix(limit), as: UTF8.self)
-            return SubagentNotes(file: file, text: data.count > limit ? text + "\n\n[Notes truncated]" : text)
+            let file = folder.appendingPathComponent(AgentBriefing.orbitalNotesFolder)
+                .appendingPathComponent(name + ".md")
+            guard let document = MemoryDocument(file: file), let text = document.read(), !text.isEmpty else { return nil }
+            return SubagentNotes(file: file, text: text)
         }
     }
 

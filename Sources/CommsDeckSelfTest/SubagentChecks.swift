@@ -1127,4 +1127,28 @@ private let orbitChecks: [Check] = [
             try expect(crew.hub.store.transcript(id: audit.id).contains { $0.result == "Done." }, "and the transcript")
         }
     },
+
+    Check(name: "memory notes: close preserves report metadata while deleting conversations") {
+        let root = subagentTempRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let queue = WorkQueue()
+        let crew = try makeCrew(root: root, queue: queue, codex: { _ in "Verified.\nPASSED" })
+        let task = CommsTask(id: "build-check", title: "Verify build", detail: "", holder: Seats.pilot,
+                             status: .doing, updated: "")
+        try CommsTaskStore(root: root).save([task])
+        _ = crew.hub.handle(reply: "[[subagent: codex as Audit]]\nTask ID: build-check",
+                            caller: asPilot, callerPolicy: subagentsOn)
+        queue.runNext()
+        let audit = try expectNotNilSub(crew.hub.store.node(path: "Audit"), "Audit finished the first brief")
+        _ = crew.hub.handle(reply: "[[subagent: Audit]]\nTask ID: build-check",
+                            caller: asPilot, callerPolicy: subagentsOn)
+        crew.hub.close(id: audit.id)
+        let restarted = SubagentStore(root: root)
+        let runs = restarted.memoryRuns(tasks: []).sorted { $0.started < $1.started }
+        try expectEqual(runs.count, 2, "both briefs remain attributable")
+        try expect(runs.allSatisfy { $0.closed && $0.taskID == task.id }, "closure and board ID survive reopening the store")
+        try expectEqual(runs.first?.report, .passed, "the older report remains recorded")
+        try expect(runs.last?.endedWithoutReport == true, "the earlier report does not cover the unfinished follow-up")
+        try expect(restarted.transcript(id: audit.id).isEmpty, "conversation is still deleted")
+    },
 ]

@@ -53,38 +53,42 @@ struct SecondarySurfaceCenterView: View {
 
             Divider().overlay(DeckTheme.subtleBorder)
 
-            ScrollView {
-                VStack(alignment: .leading, spacing: 18) {
-                    switch section {
-                    case .tasks:
-                        tasksOverview
-                    case .flightLog:
-                        flightLogOverview
-                    case .system:
-                        SystemResourcesView(monitor: model.system)
-                    case .accounts:
-                        AccountsView(
-                            runtimes: model.runtimes,
-                            githubAccounts: model.githubAccounts,
-                            grokFolder: model.grokFolderState()
-                        )
-                    case .settings:
-                        SettingsView(
-                            updates: model.updates,
-                            onRestart: { model.restartComms() },
-                            onReset: { model.confirmAndResetComms() },
-                            rebuildsFromSource: model.resetRebuildsFromSource,
-                            isRebuilding: model.isRebuilding,
-                            onRebuildAndRestart: { model.rebuildAndRestart() },
-                            loginItem: model.loginItem,
-                            replyTimeLimit: model.replyTimeLimit,
-                            onSetReplyTimeLimit: { model.setReplyTimeLimit($0) }
-                        )
-                    case .comms, .github:
-                        EmptyView()
+            if section == .memory {
+                MemoryView(root: model.memoryRoot)
+            } else {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 18) {
+                        switch section {
+                        case .tasks:
+                            tasksOverview
+                        case .flightLog:
+                            flightLogOverview
+                        case .system:
+                            SystemResourcesView(monitor: model.system)
+                        case .accounts:
+                            AccountsView(
+                                runtimes: model.runtimes,
+                                githubAccounts: model.githubAccounts,
+                                grokFolder: model.grokFolderState()
+                            )
+                        case .settings:
+                            SettingsView(
+                                updates: model.updates,
+                                onRestart: { model.restartComms() },
+                                onReset: { model.confirmAndResetComms() },
+                                rebuildsFromSource: model.resetRebuildsFromSource,
+                                isRebuilding: model.isRebuilding,
+                                onRebuildAndRestart: { model.rebuildAndRestart() },
+                                loginItem: model.loginItem,
+                                replyTimeLimit: model.replyTimeLimit,
+                                onSetReplyTimeLimit: { model.setReplyTimeLimit($0) }
+                            )
+                        case .comms, .github, .memory:
+                            EmptyView()
+                        }
                     }
+                    .padding(22)
                 }
-                .padding(22)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)

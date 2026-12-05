@@ -15,3 +15,6 @@ xcuserdata/
 # Release disk images from scripts/build-release.sh
 dist/
 
+
+# Local orbital step notes
+.commsdeck-notes/

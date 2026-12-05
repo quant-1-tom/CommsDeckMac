@@ -395,11 +395,24 @@ private struct CommitRow: View {
             .foregroundStyle(.secondary)
             .lineLimit(1)
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 7)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(isSelected ? DeckTheme.brandPurple.opacity(0.18) : Color.clear)
-        .contentShape(Rectangle())
+        .modifier(HistoryRowStyle(isSelected: isSelected))
+    }
+}
+
+/// Shared layout and selection treatment for list rows in GitHub and Memory.
+struct HistoryRowStyle: ViewModifier {
+    let isSelected: Bool
+    var isFlagged = false
+
+    func body(content: Content) -> some View {
+        let background = isFlagged ? Color.red.opacity(isSelected ? 0.24 : 0.14)
+            : isSelected ? DeckTheme.brandPurple.opacity(0.18) : Color.clear
+        content
+            .padding(.horizontal, 12)
+            .padding(.vertical, 7)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(background)
+            .contentShape(Rectangle())
     }
 }
 
