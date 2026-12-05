@@ -43,7 +43,13 @@ private struct FakeVibe {
         #!/bin/sh
         ROOT="$(cd "$(dirname "$0")/.." && pwd)"
         input=$(cat)
-        if printf '%s' "$input" | grep -q 'auth/signOut'; then
+        # Like the real vibe-acp: auth methods are extensions, named with a leading underscore.
+        if ! printf '%s' "$input" | grep -q '"_auth/'; then
+          echo '{"jsonrpc":"2.0","id":2,"error":{"code":-32601,"message":"Method not found"}}'
+          sleep 30
+          exit 0
+        fi
+        if printf '%s' "$input" | grep -q '"_auth/signOut"'; then
           rm -f "$ROOT/signed-in"
           echo '{"jsonrpc":"2.0","id":2,"result":{}}'
           sleep 30

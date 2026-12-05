@@ -7,8 +7,9 @@
 //  those defaults; the tool then opens the browser itself. A page or code it prints
 //  is shown too.
 //
-//  The account check and sign-out go through `vibe-acp`'s `auth/status` and
-//  `auth/signOut`. Those answers name the credential source (keyring, Vibe's
+//  The account check and sign-out go through `vibe-acp`'s `_auth/status` and
+//  `_auth/signOut`. They are ACP extension methods, so the name starts with an
+//  underscore; without it Vibe answers "Method not found". Those answers name the credential source (keyring, Vibe's
 //  own file, or the environment) and do not include the key. `VIBE_HOME` is the
 //  app's folder, and `MISTRAL_API_KEY` is removed so a key in the environment
 //  is not treated as this account.
@@ -80,7 +81,7 @@ public struct VibeCLI: AgentCLI {
         let output = run(
             ["--acp"],
             timeout: 20,
-            input: Self.acpInput(method: "auth/status", id: 2),
+            input: Self.acpInput(method: "_auth/status", id: 2),
             stopWhenStdoutContains: "\"authenticated\""
         )
         return Self.parseAuthStatus(output)
@@ -92,24 +93,24 @@ public struct VibeCLI: AgentCLI {
         let output = run(
             ["--acp"],
             timeout: 20,
-            input: Self.acpInput(method: "auth/signOut", id: 2),
+            input: Self.acpInput(method: "_auth/signOut", id: 2),
             stopWhenStdoutContains: "\"id\":2"
         )
         let printed = (output.stdout + output.stderr).lowercased()
         return !printed.contains("failed to sign out") && !output.timedOut
     }
 
-    /// The ACP messages that ask Vibe about the account. No key is sent.
+    /// The ACP messages that ask Vibe about the account. No key is sent. ACP has no
+    /// `initialized` notification, so none is sent.
     static func acpInput(method: String, id: Int) -> String {
         [
             #"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1,"clientCapabilities":{},"clientInfo":{"name":"comms-deck","version":"1"}}}"#,
-            #"{"jsonrpc":"2.0","method":"initialized"}"#,
             "{\"jsonrpc\":\"2.0\",\"id\":\(id),\"method\":\"\(method)\",\"params\":{}}",
             "",
         ].joined(separator: "\n")
     }
 
-    /// Turns `auth/status` into a status. The summary is one of a fixed set of
+    /// Turns `_auth/status` into a status. The summary is one of a fixed set of
     /// sentences, so a key in the tool's answer cannot reach the screen.
     public static func parseAuthStatus(_ output: CommandOutput) -> GrokAuthStatus {
         if let report = authReport(in: output.stdout) {
