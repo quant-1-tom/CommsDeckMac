@@ -98,7 +98,12 @@ Markdown links for file paths so the self-check can validate them.
   board, [SecondarySurfaceViews.swift](Sources/CommsDeck/SecondarySurfaceViews.swift)
   makes each allocation's crew path clickable: it opens the crew member's detail
   sheet through `selectedSubagentID`, the same navigation the sidebar and sub-agent
-  activity cards use.
+  activity cards use. Each active task row also has a Build button that sends the
+  task's ID and brief to the active pilot through the owner note route
+  (`DeckViewModel.sendTaskBriefToPilot` → `Mailbox.send`), with per-row queued or
+  failed feedback; the row shows the holder without an editing picker, and
+  [CommsTaskBoard.brief](Sources/CommsDeckCore/CommsTask.swift) builds the brief
+  text, checked in [TaskChecks.swift](Sources/CommsDeckSelfTest/TaskChecks.swift).
 - **Pilot handover** — [PilotPickerView.swift](Sources/CommsDeck/PilotPickerView.swift)
   displays the elected pilot and account roster. The view model elects the pilot
   automatically (`Sources/CommsDeck/DeckViewModel.swift:648` and

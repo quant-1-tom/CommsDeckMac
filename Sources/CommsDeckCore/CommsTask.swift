@@ -112,6 +112,46 @@ public enum CommsTaskBoard {
         }
     }
 
+    /// Builds the brief the Tasks board sends to the active pilot when the owner
+    /// presses Build on a task row. Deterministic text that always carries the
+    /// task's ID and title, plus every field that holds content — checked in
+    /// `TaskChecks.swift` so the pilot always receives the same, complete brief.
+    public static func brief(_ task: CommsTask) -> String {
+        var lines = [
+            "Build request",
+            "Task ID: \(task.id)",
+            "Title: \(task.title)",
+            "Stage: \(task.status.title)",
+            "Holder: \(Seats.descriptor(for: task.holder).displayName)",
+        ]
+        let detail = task.detail.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !detail.isEmpty {
+            lines += ["", detail]
+        }
+        let allocations = task.allocations ?? []
+        if !allocations.isEmpty {
+            lines += ["", "Allocations:"]
+            for allocation in allocations {
+                lines.append("- \(allocation)")
+            }
+        }
+        if let blockers = nonEmpty(task.blockers) {
+            lines += ["", "Blockers: \(blockers)"]
+        }
+        if let nextStep = nonEmpty(task.nextStep) {
+            lines += ["", "Next step: \(nextStep)"]
+        }
+        if task.status == .done, let outcome = nonEmpty(task.outcome) {
+            lines += ["", "Outcome: \(outcome)"]
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    private static func nonEmpty(_ value: String?) -> String? {
+        guard let value, !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        return value
+    }
+
     /// Applies a recorded turn result to its board task without a model decision, while
     /// keeping the parent task open: a final PASSED result (or a successful turn that gave
     /// no verdict) records the outcome, FAILED or TIMEOUT records a blocker, and the stage

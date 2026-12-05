@@ -213,11 +213,27 @@ struct SecondarySurfaceCenterView: View {
             .overlay(shape.strokeBorder(DeckTheme.subtleBorder, lineWidth: 1))
     }
 
+    /// One card on the Tasks board. The holder is shown, not edited: assigning and
+    /// stage moves belong to the pilot and the board's mutations, so the row only
+    /// offers Build (send the brief to the active pilot), Complete, and Delete.
     private func taskRow(_ task: CommsTask) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text(task.title)
-                .font(.subheadline.weight(.semibold))
-                .fixedSize(horizontal: false, vertical: true)
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .firstTextBaseline, spacing: 10) {
+                Text(task.title)
+                    .font(.headline)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 10)
+                HStack(spacing: 4) {
+                    Circle()
+                        .fill(DeckTheme.seatColor(task.holder))
+                        .frame(width: 6, height: 6)
+                    Text(Seats.descriptor(for: task.holder).displayName)
+                        .font(.caption.weight(.medium))
+                }
+                .foregroundStyle(.secondary)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(Text("Held by \(Seats.descriptor(for: task.holder).displayName)"))
+            }
             if !task.detail.isEmpty {
                 Text(task.detail)
                     .font(.callout)
@@ -231,48 +247,66 @@ struct SecondarySurfaceCenterView: View {
                 taskField("Blockers", task.blockers)
                 taskField("Next step", task.nextStep)
             }
-            HStack(spacing: 12) {
-                Picker("Holder", selection: Binding(
-                    get: { task.holder },
-                    set: { model.assignTask(task.id, to: $0) }
-                )) {
-                    ForEach(model.taskHolders, id: \.self) { seat in
-                        Text(Seats.descriptor(for: seat).displayName).tag(seat)
-                    }
-                }
-                .pickerStyle(.menu)
-                Picker("Status", selection: Binding(
-                    get: { task.status },
-                    set: { model.setTaskStatus(task.id, $0) }
-                )) {
-                    ForEach(TaskStage.allCases) { stage in
-                        Text(stage.title).tag(stage)
-                    }
-                }
-                .pickerStyle(.menu)
-            }
             HStack(spacing: 8) {
+                Button {
+                    model.sendTaskBriefToPilot(task)
+                } label: {
+                    Label("Build", systemImage: "hammer")
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(DeckTheme.brandPurple)
+                .help("Send this task’s ID and brief to the active pilot")
+                .accessibilityLabel(Text("Build: send the brief for \(task.title) to the pilot"))
+
                 Button("Complete") { model.setTaskStatus(task.id, .done) }
+                    .buttonStyle(.bordered)
                     .disabled(task.status == .done)
                     .accessibilityLabel(Text("Complete task: \(task.title)"))
                 Button("Delete", role: .destructive) { model.confirmAndDeleteTask(task) }
+                    .buttonStyle(.bordered)
                     .accessibilityLabel(Text("Delete task: \(task.title)"))
+                Spacer(minLength: 0)
             }
-            .buttonStyle(.bordered)
+            taskDeliveryFeedback(task)
         }
-        .padding(12)
+        .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(taskCard)
+    }
+
+    /// Inline delivery feedback for the Build button: queued on success, the failure
+    /// reason when the pilot route refused the note.
+    @ViewBuilder
+    private func taskDeliveryFeedback(_ task: CommsTask) -> some View {
+        switch model.taskBriefDeliveries[task.id] {
+        case .queued:
+            Label("Queued for the pilot", systemImage: "checkmark.circle")
+                .font(.caption.weight(.medium))
+                .foregroundStyle(.green)
+                .help("The brief is in the pilot’s inbox")
+                .accessibilityLabel(Text("Task brief queued for the pilot"))
+        case .failed(let message):
+            Label(message, systemImage: "exclamationmark.triangle")
+                .font(.caption)
+                .foregroundStyle(.red)
+                .fixedSize(horizontal: false, vertical: true)
+                .help("The brief could not be sent")
+                .accessibilityLabel(Text("Task brief failed to send: \(message)"))
+        case nil:
+            EmptyView()
+        }
     }
 
     @ViewBuilder
     private func taskField(_ label: String, _ value: String?) -> some View {
         if let value, !value.isEmpty {
             VStack(alignment: .leading, spacing: 3) {
-                Text(label).font(.caption.weight(.semibold))
+                Text(label)
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.secondary)
                 Text(value)
                     .font(.callout)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.primary)
                     .fixedSize(horizontal: false, vertical: true)
             }
         }

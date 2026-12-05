@@ -128,6 +128,63 @@ let taskChecks: [Check] = [
         try expectEqual(repeated, [completed], "a repeated PASSED event leaves a completed task alone")
     },
 
+    Check(name: "tasks: the Build brief carries the ID, title, and every filled field") {
+        var task = CommsTask(
+            id: "ui-04", title: "Make the Tasks panel easy to scan", detail: "  Remove the dropdowns.  ",
+            holder: "codex", status: .doing, updated: "a"
+        )
+        task.allocations = ["UI-04/codex: restyle the task rows", "UI-04/TasksUI: wire delivery"]
+        task.blockers = "None"
+        task.nextStep = "Verify offline delivery"
+        let brief = CommsTaskBoard.brief(task)
+        for expected in [
+            "Task ID: ui-04",
+            "Title: Make the Tasks panel easy to scan",
+            "Stage: Doing",
+            "Holder: Codex",
+            "Remove the dropdowns.",
+            "- UI-04/codex: restyle the task rows",
+            "- UI-04/TasksUI: wire delivery",
+            "Blockers: None",
+            "Next step: Verify offline delivery",
+        ] {
+            try expect(brief.contains(expected), "brief contains “\(expected)”")
+        }
+        // A minimal task omits the empty sections, and a completed one reports its outcome.
+        let minimal = CommsTaskBoard.brief(
+            CommsTask(id: "t9", title: "Patch", detail: "", holder: "owner", status: .todo, updated: "a")
+        )
+        try expect(!minimal.contains("Allocations:"), "a task without allocations lists none")
+        try expect(!minimal.contains("Blockers:"), "a task without blockers lists none")
+        try expect(!minimal.contains("Outcome:"), "an open task lists no outcome")
+        var done = CommsTask(id: "t10", title: "Patch", detail: "", holder: "owner", status: .done, updated: "a")
+        done.outcome = "Landed in main."
+        let doneBrief = CommsTaskBoard.brief(done)
+        try expect(doneBrief.contains("Stage: Completed"), "a completed task says so")
+        try expect(doneBrief.contains("Outcome: Landed in main."), "the outcome rides along")
+    },
+
+    Check(name: "tasks: Build queues exactly one pilot note per send through the owner route") {
+        let task = CommsTask(
+            id: "ui-04", title: "Make the Tasks panel easy to scan", detail: "Send the brief.",
+            holder: "codex", status: .todo, updated: "a"
+        )
+        try withTemporaryMailbox { mailbox in
+            // One Build click maps to one send on the owner → pilot note route.
+            try mailbox.send(from: Seats.owner, to: Seats.pilot, text: CommsTaskBoard.brief(task))
+            let pending = mailbox.pending(for: Seats.pilot)
+            try expectEqual(pending.count, 1, "one click queues exactly one pilot note")
+            try expectEqual(pending.first?.from, Seats.owner, "the owner sends the brief")
+            try expect(pending.first?.text.contains("Task ID: ui-04") ?? false,
+                       "the queued note carries the task ID")
+            try expect(pending.first?.text.contains("Send the brief.") ?? false,
+                       "the queued note carries the brief")
+            // A second click queues its own note; nothing is deduplicated away.
+            try mailbox.send(from: Seats.owner, to: Seats.pilot, text: CommsTaskBoard.brief(task))
+            try expectEqual(mailbox.pending(for: Seats.pilot).count, 2, "each click queues its own note")
+        }
+    },
+
     Check(name: "tasks: an orbital launch starts a linked To do task without completing it") {
         let todo = CommsTask(id: "t1", title: "Patch", detail: "", holder: "claude", status: .todo, updated: "a")
         var doing = CommsTask(id: "t2", title: "Review", detail: "", holder: "grok", status: .doing, updated: "a")

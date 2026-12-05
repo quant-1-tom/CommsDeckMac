@@ -245,6 +245,42 @@ final class DeckViewModel: ObservableObject {
         storeTasks { CommsTaskBoard.removing(task.id, from: $0) }
     }
 
+    /// Delivery feedback for a task row's Build button, keyed by task ID.
+    enum TaskBriefDelivery: Equatable {
+        case queued
+        case failed(String)
+    }
+
+    @Published var taskBriefDeliveries: [String: TaskBriefDelivery] = [:]
+
+    /// Sends a task's ID and brief to the active pilot through the same owner →
+    /// pilot note route as the composer's Send (`Mailbox.send`). The route queues
+    /// the note locally; the per-row feedback shows queued or failed.
+    func sendTaskBriefToPilot(_ task: CommsTask) {
+        guard activePilotSeat != nil else {
+            taskBriefDeliveries[task.id] = .failed("No active pilot to receive the brief.")
+            statusBanner = "No active pilot to receive the task brief."
+            statusIsError = true
+            return
+        }
+        do {
+            let note = try mailbox.send(
+                from: Seats.owner,
+                to: Seats.pilot,
+                text: CommsTaskBoard.brief(task)
+            )
+            taskBriefDeliveries[task.id] = .queued
+            statusBanner = "Queued “\(task.title)” for Pilot."
+            statusIsError = false
+            refresh()
+            selectedNoteID = note.id
+        } catch {
+            taskBriefDeliveries[task.id] = .failed(error.localizedDescription)
+            statusBanner = error.localizedDescription
+            statusIsError = true
+        }
+    }
+
     @discardableResult
     private func storeTasks(_ update: ([CommsTask]) -> [CommsTask]) -> Bool {
         do {
