@@ -19,6 +19,11 @@ struct SidebarView: View {
     @ObservedObject var model: DeckViewModel
 
     @StateObject private var branches = SidebarBranches()
+    @StateObject private var codexAccess = CodexAccessMenuState()
+
+    private var codexAccessSettings: CodexFullAccess {
+        CodexFullAccess(root: URL(fileURLWithPath: model.mailboxPath, isDirectory: true))
+    }
     private static let idleTimer = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
 
     /// Named coordinate space for the agent rows, so a drag can tell the list's inside from its outside.
@@ -43,11 +48,32 @@ struct SidebarView: View {
             .padding(14)
         }
         .background(DeckTheme.canvasBackground)
-        .onAppear { updateBranches(branchActivity) }
+        .onAppear {
+            updateBranches(branchActivity)
+            codexAccess.enabled = codexAccessSettings.load()
+        }
+        .alert("Enable Full access for Codex?", isPresented: $codexAccess.confirmEnable) {
+            Button("Cancel", role: .cancel) {}
+            Button("Enable Full access", role: .destructive) { saveCodexFullAccess(true) }
+        } message: {
+            Text("New Codex orbital turns will run without a sandbox. They can access files and accounts available to your Mac account and push to GitHub as you, without asking. This applies to upcoming turns.")
+        }
+        .alert("Could not save Codex Full access", isPresented: $codexAccess.showSaveError) {
+            Button("OK", role: .cancel) {}
+        }
         .onChange(of: branchActivity) { updateBranches($0) }
         .onReceive(Self.idleTimer) { date in
             model.expireLiveCrew(now: date)
             updateBranches(branchActivity)
+        }
+    }
+
+    private func saveCodexFullAccess(_ enabled: Bool) {
+        do {
+            try codexAccessSettings.save(enabled)
+            codexAccess.enabled = enabled
+        } catch {
+            codexAccess.showSaveError = true
         }
     }
 
@@ -315,6 +341,11 @@ struct SidebarView: View {
                         .lineLimit(1)
                         .layoutPriority(1)
                     Spacer(minLength: 2)
+                    if agent.fullAccess {
+                        Image(systemName: "lock.open.fill")
+                            .foregroundStyle(.orange)
+                            .help("Latest launch used Full access")
+                    }
                     Text(status.label)
                         .font(.caption2)
                         .foregroundStyle(status.tint)
@@ -340,7 +371,7 @@ struct SidebarView: View {
         .padding(.vertical, 3)
         .help("\(agent.name), \(kind.displayName) \(role). \(status.label)\(agent.pinned ? ". Pinned." : "").")
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("\(agent.name), \(role), \(status.label)\(agent.pinned ? ", pinned" : "")")
+        .accessibilityLabel("\(agent.name), \(role), \(status.label)\(agent.pinned ? ", pinned" : "")\(agent.fullAccess ? ", latest launch used Full access" : "")")
         .contextMenu {
             Button(agent.pinned ? "Unpin \(agent.name)" : "Pin \(agent.name)") {
                 model.setSubagentPinned(id: agent.id, pinned: !agent.pinned)
@@ -431,6 +462,17 @@ struct SidebarView: View {
             // The lifted row tracks the pointer. Neighbors, and the settle at the end, animate.
             if isLifted, model.agentDrag?.isSettling != true {
                 transaction.animation = nil
+            }
+        }
+        .contextMenu {
+            if snapshot.id == CodexDispatcher.seat {
+                Toggle("Full access", isOn: Binding(
+                    get: { codexAccess.enabled },
+                    set: { enabled in
+                        if enabled { codexAccess.confirmEnable = true }
+                        else { saveCodexFullAccess(false) }
+                    }
+                ))
             }
         }
         .gesture(rowDrag(snapshot))
@@ -602,4 +644,11 @@ private struct GitHubChangeCount: View {
                 .help(count == 1 ? "1 changed file in the open repository" : "\(count) changed files in the open repository")
         }
     }
+}
+
+/// The Codex seat menu and its confirmation and save-error alerts.
+private final class CodexAccessMenuState: ObservableObject {
+    @Published var enabled = false
+    @Published var confirmEnable = false
+    @Published var showSaveError = false
 }

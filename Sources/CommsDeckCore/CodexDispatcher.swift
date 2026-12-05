@@ -235,6 +235,7 @@ public final class CodexDispatcher: @unchecked Sendable, SeatTurnDispatcher, Sub
         var briefing = makeBriefing()
         briefing.policy = policy
         briefing.workspacePath = scratch.path
+        briefing.codexFullAccess = roleRequest?.fullAccess == true
         let prompt = roleRequest.map { briefing.subagentPrompt(for: $0) }
             ?? briefing.subagentPrompt(task: task, caller: caller)
         let rules = roleRequest.map { briefing.subagentRules(for: $0, budget: subagentHub?.store.budget ?? SubagentStore(root: mailbox.root).budget) }
@@ -249,7 +250,8 @@ public final class CodexDispatcher: @unchecked Sendable, SeatTurnDispatcher, Sub
             rules: rules,
             threadID: sessionID,
             workspace: scratch,
-            policy: policy
+            policy: policy,
+            fullAccess: briefing.codexFullAccess
         )
         let cancellation = roleRequest?.cancellation
         switch cli.runTurn(request, timeout: roleRequest?.crewTimeout ?? turnTimeout ?? ReplyTimeLimit.seconds(root: mailbox.root),

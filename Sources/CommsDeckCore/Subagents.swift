@@ -291,6 +291,7 @@ public struct SubagentTurnRequest: Sendable {
     /// Cancelled when the agent is closed or stopped; the runner stops the CLI's process group.
     public let cancellation: TurnCancellation?
     let wrapUpNotice: URL?
+    var fullAccess = false
     var onOutput: (([String]) -> Void)? {
         guard let monitor else { return nil }
         return { lines in monitor.apply(lines, seat: seat) }
@@ -317,7 +318,7 @@ public struct SubagentTurnRequest: Sendable {
 
     init(role: SubagentRole, name: String, task: String, policy: AgentToolPolicy, workspace: URL,
          sessionID: String?, cancellation: TurnCancellation, wrapUpNotice: URL,
-         monitor: OrbitalTurnMonitor, seat: String) {
+         monitor: OrbitalTurnMonitor, seat: String, fullAccess: Bool = false) {
         self.role = role
         self.name = name
         self.task = task
@@ -328,6 +329,7 @@ public struct SubagentTurnRequest: Sendable {
         self.wrapUpNotice = wrapUpNotice
         self.monitor = monitor
         self.seat = seat
+        self.fullAccess = fullAccess
     }
 }
 
@@ -594,6 +596,20 @@ public final class SubagentHub: @unchecked Sendable {
                     outcome = executor.runSubagentTurn(task: accepted.task, caller: caller, policy: setup.policy,
                                                        workspace: folder, sessionID: current.sessionID)
                 } else {
+                    let fullAccess = agent.target == CodexDispatcher.seat && CodexFullAccess(root: root).load()
+                    if agent.target == CodexDispatcher.seat {
+                        do {
+                            guard try store.recordCodexLaunch(id: agent.id, token: accepted.token, fullAccess: fullAccess) else {
+                                running.end(agent.id)
+                                return
+                            }
+                        } catch {
+                            running.end(agent.id)
+                            store.finish(accepted, outcome: .failure(SubagentFailure("Could not record Codex’s launch permissions.")))
+                            afterFinish(agent)
+                            return
+                        }
+                    }
                     let notice = folder.appendingPathComponent(".commsdeck-wrap-up-\(UUID().uuidString).txt")
                     let monitor = OrbitalTurnMonitor(budget: OrbitalTurnBudget(brief: accepted.task),
                                                      notice: notice, cancellation: cancellation)
@@ -601,7 +617,7 @@ public final class SubagentHub: @unchecked Sendable {
                     outcome = executor.runSubagentTurn(SubagentTurnRequest(
                         role: setup.role, name: agent.path, task: accepted.task, policy: setup.policy, workspace: folder,
                         sessionID: current.sessionID, cancellation: cancellation, wrapUpNotice: notice,
-                        monitor: monitor, seat: agent.target
+                        monitor: monitor, seat: agent.target, fullAccess: fullAccess
                     ))
                     monitor.finish()
                     if store.get(id: agent.id) == nil {

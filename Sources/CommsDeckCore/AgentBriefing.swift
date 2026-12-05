@@ -26,6 +26,7 @@ public struct AgentBriefing: Sendable {
 
     /// The folder the agent works in.
     public var workspacePath: String
+    var codexFullAccess = false
 
     /// The user's home folder, so commands can use literal paths.
     public var homePath: String
@@ -178,12 +179,14 @@ public struct AgentBriefing: Sendable {
             }
         }
         if policy.allowsAnyTool {
-            if policy.grantsDesktop {
+            if codexFullAccess {
+                lines.append("Full access is enabled for this Codex turn. Its shell runs without the Comms Deck sandbox. Follow the tool switches and keep your work in \(workspacePath) unless the task authorizes another location.")
+            } else if policy.grantsDesktop {
                 lines.append("You can change files inside your workspace folder, \(workspacePath), and in the owner's Desktop folder, \(AgentToolPolicy.desktopFolder(home: URL(fileURLWithPath: homePath)).path). Some places are blocked even for reading: the app's own messages, keys, browser data, Documents and Downloads.")
             } else {
                 lines.append("You can change files only inside your workspace folder, \(workspacePath). Some places are blocked even for reading: the app's own messages, keys, browser data, Documents, Desktop and Downloads.")
             }
-            if policy.grantsShell {
+            if policy.grantsShell && !codexFullAccess {
                 lines.append("When you run a shell command, write literal paths (the home folder is \(homePath)) and avoid shell variables such as $HOME and substitutions such as $(...). Nobody is there to approve a command the app cannot check in advance, so it is refused and does not run. Plain paths, ~, pipes and ; all work.")
             }
             if policy.grantsGitHub {

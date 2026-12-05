@@ -527,6 +527,70 @@ let codexChecks: [Check] = [
         try expectEqual(store.load(), nil, "cleared")
     },
 
+    Check(name: "codex full access: fresh and resumed arguments require explicit opt-in") {
+        for threadID in [nil, FakeCodex.threadID] {
+            var request = CodexTurnRequest(prompt: "Review this task.", rules: "Reply briefly.",
+                                           threadID: threadID, workspace: URL(fileURLWithPath: "/tmp"),
+                                           policy: AgentToolPolicy(enabled: []))
+            let defaultArgs = request.cliArguments()
+            let bypass = "--dangerously-bypass-approvals-and-sandbox"
+            try expect(!defaultArgs.contains(bypass), "request defaults to sandboxed")
+            try expect(defaultArgs.contains("default_permissions=\"\(CodexSandbox.readProfile)\""), "the sandbox profile is present")
+
+            request.fullAccess = true
+            let fullArgs = request.cliArguments()
+            try expectEqual(fullArgs.filter { $0 == bypass }.count, 1, "opt-in adds exactly one bypass flag")
+            try expect(!fullArgs.contains { $0.hasPrefix("default_permissions=") }, "opt-in omits the sandbox profile")
+            try expect(fullArgs.contains("features.shell_tool=false"), "opt-in preserves the tool switch")
+            try expectEqual(fullArgs.last, defaultArgs.last, "the prompt stays at the end")
+        }
+    },
+
+    Check(name: "codex full access: only opted-in crew turns bypass the sandbox") {
+        try withCodexDispatcher { mailbox, fake, dispatcher in
+            let hub = SubagentHub(root: mailbox.root, schedule: { $0() })
+            hub.register(dispatcher)
+            var policy = AgentToolPolicy(enabled: [])
+            policy.set(AgentSwitch.administrator, to: true)
+            policy.set(AgentCapability.subagents, to: true)
+            try AgentToolStore(root: mailbox.root).save(policy, seat: "codex")
+
+            let settings = CodexFullAccess(root: mailbox.root)
+            let bypass = "--dangerously-bypass-approvals-and-sandbox"
+            let profile = "default_permissions=\"\(policy.codexProfile)\""
+            func send(_ tag: String) throws {
+                let result = hub.handle(reply: "\(tag)\nReview this task.", caller: .pilot(seat: "codex"), callerPolicy: policy)
+                try expectEqual(result.notices, [], "crew task accepted")
+            }
+
+            try expect(!settings.load(), "a missing setting defaults off")
+            try send("[[subagent: codex as Audit]]")
+            try expect(!fake.lastArguments.contains(bypass), "default launch is sandboxed")
+            try expect(fake.lastArguments.contains(profile), "default launch uses the existing profile")
+            try expectEqual(hub.store.node(path: "Audit")?.fullAccess, false, "default launch has no badge")
+
+            try settings.save(true)
+            try expect(CodexFullAccess(root: mailbox.root).load(), "a fresh store reads the opt-in")
+            try send("[[subagent: Audit]]")
+            try expectEqual(fake.lastArguments.filter { $0 == bypass }.count, 1, "resumed crew turn bypasses the sandbox")
+            try expect(!fake.lastArguments.contains(profile), "full access omits the per-turn sandbox profile")
+            try expect(fake.lastArguments.contains { $0.contains("Full access is enabled for this Codex turn.") },
+                       "the crew prompt describes the actual permissions")
+            try expectEqual(hub.store.node(path: "Audit")?.fullAccess, true, "full access launch has a badge")
+
+            _ = try mailbox.send(from: Seats.owner, to: "codex", text: "Reply directly.")
+            try expectEqual(dispatcher.processInbox(), .replied(recipient: Seats.owner), "direct seat reply")
+            try expect(!fake.lastArguments.contains(bypass), "direct seat reply stays sandboxed while enabled")
+
+            try settings.save(false)
+            try expectEqual(hub.store.node(path: "Audit")?.fullAccess, true, "changing the setting preserves the last launch badge")
+            try send("[[subagent: Audit]]")
+            try expect(!fake.lastArguments.contains(bypass), "the next turn after disabling is sandboxed")
+            try expect(fake.lastArguments.contains(profile), "disabling restores the existing profile")
+            try expectEqual(hub.store.node(path: "Audit")?.fullAccess, false, "sandboxed launch clears the badge")
+        }
+    },
+
     Check(name: "pilot dispatch: owner notes and orbital results use the shared role") {
         try withCodexDispatcher { mailbox, fake, dispatcher in
             let pilot = PilotStore(root: mailbox.root)

@@ -70,22 +70,27 @@ public struct CodexTurnRequest: Sendable {
     public var policy: AgentToolPolicy
     /// Run without saving the conversation to disk (`--ephemeral`), for a sub-agent turn.
     public var ephemeral: Bool
+    public var fullAccess: Bool
 
-    public init(prompt: String, rules: String, threadID: String?, workspace: URL, policy: AgentToolPolicy, ephemeral: Bool = false) {
+    public init(prompt: String, rules: String, threadID: String?, workspace: URL, policy: AgentToolPolicy,
+                ephemeral: Bool = false, fullAccess: Bool = false) {
         self.prompt = prompt
         self.rules = rules
         self.threadID = threadID
         self.workspace = workspace
         self.policy = policy
         self.ephemeral = ephemeral
+        self.fullAccess = fullAccess
     }
 
     /// The `-c` overrides for this turn: the switches, the sandbox profile and the rules.
     /// Pure, so it is unit-checked.
     public func configOverrides() -> [String] {
-        var overrides = [
-            "approval_policy=\"never\"",
-            "default_permissions=\"\(policy.codexProfile)\"",
+        var overrides = ["approval_policy=\"never\""]
+        if !fullAccess {
+            overrides.append("default_permissions=\"\(policy.codexProfile)\"")
+        }
+        overrides += [
             "web_search=\"\(policy.isEnabled(.useWeb) ? "live" : "disabled")\"",
             "developer_instructions=\(AgentSandbox.tomlString(rules))",
             "features.memories=\(policy.isEnabled(.remember))",
@@ -110,6 +115,7 @@ public struct CodexTurnRequest: Sendable {
     public func cliArguments() -> [String] {
         var arguments = ["exec", "--json", "--skip-git-repo-check", "-C", workspace.path]
         if ephemeral { arguments.append("--ephemeral") }
+        if fullAccess { arguments.append("--dangerously-bypass-approvals-and-sandbox") }
         for override in configOverrides() {
             arguments += ["-c", override]
         }
