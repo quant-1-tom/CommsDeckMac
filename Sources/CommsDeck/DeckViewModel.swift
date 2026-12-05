@@ -372,6 +372,7 @@ final class DeckViewModel: ObservableObject {
     @Published private(set) var seatSnapshots: [SeatSnapshot] = []
 
     /// Sub-agent runs to list under the agent that started them, by that agent's seat id.
+    @Published private(set) var flightLogEntries: [FlightLogEntry] = []
     @Published private(set) var subagentsByParent: [String: [Subagent]] = [:]
 
     /// The sub-agent whose details are open, if any.
@@ -726,6 +727,7 @@ final class DeckViewModel: ObservableObject {
 
     /// Reloads seat snapshots, chronological notes, and delivery reports from `Mailbox`.
     func refresh() {
+        if selectedSection == .flightLog { refreshFlightLog() }
         let board = taskStore.load()
         if board != tasks { tasks = board }
         // Only agents that have been set up appear. The rest of the catalog stays hidden
@@ -1043,6 +1045,11 @@ final class DeckViewModel: ObservableObject {
             statusBanner = error.localizedDescription
             statusIsError = true
         }
+    }
+
+    func refreshFlightLog() {
+        let entries = subagentHub.store.flightLog.entries()
+        if entries != flightLogEntries { flightLogEntries = entries }
     }
 
     // MARK: - Sub-agents

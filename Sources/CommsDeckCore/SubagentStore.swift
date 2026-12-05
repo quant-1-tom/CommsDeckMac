@@ -508,6 +508,7 @@ public struct SubagentStore: Sendable {
         let exchanges = transcript(id: agent.id)
         var runs: [OrbitalMemoryRun] = []
         var nextReport: ResultWord?
+        var nextSucceeded: Bool?
         for index in exchanges.indices.reversed() {
             let exchange = exchanges[index]
             let previousEnd = index > 0 ? exchanges[index - 1].time : agent.created
@@ -515,11 +516,13 @@ public struct SubagentStore: Sendable {
             let interim = exchange.kind == .interim
             if !interim {
                 nextReport = exchange.report ?? (exchange.succeeded ? ResultWord.parse(exchange.result) : nil)
+                nextSucceeded = exchange.succeeded
             }
             let taskID = exchange.taskID ?? OrbitalMemoryRun.taskID(for: exchange.task, path: agent.path, tasks: tasks)
             runs.append(OrbitalMemoryRun(path: agent.path, seat: agent.target, started: started,
                                          ended: interim ? nil : exchange.time,
-                                         closed: closed, report: nextReport, taskID: taskID))
+                                         closed: closed, report: nextReport, taskID: taskID,
+                                         succeeded: interim ? nil : nextSucceeded))
         }
         if agent.status == .working || runs.isEmpty {
             let taskID = OrbitalMemoryRun.taskID(for: agent.currentTask ?? "", path: agent.path, tasks: tasks)
@@ -529,7 +532,8 @@ public struct SubagentStore: Sendable {
                                          ended: agent.status == .working ? closedAt : ended,
                                          closed: closed,
                                          report: agent.status == .working ? nil : outcome.flatMap { ResultWord.parse($0.text) },
-                                         taskID: taskID))
+                                         taskID: taskID,
+                                         succeeded: agent.status == .working ? nil : outcome?.succeeded))
         }
         return runs
     }
@@ -769,6 +773,43 @@ public struct SubagentStore: Sendable {
 
     // MARK: Finishing
 
+    public var flightLog: FlightLogStore { FlightLogStore(root: root) }
+
+    func recordFlight(_ request: FlightLogEntry, accepted: AcceptedTask) {
+        Self.lock.withLock {
+            let current = get(id: accepted.agent.id)?.token == accepted.token
+            flightLog.append(FlightLogEntry(
+                id: accepted.token, requester: request.requester,
+                destination: "\(accepted.agent.path) (\(Seats.descriptor(for: accepted.agent.target).displayName))",
+                task: request.task, requestedAt: request.requestedAt,
+                status: current ? .accepted : .cancelled,
+                detail: current ? nil : "The agent was closed before launch."
+            ))
+        }
+    }
+
+    private func finishFlight(_ agent: Subagent, status: FlightLogEntry.Status, detail: String?, now: Date) {
+        guard agent.isInTree, let token = agent.token, let started = agent.started else { return }
+        flightLog.update(id: token, status: status, detail: detail) {
+            let name = OrbitalMemoryRun.notesName(for: agent.path) + ".md"
+            let folders = [workFolder(id: agent.id)]
+                + RepositoryStore(root: root).load().paths.map { URL(fileURLWithPath: $0) }
+            let start = Date(timeIntervalSince1970: floor(started))
+            var steps: [String] = []
+            for folder in folders {
+                let file = folder.appendingPathComponent(AgentBriefing.orbitalNotesFolder).appendingPathComponent(name)
+                guard let document = MemoryDocument(file: file), let text = document.read() else { continue }
+                // Timestamped lines (older notes) stay on their own window; the app now
+                // writes plain lines, so they fall back to the file's capture time.
+                let captured = document.modified.map { $0 >= start && $0 <= now } ?? false
+                steps += OrbitalNoteLine.parse(text).filter { step in
+                    step.timestamp.map { $0 >= start && $0 <= now } ?? captured
+                }.map { String(FlightLogStore.safeText($0.text).prefix(500)) }
+            }
+            return Array(steps.suffix(30))
+        }
+    }
+
     /// Records a finished task: first the result for the level above, then the transcript,
     /// then the record. Does nothing if the sub-agent was closed or the task is no longer
     /// current. An orbital that has working suborbitals, or suborbital results waiting,
@@ -796,12 +837,29 @@ public struct SubagentStore: Sendable {
             runnerWord = failure.word
         }
         let word = ResultWord.resolve(text: text, succeeded: succeeded, runner: runnerWord)
+        finishFlight(agent, status: .init(report: succeeded ? reportWord : (runnerWord ?? .failed)),
+                     detail: succeeded ? nil : text, now: now)
 
         var kind = SubagentResultKind.final
         if agent.parentRef == .pilot {
             let waitsOnChildren = children(of: id).contains { $0.status == .working }
                 || !resultFiles(Self.queueKey(forOrbital: id)).isEmpty
             if waitsOnChildren { kind = .interim }
+        }
+        let taskID = memoryTaskID(for: accepted.task, agent: agent)
+        if agent.parentRef == .pilot, kind == .final, let taskID {
+            // Deterministic board update from the recorded result: the outcome or blocker
+            // lands on the linked assignment without closing it. Interim results and
+            // suborbital reports never touch the board; their parent orbital answers for it.
+            let preview = String(text.prefix(300))
+            _ = try? CommsTaskStore(root: root).update { tasks in
+                CommsTaskBoard.applyingResult(
+                    word, succeeded: succeeded, final: true, to: taskID, in: tasks,
+                    updated: Mailbox.timestamp(for: now),
+                    outcome: preview.isEmpty ? "\(agent.path) reported \(word?.rawValue ?? "completion")." : preview,
+                    blockers: "Result from \(agent.path): \(String(text.prefix(200)))"
+                )
+            }
         }
         let result = SubagentResult(
             subagentID: id, name: agent.name, target: agent.target, task: accepted.task, result: text,
@@ -815,7 +873,7 @@ public struct SubagentStore: Sendable {
         exchanges.append(SubagentExchange(task: accepted.task, result: text, succeeded: succeeded,
                                           time: now.timeIntervalSince1970, wokenBy: accepted.wokenBy,
                                           kind: agent.isInTree ? kind : nil, started: agent.started,
-                                          report: runnerWord ?? reportWord, taskID: memoryTaskID(for: accepted.task, agent: agent)))
+                                          report: runnerWord ?? reportWord, taskID: taskID))
         try? JSONEncoder().encode(exchanges).write(to: transcriptFile(id), options: .atomic)
 
         agent.status = succeeded ? .idle : .failed
@@ -988,6 +1046,7 @@ public struct SubagentStore: Sendable {
         let tasks = CommsTaskStore(root: root).load()
         let closedAt = Date().timeIntervalSince1970
         for item in kids + [agent] where item.isInTree {
+            finishFlight(item, status: .cancelled, detail: "The agent was closed.", now: Date(timeIntervalSince1970: closedAt))
             let runs = memoryRuns(for: item, closed: true, tasks: tasks, closedAt: closedAt)
             try? FileManager.default.createDirectory(at: closedMemoryFolder, withIntermediateDirectories: true)
             let file = closedMemoryFolder.appendingPathComponent("\(item.id).json")
@@ -1039,6 +1098,7 @@ public struct SubagentStore: Sendable {
         Self.lock.lock(); defer { Self.lock.unlock() }
         let everyone = all()
         for var agent in everyone where agent.status == .working {
+            finishFlight(agent, status: .interrupted, detail: "The app quit before the turn finished.", now: now)
             if agent.isInTree {
                 let result = SubagentResult(
                     subagentID: agent.id, name: agent.name, target: agent.target, task: agent.currentTask ?? "",
@@ -1069,6 +1129,7 @@ public struct SubagentStore: Sendable {
                        now: now)
             }
         }
+        flightLog.recoverInterrupted()
         _ = retireExpired(now: now)
     }
 

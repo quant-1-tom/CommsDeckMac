@@ -4,7 +4,7 @@
 //
 //  Clean native views for the other three navigation surfaces in the macOS shell:
 //    - Tasks     (Slide 06 — single-holder load balancer; full board in Milestone 2)
-//    - Flight Log (Slide 08 — local-by-default privacy guarantee & storage path inspector)
+//    - Flight Log (local request history and relay storage)
 //
 
 import CommsDeckCore
@@ -278,7 +278,7 @@ struct SecondarySurfaceCenterView: View {
         }
     }
 
-    // MARK: - Flight Log Surface ("Control what leaves the Mac" — Slide 08)
+    // MARK: - Flight Log
 
     private var flightLogOverview: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -293,6 +293,20 @@ struct SecondarySurfaceCenterView: View {
                     .background(DeckTheme.brandPurple.opacity(0.22))
                     .foregroundStyle(DeckTheme.brandPurple)
                     .clipShape(Capsule())
+            }
+
+            if model.flightLogEntries.isEmpty {
+                Text("No orbital requests yet.")
+                    .foregroundStyle(.secondary)
+            } else {
+                Text("Recent requests")
+                    .font(.headline)
+                LazyVStack(alignment: .leading, spacing: 10) {
+                    ForEach(model.flightLogEntries) { entry in
+                        flightLogRow(entry)
+                        Divider()
+                    }
+                }
             }
 
             Text("Comms Deck v1 keeps every note, receipt, and seat state strictly on this Mac by default. Nothing is pushed to a remote repository or webhook unless explicitly opted in.")
@@ -320,6 +334,55 @@ struct SecondarySurfaceCenterView: View {
                 RoundedRectangle(cornerRadius: 9, style: .continuous)
                     .stroke(DeckTheme.subtleBorder, lineWidth: 1)
             )
+        }
+        .onAppear { model.refreshFlightLog() }
+    }
+
+    private func flightLogRow(_ entry: FlightLogEntry) -> some View {
+        DisclosureGroup {
+            VStack(alignment: .leading, spacing: 8) {
+                if !entry.task.isEmpty {
+                    Text("Task").font(.caption.bold())
+                    Text(entry.task).textSelection(.enabled)
+                }
+                if let detail = entry.detail {
+                    Text(detail).foregroundStyle(.secondary).textSelection(.enabled)
+                }
+                Text("Step notes").font(.caption.bold())
+                if entry.steps.isEmpty {
+                    Text("No recorded steps.").foregroundStyle(.secondary)
+                } else {
+                    ForEach(entry.steps.indices, id: \.self) { index in
+                        Text(entry.steps[index]).textSelection(.enabled)
+                    }
+                }
+            }
+            .font(.callout)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.vertical, 8)
+        } label: {
+            HStack(alignment: .firstTextBaseline) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(entry.destination).font(.callout.weight(.semibold))
+                    Text(entry.requester + " · " + entry.requestedAt.formatted(date: .abbreviated, time: .shortened))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                Text(entry.status.rawValue)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(flightStatusColor(entry.status))
+            }
+        }
+        .padding(.vertical, 4)
+    }
+
+    private func flightStatusColor(_ status: FlightLogEntry.Status) -> Color {
+        switch status {
+        case .accepted, .launched: return .blue
+        case .completed, .passed: return .green
+        case .declined, .failed: return .red
+        case .timeout, .cancelled, .interrupted: return .orange
         }
     }
 }

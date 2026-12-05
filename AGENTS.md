@@ -59,6 +59,22 @@ Markdown links for file paths so the self-check can validate them.
   [GrokDispatcher.swift](Sources/CommsDeckCore/GrokDispatcher.swift).
   When adding a kind, register its executor and check the hard-coded `Subagents.kinds`
   fallback, `Seats.answeringAgents`, and [SubagentChecks.swift](Sources/CommsDeckSelfTest/SubagentChecks.swift).
+- **Orbital choice** — [OrbitalChoice.swift](Sources/CommsDeckCore/OrbitalChoice.swift)
+  picks one orbital deterministically, with zero model calls. It filters by
+  registered executor and the seat's Sub-agents switch, ranks by fresh quota
+  data from `config/account-usage.json` (readings older than 24h count as
+  unknown), and breaks ties with the owner's `config/agent-order.json`. Run it
+  with `CommsDeck --choose-orbital [--root <folder>] [--kinds codex,claude,...]
+  [--json]`; pass the hub's `registeredSeats` as `--kinds` when the deck is live.
+  [OrbitalChoiceChecks.swift](Sources/CommsDeckSelfTest/OrbitalChoiceChecks.swift)
+  holds the worked examples (fresh, stale, unavailable, unknown usage).
+- **Flight Log** — [Subagents.swift](Sources/CommsDeckCore/Subagents.swift) captures
+  pilot and orbital requests. [SubagentStore.swift](Sources/CommsDeckCore/SubagentStore.swift)
+  records turn outcomes and snapshots step notes (the app supplies each step's
+  time and board task; older timestamped notes still read fine).
+  [FlightLog.swift](Sources/CommsDeckCore/FlightLog.swift) retains the latest
+  100 requests locally. [SecondarySurfaceViews.swift](Sources/CommsDeck/SecondarySurfaceViews.swift)
+  displays their status and expandable details.
 - **Tasks board** — [CommsTask.swift](Sources/CommsDeckCore/CommsTask.swift) owns
   stages, mutations, and persistence. [SecondarySurfaceViews.swift](Sources/CommsDeck/SecondarySurfaceViews.swift)
   renders the board and routes owner actions through the view model.
@@ -69,6 +85,13 @@ Markdown links for file paths so the self-check can validate them.
   view model's status setter. Delete confirms in the view model, then removes
   the task by ID through the existing store. [TaskChecks.swift](Sources/CommsDeckSelfTest/TaskChecks.swift)
   covers both transitions with in-memory tasks on that branch.
+  Recorded orbital results also update the board without a model call:
+  [CommsTaskBoard.applyingResult](Sources/CommsDeckCore/CommsTask.swift), applied in
+  `SubagentStore.finish`, records the outcome of a final PASSED result (a successful
+  turn without a verdict counts as Completed in the Flight Log) or blockers on
+  FAILED or TIMEOUT, while the task's stage never moves — completing it stays the
+  pilot's decision. CANCELLED, interim, suborbital, and duplicate results are
+  left untouched.
 - **Pilot handover** — [PilotPickerView.swift](Sources/CommsDeck/PilotPickerView.swift)
   displays the elected pilot and account roster. The view model elects the pilot
   automatically (`Sources/CommsDeck/DeckViewModel.swift:648` and

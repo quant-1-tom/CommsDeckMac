@@ -65,9 +65,11 @@ public struct OrbitalMemoryRun: Codable, Equatable, Sendable {
     public let closed: Bool
     public let report: ResultWord?
     public let taskID: String?
+    /// Whether the app recorded the run as a success. Nil in runs saved before this existed.
+    public let succeeded: Bool?
 
     public init(path: String, seat: String, started: TimeInterval, ended: TimeInterval?,
-                closed: Bool, report: ResultWord?, taskID: String?) {
+                closed: Bool, report: ResultWord?, taskID: String?, succeeded: Bool? = nil) {
         self.path = path
         self.seat = seat
         self.started = started
@@ -75,9 +77,12 @@ public struct OrbitalMemoryRun: Codable, Equatable, Sendable {
         self.closed = closed
         self.report = report
         self.taskID = taskID
+        self.succeeded = succeeded
     }
 
-    public var endedWithoutReport: Bool { (closed || ended != nil) && report == nil }
+    /// A run that ended without any word is flagged, unless the app recorded it as a
+    /// successful completion: a finished turn without a verdict displays as Completed.
+    public var endedWithoutReport: Bool { (closed || ended != nil) && report == nil && succeeded != true }
 
     public static func notesName(for path: String) -> String {
         path.replacingOccurrences(of: "/", with: "-")

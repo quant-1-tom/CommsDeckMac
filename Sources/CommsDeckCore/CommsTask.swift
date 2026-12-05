@@ -96,6 +96,37 @@ public enum CommsTaskBoard {
             return updatedTask
         }
     }
+
+    /// Applies a recorded turn result to its board task without a model decision, while
+    /// keeping the parent task open: a final PASSED result (or a successful turn that gave
+    /// no verdict) records the outcome, FAILED or TIMEOUT records a blocker, and the stage
+    /// itself never moves — completing the task stays the pilot's decision. CANCELLED and
+    /// non-final results change nothing. A task that is already Completed, fields that
+    /// already hold an edit, and duplicate results are all left untouched.
+    public static func applyingResult(
+        _ report: ResultWord?, succeeded: Bool, final: Bool, to taskID: String,
+        in tasks: [CommsTask], updated: String, outcome: String? = nil, blockers: String? = nil
+    ) -> [CommsTask] {
+        guard final, !taskID.isEmpty else { return tasks }
+        return tasks.map { task in
+            guard task.id == taskID, task.status != .done else { return task }
+            var updatedTask = task
+            var changed = false
+            if succeeded, report == nil || report == .passed {
+                if (updatedTask.outcome ?? "").isEmpty, let outcome, !outcome.isEmpty {
+                    updatedTask.outcome = outcome
+                    changed = true
+                }
+            } else if report == .failed || report == .timeout {
+                if (updatedTask.blockers ?? "").isEmpty, let blockers, !blockers.isEmpty {
+                    updatedTask.blockers = blockers
+                    changed = true
+                }
+            }
+            if changed { updatedTask.updated = updated }
+            return updatedTask
+        }
+    }
 }
 
 /// Reads and writes the board under `config/tasks.json`.

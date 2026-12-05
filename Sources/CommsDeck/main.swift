@@ -3,16 +3,25 @@
 // Test change: staged by pilot for owner build/commit check (2026-12-05).
 //  CommsDeck
 //
-//  Entry point. Two modes:
+//  Entry point. Three modes:
 //
-//    CommsDeck           opens the app window
-//    CommsDeck --mcp     runs the MCP server on stdin and stdout (started by an agent)
+//    CommsDeck                 opens the app window
+//    CommsDeck --mcp           runs the MCP server on stdin and stdout (started by an agent)
+//    CommsDeck --choose-orbital
+//                              prints a deterministic orbital recommendation from
+//                              the local config files, with zero model calls
 //
 //  The seat name for --mcp comes from the COMMS_DECK_SEAT environment variable.
 //
 
 import CommsDeckCore
 import Foundation
+
+if CommandLine.arguments.contains("--choose-orbital") {
+    let arguments = CommandLine.arguments.dropFirst().filter { $0 != "--choose-orbital" }
+    let outcome = OrbitalChoiceCommand.run(Array(arguments))
+    exit(outcome.choiceRecommended ? 0 : 1)
+}
 
 if CommandLine.arguments.contains("--mcp") {
     let seat = ProcessInfo.processInfo.environment["COMMS_DECK_SEAT"] ?? "unknown"

@@ -243,7 +243,7 @@ public struct SubagentTurnOutput: Equatable, Sendable {
     /// The conversation to continue next time.
     public var sessionID: String?
     /// Captured before orchestration adds notices or truncates the text.
-    let reportWord: ResultWord?
+    var reportWord: ResultWord?
 
     public init(text: String, sessionID: String?) {
         self.text = text
@@ -463,27 +463,69 @@ public final class SubagentHub: @unchecked Sendable {
     public func handle(reply: String, caller: SubagentCaller, callerPolicy: AgentToolPolicy) -> (text: String, notices: [String]) {
         let extracted = Subagents.extract(from: reply)
         guard !extracted.commands.isEmpty || !extracted.problems.isEmpty else { return (reply, []) }
+        let requester: String
+        let refusal: String?
         switch caller {
         case .pilot(let seat):
-            guard callerPolicy.isEnabled(.subagents) else {
-                return (extracted.text, ["Sub-agents are off for \(Seats.descriptor(for: seat).displayName), so nothing was started."])
-            }
+            requester = "Pilot (\(Seats.descriptor(for: seat).displayName))"
+            refusal = callerPolicy.isEnabled(.subagents) ? nil
+                : "Sub-agents are off for \(Seats.descriptor(for: seat).displayName), so nothing was started."
         case .orbital(let id):
-            guard let orbital = store.get(id: id) else { return (extracted.text, ["You were closed, so nothing was started."]) }
-            guard orbital.parentRef == .pilot else { return (extracted.text, ["Suborbitals cannot start agents."]) }
-            guard callerPolicy.isEnabled(.subagents) else {
-                return (extracted.text, ["Sub-agents are off for \(orbital.name), so nothing was started."])
+            let orbital = store.get(id: id)
+            requester = orbital?.path ?? "Closed orbital"
+            if let orbital {
+                if orbital.parentRef != .pilot {
+                    refusal = "Suborbitals cannot start agents."
+                } else {
+                    refusal = callerPolicy.isEnabled(.subagents) ? nil
+                        : "Sub-agents are off for \(orbital.name), so nothing was started."
+                }
+            } else {
+                refusal = "You were closed, so nothing was started."
             }
+        }
+        let requestedAt = Date()
+        for problem in extracted.problems where problem.hasPrefix("Could not read “[[subagent:") {
+            store.flightLog.append(FlightLogEntry(id: UUID().uuidString, requester: requester,
+                                                  destination: "Unrecognized request", task: "", requestedAt: requestedAt,
+                                                  status: .declined, detail: FlightLogStore.safeText(problem)))
         }
         var notices = extracted.problems
         for command in extracted.commands {
-            if let notice = apply(command, caller: caller) { notices.append(notice) }
+            let request = flightRequest(command, requester: requester, requestedAt: requestedAt)
+            if let notice = refusal ?? apply(command, caller: caller, request: request) {
+                notices.append(notice)
+                if var request {
+                    request.status = .declined
+                    request.detail = FlightLogStore.safeText(notice)
+                    store.flightLog.append(request)
+                }
+            }
         }
-        return (extracted.text, notices)
+        return (extracted.text, refusal.map { [$0] } ?? notices)
+    }
+
+    private func flightRequest(_ command: SubagentCommand, requester: String, requestedAt: Date) -> FlightLogEntry? {
+        let destination: String
+        let task: String
+        switch command {
+        case .start(let target, let name, _, let brief):
+            let kind = Seats.descriptor(for: target).displayName
+            destination = name.map { "\($0) (\(kind))" } ?? kind
+            task = brief
+        case .message(let name, _, .some(let brief)):
+            destination = name
+            task = brief
+        default:
+            return nil
+        }
+        return FlightLogEntry(id: UUID().uuidString, requester: requester,
+                              destination: FlightLogStore.safeText(destination), task: FlightLogStore.safeText(task),
+                              requestedAt: requestedAt, status: .accepted)
     }
 
     /// Acts on one command from the pilot or an orbital.
-    func apply(_ command: SubagentCommand, caller: SubagentCaller) -> String? {
+    func apply(_ command: SubagentCommand, caller: SubagentCaller, request: FlightLogEntry? = nil) -> String? {
         switch command {
         case .start(let target, let name, _, let task):
             let noun: String
@@ -501,7 +543,7 @@ public final class SubagentHub: @unchecked Sendable {
             }
             switch created {
             case .failure(let failure): return failure.message
-            case .success(let accepted): launch(accepted); return nil
+            case .success(let accepted): launch(accepted, request: request); return nil
             }
 
         case .message(let name, _, let task):
@@ -526,7 +568,7 @@ public final class SubagentHub: @unchecked Sendable {
             }
             switch accepted {
             case .failure(let failure): return failure.message
-            case .success(let task): if let task { launch(task) }; return nil
+            case .success(let task): if let task { launch(task, request: request) }; return nil
             }
 
         case .close(let name):
@@ -562,7 +604,8 @@ public final class SubagentHub: @unchecked Sendable {
     /// given another task, before the work starts; the result is kept only if it is still current.
     /// An orbital's own tags are applied while it is still working, so the suborbitals it starts
     /// are counted before its result is recorded.
-    private func launch(_ accepted: AcceptedTask) {
+    private func launch(_ accepted: AcceptedTask, request: FlightLogEntry? = nil) {
+        if let request { store.recordFlight(request, accepted: accepted) }
         let agent = accepted.agent
         guard let executor = executor(for: agent.target) else {
             store.finish(accepted, outcome: .failure(SubagentFailure("\(Seats.descriptor(for: agent.target).displayName) is not available.")))
@@ -604,6 +647,7 @@ public final class SubagentHub: @unchecked Sendable {
                     }
                     let monitor = OrbitalTurnMonitor()
                     lock.withLock { monitors[agent.id] = monitor }
+                    store.flightLog.update(id: accepted.token, status: .launched)
                     outcome = executor.runSubagentTurn(SubagentTurnRequest(
                         role: setup.role, name: agent.path, task: accepted.task, policy: setup.policy, workspace: folder,
                         sessionID: current.sessionID, cancellation: cancellation,
@@ -618,7 +662,7 @@ public final class SubagentHub: @unchecked Sendable {
                     outcome = .failure(SubagentFailure(failure.message, word: .cancelled))
                 }
                 if case .success(var output) = outcome, store.isCurrent(id: agent.id, token: accepted.token) {
-                    output.text = applyOwnTags(output.text, agent: agent, policy: setup.policy)
+                    applyOwnTags(&output, agent: agent, policy: setup.policy)
                     outcome = .success(output)
                 }
             }
@@ -677,21 +721,20 @@ public final class SubagentHub: @unchecked Sendable {
 
     /// Applies an orbital's tags (it starts suborbitals while still working) and strips a
     /// suborbital's, adding what could not be done to the text.
-    private func applyOwnTags(_ text: String, agent: Subagent, policy: AgentToolPolicy) -> String {
+    private func applyOwnTags(_ output: inout SubagentTurnOutput, agent: Subagent, policy: AgentToolPolicy) {
         let handled: (text: String, notices: [String])
         switch agent.parentRef {
         case .legacySeat:
-            return text
+            return
         case .pilot:
-            handled = handle(reply: text, caller: .orbital(id: agent.id), callerPolicy: policy)
+            handled = handle(reply: output.text, caller: .orbital(id: agent.id), callerPolicy: policy)
         case .orbital:
-            let extracted = Subagents.extract(from: text)
-            guard !extracted.commands.isEmpty || !extracted.problems.isEmpty else { return text }
+            let extracted = Subagents.extract(from: output.text)
+            guard !extracted.commands.isEmpty || !extracted.problems.isEmpty else { return }
             handled = (extracted.text, ["Suborbitals cannot start agents."])
         }
-        guard !handled.notices.isEmpty else { return handled.text }
-        let notice = "[Comms Deck: " + handled.notices.joined(separator: " ") + "]"
-        return handled.text.isEmpty ? notice : handled.text + "\n\n" + notice
+        output.reportWord = ResultWord.parse(handled.text) ?? output.reportWord
+        output.text = Self.withNotices(handled)
     }
 
     /// Legacy: acts on the sub-agent blocks in a seat's reply, and returns the text to post:

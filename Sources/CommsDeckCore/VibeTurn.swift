@@ -120,8 +120,7 @@ extension VibeCLI {
     Vibe shell rules for this turn: shell commands run without asking, but Vibe itself refuses any \
     file redirection (`>` or `>>`) and any `$(...)`, `<(...)` or here-doc, because a headless turn \
     cannot approve them. Write files with `tee` instead, for example \
-    `mkdir -p .commsdeck-notes && date -u "+- [%Y-%m-%dT%H:%M:%SZ] Did X" | tee -a .commsdeck-notes/NAME.md >/dev/null` or \
-    `printf '%s\\n' "text" | tee -a FILE >/dev/null`, or use the file tools when they are on. \
+    `printf '%s\\n' "Did X" | tee -a .commsdeck-notes/NAME.md >/dev/null`, or use the file tools when they are on. \
     Redirecting to /dev/null (`2>/dev/null`) is fine.
     """
 

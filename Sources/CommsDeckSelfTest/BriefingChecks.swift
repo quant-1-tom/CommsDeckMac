@@ -3,10 +3,10 @@ import Foundation
 
 private let briefingBudget = OrbitBudget(maxOrbitals: 7, maxSuborbitalsPerOrbital: 2, maxSuborbitalsTotal: 8)
 
-private func crewBriefing(subagents: Bool = true) -> AgentBriefing {
+private func crewBriefing(seat: String = "codex", subagents: Bool = true) -> AgentBriefing {
     var policy = AgentToolPolicy.allOff
     policy.set(AgentCapability.subagents, to: subagents)
-    return AgentBriefing(seat: "codex", otherAgents: [], policy: policy, workspacePath: "/work")
+    return AgentBriefing(seat: seat, otherAgents: [], policy: policy, workspacePath: "/work")
 }
 
 private func briefingTree() throws -> [OrbitNode] {
@@ -42,14 +42,47 @@ private func briefingNote(
 }
 
 let briefingChecks: [Check] = [
-    Check(name: "briefing: pilot delegates tool use and multi-step work") {
-        let rules = crewBriefing().pilotRules()
-        try expect(rules.contains("Always delegate any task that requires a tool, writing or editing code, running a program, or more than one step"),
-                   "even single-step tool work is delegated")
-        try expect(rules.contains("Answer simple, single-step conversation directly"), "the pilot stays available for conversation")
-        try expect(rules.contains("then end the turn so you remain available"), "the pilot yields after dispatch")
-        try expect(rules.contains("If delegation is unavailable, state the blocker and keep the work pending"),
-                   "unavailable orbitals leave work pending")
+    Check(name: "briefing: every pilot launch carries the owner's delegation request") {
+        let eligible = Seats.pilotSeats(among: Seats.agents)
+        try expectEqual(Set(eligible), ["claude", "codex", "grok"], "each pilot kind is covered")
+        let workspace = URL(fileURLWithPath: "/work")
+        for seat in eligible {
+            let briefing = crewBriefing(seat: seat)
+            let rules = briefing.pilotRules()
+            let prompt = briefing.pilotTurnPrompt(notes: [], earlier: [], results: [], tree: [],
+                                                  budget: briefingBudget, handover: nil)
+            try expect(rules.contains("standing authorization and explicitly asks you to delegate"),
+                       "owner authorizes delegation")
+            try expect(rules.contains("more than a couple of seconds") &&
+                       rules.contains("Answer quick, single-step conversation directly"),
+                       "pilot delegates longer work")
+            try expect(rules.contains("end the turn promptly so you can receive new owner notes and orbital reports"),
+                       "pilot yields after dispatch")
+            try expect(rules.contains("If delegation is unavailable, state the blocker and keep the work pending"),
+                       "unavailable work stays pending")
+            try expect(prompt.contains("Comms Deck repeats the owner's standing delegation instruction"),
+                       "pilot receives the request each turn")
+
+            if seat == "claude" {
+                let args = ClaudeCLI.replyArguments(rules: rules, policy: briefing.policy)
+                try expectEqual(Array(args.suffix(2)), ["--append-system-prompt", rules], "Claude launch")
+            } else if seat == "codex" {
+                let args = CodexTurnRequest(prompt: prompt, rules: rules, threadID: nil,
+                                            workspace: workspace, policy: briefing.policy).cliArguments()
+                try expect(args.contains { $0.hasPrefix("developer_instructions=") &&
+                    $0.contains("standing authorization and explicitly asks you to delegate") },
+                           "Codex launch passes the briefing")
+                try expect(args.contains("features.multi_agent=false"), "native delegation remains disabled")
+                try expectEqual(args.last, prompt, "Codex launch passes the turn prompt")
+            } else {
+                let args = GrokTurnRequest(prompt: prompt, rules: rules, sessionID: "pilot",
+                                           isNewSession: true, workspace: workspace, policy: briefing.policy).cliArguments()
+                try expectEqual(args.firstIndex(of: "--rules").map { args[$0 + 1] }, rules, "Grok launch")
+                try expectEqual(args[1], prompt, "Grok launch passes the turn prompt")
+            }
+        }
+        let off = crewBriefing(subagents: false).pilotStatusBlock(tree: [], budget: briefingBudget)
+        try expect(!off.contains("standing delegation instruction"), "no per-turn request with Sub-agents off")
     },
 
     Check(name: "briefing: Tasks board is concise and prioritizes open tasks") {
@@ -117,6 +150,31 @@ let briefingChecks: [Check] = [
                                             canLaunch: true)
         try expect(prompt.hasPrefix("[Comms Deck orbital task] Pilot: Claude. You: Audit."), "task header")
         try expect(!prompt.contains("Your open sub-agents") && prompt.hasSuffix("Review"), "task has no legacy section")
+    },
+
+    Check(name: "briefing: the app supplies the step-note time and task ID") {
+        var policy = AgentToolPolicy.allOff
+        policy.set(AgentCapability.editFiles, to: true)
+        var briefing = crewBriefing()
+        briefing.policy = policy
+        briefing.tasks = [CommsTask(id: "build-check", title: "Verify build", detail: "",
+                                    holder: "claude", status: .doing, updated: "")]
+        let request = SubagentTurnRequest(
+            role: .suborbital(orbitalPath: "Audit", orbitalKind: "claude"), name: "Audit/Lint",
+            task: "Check the build.\nTask ID: build-check", policy: policy,
+            workspace: URL(fileURLWithPath: "/work"), sessionID: nil)
+        let prompt = briefing.subagentPrompt(for: request)
+        try expect(prompt.contains("Board task ID: build-check. The app records this task ID"),
+                   "the app records the task ID with the result")
+        try expect(!prompt.contains("Use [task:") && !prompt.contains("after the timestamp"),
+                   "step notes need no [task: …] prefix")
+        try expect(prompt.contains("the app records the time and the board task"), "the app supplies the time")
+        try expect(!prompt.contains("ISO 8601 timestamp"), "no per-step date command")
+        let rules = briefing.orbitalRules(canLaunch: false, kinds: [], budget: briefingBudget)
+        try expect(rules.contains("the app records the time and the board task for each step, so plain lines are enough"),
+                   "the step log asks for plain lines")
+        try expect(rules.contains("older notes with a `[ISO-8601]` or `[task: …]` prefix still read fine"),
+                   "older notes keep their metadata")
     },
 
     Check(name: "briefing: pilot history follows the role across seats") {

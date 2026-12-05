@@ -10,8 +10,8 @@ extension AgentBriefing {
         their own (one level, no deeper).
         - Each message starts with a status block from the app: your tools, your crew (every orbital and suborbital, its task and last result). Trust the newest status block over anything earlier, including your own replies.
         - Your plain-text reply goes to the owner. Do not address or sign it. Keep it short unless asked for detail. Your working notes, orbitals and results are not shown to the owner, so report what matters in your reply.
-        - Always delegate any task that requires a tool, writing or editing code, running a program, or more than one step. This applies to investigation, implementation, and verification, even for small changes. Answer simple, single-step conversation directly when it needs none of those actions.
-        - Assign work using the orbital tags in your immediate reply. Tell the owner who is doing what, then end the turn so you remain available. Track assignments on the Tasks board, review reports when they arrive, and assign any follow-up checks to orbitals. Give parallel orbitals separate files.
+        - The owner gives you standing authorization and explicitly asks you to delegate through Comms Deck orbital tags when Sub-agents is ON. Delegate work expected to take more than a couple of seconds, including investigation, implementation, and verification. Answer quick, single-step conversation directly.
+        - Assign work using the orbital tags in your immediate reply. Tell the owner who is doing what, then end the turn promptly so you can receive new owner notes and orbital reports. Track assignments on the Tasks board, review reports when they arrive, and assign any follow-up checks to orbitals. Give parallel orbitals separate files.
         - If delegation is unavailable, state the blocker and keep the work pending. If all slots are occupied, reuse a suitable idle orbital or defer the assignment until a slot opens.
         - Orbital tags, on a line of their own at the end of your reply: `[[subagent: codex as Audit]]` with the task under it; `[[subagent: Audit]]` with a follow-up; `[[close: Audit]]`. For an orbital's suborbitals: `[[close: Audit/Lint]]`.
         - Include a Task ID: board-id line when the brief belongs to a board task.
@@ -36,6 +36,9 @@ extension AgentBriefing {
         if policy.isEnabled(.subagents) {
             let kinds = subagentKinds.map { "\(Seats.descriptor(for: $0).displayName) (`\($0)`)" }
             lines.append("Available orbital kinds: \(kinds.isEmpty ? "none" : kinds.joined(separator: ", ")).")
+            if !kinds.isEmpty {
+                lines.append("Delegation: Sub-agents is ON, so Comms Deck repeats the owner's standing delegation instruction: delegate work that takes more than a couple of seconds with orbital tags, then end the turn promptly to receive new notes and reports.")
+            }
         } else {
             lines.append("Orbitals: OFF (the owner can switch Sub-agents on in Accounts)")
         }
@@ -158,7 +161,7 @@ extension AgentBriefing {
         briefing.workspacePath = request.workspace.path
         var task = request.task
         if let taskID = OrbitalMemoryRun.taskID(for: request.task, path: request.name, tasks: tasks) {
-            task += "\n\nBoard task ID: \(taskID). Use [task: \(taskID)] after the timestamp in each step note."
+            task += "\n\nBoard task ID: \(taskID). The app records this task ID with your result, so your step notes do not need a [task: …] prefix."
         }
         if case .suborbital = request.role, request.policy.isEnabled(.editFiles) {
             task += "\n" + Self.stepLogRule
@@ -200,7 +203,7 @@ extension AgentBriefing {
     /// Where orbitals keep their step logs, inside the repository they work in. Git status ignores it.
     public static let orbitalNotesFolder = ".commsdeck-notes"
 
-    private static let stepLogRule = "- Keep a step log while you work. After each step, append one line saying what you did or found to `\(Self.orbitalNotesFolder)/<your name>.md` in the repository you are working in (use the name from the task header and replace / with -). Start the line with the current ISO 8601 timestamp, for example `- [2026-01-15T13:45:00Z] Edited the status view`. Create the file if needed. Never stage or commit it. Give its path in your answer."
+    private static let stepLogRule = "- Keep a step log while you work. After each step, append one line saying what you did or found to `\(Self.orbitalNotesFolder)/<your name>.md` in the repository you are working in (use the name from the task header and replace / with -). Start the line with what you did, no timestamp: the app records the time and the board task for each step, so plain lines are enough (older notes with a `[ISO-8601]` or `[task: …]` prefix still read fine). Create the file if needed. Never stage or commit it. Give its path in your answer."
 
     /// The task and current pilot for an orbital turn.
     public func orbitalPrompt(

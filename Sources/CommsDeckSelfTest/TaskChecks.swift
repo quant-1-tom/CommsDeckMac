@@ -65,4 +65,66 @@ let taskChecks: [Check] = [
                         "an already deleted task leaves the board unchanged")
         try expectEqual(CommsTaskBoard.removing(active.id, from: remaining), [other], "active tasks can also be deleted")
     },
+
+    Check(name: "tasks: PASSED and verdict-free results update the assignment and keep it open") {
+        var passing = CommsTask(id: "t1", title: "Patch", detail: "", holder: "claude", status: .doing, updated: "a")
+        passing.blockers = "Earlier blocker"
+        let tasks = [passing]
+        let passed = CommsTaskBoard.applyingResult(.passed, succeeded: true, final: true, to: "t1",
+                                                   in: tasks, updated: "b", outcome: "Build is green.")
+        try expectEqual(passed.first?.status, .doing, "PASSED keeps the parent task open")
+        try expectEqual(passed.first?.outcome, "Build is green.", "the outcome is recorded on the assignment")
+        try expectEqual(passed.first?.updated, "b", "the update is stamped")
+        // A completed turn without a verdict updates the assignment the same way.
+        let wordless = CommsTaskBoard.applyingResult(nil, succeeded: true, final: true, to: "t1",
+                                                     in: tasks, updated: "b", outcome: "Done quietly.")
+        try expectEqual(wordless.first?.status, .doing, "a wordless success keeps the parent task open")
+        try expectEqual(wordless.first?.outcome, "Done quietly.", "the outcome is recorded on the assignment")
+        // Existing edits are kept: a recorded outcome and the earlier blocker survive.
+        try expectEqual(passed.first?.blockers, "Earlier blocker", "existing blockers are not cleared")
+        var preset = CommsTask(id: "t2", title: "Patch", detail: "", holder: "claude", status: .doing, updated: "a")
+        preset.outcome = "Owner wrote this"
+        let kept = CommsTaskBoard.applyingResult(.passed, succeeded: true, final: true, to: "t2",
+                                                 in: [preset], updated: "b", outcome: "Overwrite attempt")
+        try expectEqual(kept, [preset], "a duplicate result leaves the assignment untouched")
+        let todo = CommsTask(id: "t3", title: "Patch", detail: "", holder: "claude", status: .todo, updated: "a")
+        let staged = CommsTaskBoard.applyingResult(.passed, succeeded: true, final: true, to: "t3",
+                                                   in: [todo], updated: "b", outcome: "Early report.")
+        try expectEqual(staged.first?.status, .todo, "results never move the stage")
+        try expectEqual(staged.first?.outcome, "Early report.", "the outcome still lands")
+    },
+
+    Check(name: "tasks: failures record blockers, cancelled and non-final results change nothing") {
+        let doing = CommsTask(id: "t1", title: "Patch", detail: "", holder: "claude", status: .doing, updated: "a")
+        for word in [ResultWord.failed, .timeout] {
+            let blocked = CommsTaskBoard.applyingResult(word, succeeded: false, final: true, to: "t1",
+                                                        in: [doing], updated: "b", blockers: "Build broke.")
+            try expectEqual(blocked.first?.status, .doing, "\(word.rawValue) keeps the stage")
+            try expectEqual(blocked.first?.blockers, "Build broke.", "\(word.rawValue) records the blocker")
+            try expectEqual(blocked.first?.outcome, nil, "\(word.rawValue) writes no outcome")
+        }
+        var noted = CommsTask(id: "t1", title: "Patch", detail: "", holder: "claude", status: .doing, updated: "a")
+        noted.blockers = "Owner noted."
+        let kept = CommsTaskBoard.applyingResult(.failed, succeeded: false, final: true, to: "t1",
+                                                 in: [noted], updated: "b", blockers: "New blocker.")
+        try expectEqual(kept.first?.blockers, "Owner noted.", "an existing blocker is not overwritten")
+        try expectEqual(kept.first?.status, .doing, "the stage is kept")
+        let fresh = CommsTaskBoard.applyingResult(.failed, succeeded: false, final: true, to: "t1",
+                                                  in: [doing], updated: "b", blockers: "New blocker.")
+        try expectEqual(fresh.first?.blockers, "New blocker.", "a missing blocker is recorded")
+        let cancelled = CommsTaskBoard.applyingResult(.cancelled, succeeded: false, final: true, to: "t1",
+                                                      in: [doing], updated: "b", blockers: "Cancelled.")
+        try expectEqual(cancelled, [doing], "CANCELLED never moves the board")
+        let interim = CommsTaskBoard.applyingResult(.passed, succeeded: true, final: false, to: "t1",
+                                                    in: [doing], updated: "b", outcome: "Interim.")
+        try expectEqual(interim, [doing], "a non-final result never moves the board")
+        let unknown = CommsTaskBoard.applyingResult(.passed, succeeded: true, final: true, to: "other",
+                                                    in: [doing], updated: "b", outcome: "No link.")
+        try expectEqual(unknown, [doing], "a result without a task link changes nothing")
+        var completed = CommsTask(id: "t1", title: "Patch", detail: "", holder: "claude", status: .done, updated: "a")
+        completed.outcome = "Already reported"
+        let repeated = CommsTaskBoard.applyingResult(.passed, succeeded: true, final: true, to: "t1",
+                                                     in: [completed], updated: "b", outcome: "Repeat event.")
+        try expectEqual(repeated, [completed], "a repeated PASSED event leaves a completed task alone")
+    },
 ]

@@ -509,6 +509,136 @@ private func pilotResults(_ hub: SubagentHub) -> [SubagentResult] {
 
 private let orbitChecks: [Check] = [
 
+    Check(name: "flight log: pilot and orbital requests retain status, brief and steps") {
+        let root = subagentTempRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let queue = WorkQueue()
+        var sawLaunch = false
+        let crew = try makeCrew(root: root, queue: queue, codex: { request in
+            if request.task.hasPrefix("Your suborbitals finished") { return "Combined." }
+            sawLaunch = FlightLogStore(root: root).entries().first { $0.task == request.task }?.status == .launched
+            let folder = request.workspace.appendingPathComponent(".commsdeck-notes")
+            let file = folder.appendingPathComponent("Audit.md")
+            try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            let stamp = ISO8601DateFormatter().string(from: Date())
+            let notes = "- [2020-01-01T00:00:00Z] Previous run\n- [\(stamp)] Read the parser.\n"
+            try? notes.write(to: file, atomically: true, encoding: .utf8)
+            return "Reviewed.\nPASSED\n[[subagent: grok as Lint]]\nLint the parser.\n[[subagent: claude as Missing]]\nCheck formatting."
+        }, grok: { _ in "Could not lint.\nFAILED" })
+        let hub = crew.hub
+        _ = hub.handle(reply: "[[subagent: codex as Disabled]]\nDo not launch.",
+                       caller: asPilot, callerPolicy: AgentToolPolicy(enabled: []))
+        _ = hub.handle(reply: "[[subagent: codex as Audit]]\nReview the parser.", caller: asPilot, callerPolicy: subagentsOn)
+        try expectEqual(hub.store.flightLog.entries().map(\.status), [.accepted, .declined], "accept and policy decline")
+        queue.runAll()
+        let rows = FlightLogStore(root: root).entries()
+        try expect(sawLaunch, "launched status visible to the executor")
+        try expectEqual(rows.count, 4, "only explicit requests appear")
+        let audit = try expectNotNilSub(rows.first { $0.task == "Review the parser." }, "pilot request")
+        try expectEqual(audit.status, .passed, "preserve report before stripping tags")
+        try expectEqual(audit.steps, ["Read the parser."], "only steps from the brief's time window")
+        let lint = try expectNotNilSub(rows.first { $0.task == "Lint the parser." }, "orbital's accepted request")
+        try expectEqual(lint.requester, "Audit", "orbital path identifies the requester")
+        try expectEqual(lint.status, .failed, "agent-reported failure")
+        let missing = try expectNotNilSub(rows.first { $0.task == "Check formatting." }, "orbital's declined request")
+        try expectEqual(missing.status, .declined, "unsupported executor is declined")
+        let node = try expectNotNilSub(hub.store.node(path: "Audit"), "open orbital")
+        hub.close(id: node.id)
+        try expectEqual(FlightLogStore(root: root).entries(), rows, "closing the crew preserves its recorded steps")
+    },
+
+    Check(name: "flight log: launch failure, cancellation, interruption and rolling retention") {
+        let root = subagentTempRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let queue = WorkQueue()
+        let crew = try makeCrew(root: root, queue: queue, codex: { _ in "Done." }, grok: { _ in "Out of time.\nTIMEOUT" })
+        let hub = crew.hub
+        _ = hub.handle(reply: "[[subagent: grok as Timer]]\nTime a turn.\n[[subagent: codex as Done]]\nFinish a turn.",
+                       caller: asPilot, callerPolicy: subagentsOn)
+        queue.runAll()
+        try expectEqual(hub.store.flightLog.entries().map(\.status), [.completed, .timeout], "completion and timeout")
+        let request = "[[subagent: Done]]\nContinue the work."
+        _ = hub.handle(reply: request, caller: asPilot, callerPolicy: subagentsOn)
+        try AgentToolStore(root: root).save(AgentToolPolicy(enabled: []), seat: "codex")
+        queue.runAll()
+        try expectEqual(hub.store.flightLog.entries().first?.status, .failed, "policy change prevents launch")
+        _ = hub.handle(reply: "[[subagent: Timer]]\nTry again.", caller: asPilot, callerPolicy: subagentsOn)
+        let timer = try expectNotNilSub(hub.store.node(path: "Timer"), "queued orbital")
+        hub.close(id: timer.id)
+        queue.runAll()
+        try expectEqual(hub.store.flightLog.entries().first?.status, .cancelled, "closed before launch")
+        _ = hub.handle(reply: request, caller: asPilot, callerPolicy: subagentsOn)
+        hub.store.recoverInterrupted()
+        queue.runAll()
+        try expectEqual(hub.store.flightLog.entries().first?.status, .interrupted, "recovered pending request")
+        for index in 0...FlightLogStore.capacity {
+            _ = hub.handle(reply: "[[subagent: Done]]\nDecline \(index).",
+                           caller: asPilot, callerPolicy: AgentToolPolicy(enabled: []))
+        }
+        let rows = hub.store.flightLog.entries()
+        try expectEqual(rows.count, FlightLogStore.capacity, "retention cap")
+        try expectEqual(rows.first?.task, "Decline \(FlightLogStore.capacity).", "newest request first")
+    },
+
+    Check(name: "results: a recorded result moves its board task, verdict or not") {
+        let root = subagentTempRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let queue = WorkQueue()
+        let board = CommsTaskStore(root: root)
+        try board.save([
+            CommsTask(id: "ship-it", title: "Ship it", detail: "", holder: "claude", status: .doing, updated: "a"),
+            CommsTask(id: "check-it", title: "Check it", detail: "", holder: "claude", status: .doing, updated: "a"),
+            CommsTask(id: "watch-it", title: "Watch it", detail: "", holder: "claude", status: .doing, updated: "a"),
+        ])
+        let crew = try makeCrew(root: root, queue: queue, codex: { request in
+            let folder = request.workspace.appendingPathComponent(".commsdeck-notes")
+            try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            try? "Read the board task.\n".write(to: folder.appendingPathComponent("Audit.md"),
+                                                atomically: true, encoding: .utf8)
+            if request.task.contains("Watch it") { return "Finished the watch." }
+            return "Shipped it.\nPASSED"
+        }, grok: { _ in "Blocked.\nFAILED" })
+        let hub = crew.hub
+        _ = hub.handle(reply: """
+        [[subagent: codex as Audit]]
+        Task ID: ship-it
+        Ship it.
+        [[subagent: grok as Watch]]
+        Task ID: check-it
+        Watch it.
+        """, caller: asPilot, callerPolicy: subagentsOn)
+        queue.runAll()
+        var rows = board.load()
+        try expectEqual(rows.first { $0.id == "ship-it" }?.status, .doing, "PASSED keeps the parent task open")
+        try expect(rows.first { $0.id == "ship-it" }?.outcome?.contains("Shipped it.") == true, "the outcome is recorded")
+        try expectEqual(rows.first { $0.id == "check-it" }?.status, .doing, "FAILED keeps the stage")
+        try expect(rows.first { $0.id == "check-it" }?.blockers?.contains("Watch") == true, "the failure becomes a blocker")
+        try expect(FlightLogStore(root: root).entries().first { $0.task.contains("Ship it") }?
+            .steps.contains("Read the board task.") == true, "plain step notes are captured without a timestamp")
+
+        // A completed turn without a verdict updates the assignment; the flight log shows Completed.
+        _ = hub.handle(reply: "[[subagent: Audit]]\nTask ID: watch-it\nWatch it.",
+                       caller: asPilot, callerPolicy: subagentsOn)
+        queue.runAll()
+        rows = board.load()
+        try expectEqual(rows.first { $0.id == "watch-it" }?.status, .doing, "a wordless success keeps the parent task open")
+        try expect(rows.first { $0.id == "watch-it" }?.outcome?.contains("Finished the watch.") == true,
+                   "the wordless result is recorded as the outcome")
+        try expectEqual(FlightLogStore(root: root).entries().first { $0.task.contains("watch-it") }?.status,
+                        .completed, "the flight log shows Completed for a missing verdict")
+        try expect(hub.store.memoryRuns(tasks: rows).contains {
+            $0.path == "Audit" && $0.endedWithoutReport == false && $0.report == nil && $0.succeeded == true
+        }, "a wordless success is not flagged as a missing report")
+
+        // A repeated PASSED event on an open task changes nothing.
+        let before = rows.first { $0.id == "ship-it" }
+        _ = hub.handle(reply: "[[subagent: Audit]]\nTask ID: ship-it\nShip it again.",
+                       caller: asPilot, callerPolicy: subagentsOn)
+        queue.runAll()
+        let after = board.load().first { $0.id == "ship-it" }
+        try expectEqual(after, before, "a duplicate result leaves the open assignment untouched")
+    },
+
     Check(name: "orbitals: the pilot starts orbitals, orbitals start suborbitals, and depth 2 is refused") {
         let root = subagentTempRoot()
         defer { try? FileManager.default.removeItem(at: root) }

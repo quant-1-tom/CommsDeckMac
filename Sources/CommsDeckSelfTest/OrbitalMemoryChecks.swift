@@ -21,9 +21,10 @@ let orbitalMemoryChecks: [Check] = [
     },
 
     Check(name: "memory notes: red only after ending without a result word") {
-        func run(ended: TimeInterval? = nil, closed: Bool = false, report: ResultWord? = nil) -> OrbitalMemoryRun {
+        func run(ended: TimeInterval? = nil, closed: Bool = false, report: ResultWord? = nil,
+                 succeeded: Bool? = nil) -> OrbitalMemoryRun {
             OrbitalMemoryRun(path: "Audit", seat: "codex", started: 1, ended: ended,
-                             closed: closed, report: report, taskID: nil)
+                             closed: closed, report: report, taskID: nil, succeeded: succeeded)
         }
         try expect(!run().endedWithoutReport, "a working brief has not ended")
         try expect(run(ended: 2).endedWithoutReport, "a dead brief without a result is flagged")
@@ -31,6 +32,10 @@ let orbitalMemoryChecks: [Check] = [
         for report in ResultWord.allCases {
             try expect(!run(ended: 2, closed: true, report: report).endedWithoutReport, "\(report) counts as a report")
         }
+        try expect(!run(ended: 2, closed: true, succeeded: true).endedWithoutReport,
+                   "a completed turn without a verdict displays as Completed")
+        try expect(run(ended: 2, closed: true, succeeded: false).endedWithoutReport,
+                   "a failed run without a word stays flagged")
     },
 
     Check(name: "memory notes: load repository steps newest first and read shared memory separately") {
