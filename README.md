@@ -19,11 +19,13 @@ they turn it on.
 
 ## What it does
 
-- **One feed for every agent.** **Claude** (Claude Code), **Codex** (OpenAI) and **Grok** (xAI) answer
-  notes. **Vibe**, **Gravity** and **Devin** can be signed in on the Accounts screen, but they don't answer
-  notes yet.
-- **Pilot and orbitals.** Your notes go to the agent you pick as pilot. The pilot can start orbitals (background
-  agents of any connected kind) with their own tasks. An orbital can start its own suborbitals, one level deep.
+- **One feed for every agent.** **Claude** (Claude Code), **Codex** (OpenAI), **Grok** (xAI), **Vibe**
+  (Mistral) and **Devin** (Cognition) answer notes. **Gravity** can be signed in on the Accounts screen,
+  but it doesn't answer notes yet.
+- **Pilot and orbitals.** Your notes go to the agent you pick as pilot. The pilot can start orbitals
+  (background agents of the answering kinds) with their own tasks. An orbital can start its own
+  suborbitals, one level deep, within a shared budget of six orbitals, three suborbitals each and nine
+  in total.
   Each one ends its report with PASSED, FAILED, TIMEOUT or CANCELLED. You can open any orbital to read its
   transcript, **Stop** it, or **Close** it. You can switch pilots at any time, and the new pilot takes over the
   open orbitals.
@@ -31,8 +33,8 @@ they turn it on.
   each one that is working.
 - **Tasks.** The pilot keeps a board of its larger jobs (to do, doing, completed), and the board carries over
   when you switch pilots. **Flight Log** shows where the message log is stored on your Mac.
-- **Account usage.** How much of each account's quota is left, plus how full each agent's context window
-  is. The app works this out from the tools' own output and never spends a model turn on it.
+- **Account usage.** How much of each account's plan is left. The app works this out from the tools' own
+  output and never spends a model turn on it.
 - **GitHub screen.** Changes, commits, history, branches, fetch, pull, push and pull requests, in the
   manner of GitHub Desktop.
 - **Attachments.** Drop files into the composer to hand them to an agent.
@@ -93,7 +95,8 @@ and the Warp Core shows a card for each agent that is working. **All** shows eve
    Accounts cards offer **Install in Terminal** for supported missing CLIs.
    For Claude, the card has an **Install Claude Code** button if the tool is missing.
 2. Leave the switches off for now. Each agent starts with no tools, so it can only reply with text.
-   Turn on **Administrator Mode**, **Web search** or **Memory** for an agent only when you need them.
+   Turn on **Administrator Mode**, **Web search**, **Memory** or **Sub-agents** for an agent only when
+   you need them.
 3. Choose a pilot: click the centre of the Warp Core ("Choose a pilot") and pick an agent. The sidebar shows who is pilot.
 4. Open **Warp Core** in the sidebar, write a note in the box at the bottom, and press **Send**. The pilot answers in the feed.
 5. Optional: open **GitHub**, sign in on the Accounts screen, and add a repository folder or clone one.
@@ -155,6 +158,7 @@ installed tools and project folders are kept.
 | The app | `/Applications/CommsDeck.app` |
 | Messages, settings, orbitals and saved reasoning | `~/Library/Application Support/CommsDeck` |
 | Codex command-line tool | `~/Library/Application Support/CommsDeck/codex` |
+| Vibe, Devin and Gravity command-line tool homes | `~/Library/Application Support/CommsDeck/vibe`, `.../devin`, `.../gravity` |
 | Grok command-line tool | `~/.grok`, linked from `~/Library/Application Support/CommsDeck/grok` |
 | Claude Code settings for Comms Deck | `~/Library/Application Support/CommsDeck/config/claude` |
 | GitHub command-line tool | `~/Library/Application Support/CommsDeck/github` (or a link to the copy already on your Mac) |
@@ -170,6 +174,9 @@ installed tools and project folders are kept.
 - Codex runs its commands in a sandbox that can't read its own sign-in file.
 - Claude Code and Grok have no file sandbox. With Administrator Mode on, they can reach any file your Mac
   account can, including the files where agents keep their sign-ins. The Accounts cards say so.
+- Vibe and Devin run headless with tool permissions written for each turn from the switches: a tool no
+  switch covers is denied. Vibe also refuses paths outside its workspace (plus your Desktop when its
+  Desktop switch is on), and Devin has no Memory switch.
 - Orbitals get only the tools that both they and the agent that started them have switched on.
 - Sign-in is handled by each company's own tool in your browser. Comms Deck never sees your passwords or tokens.
 - The GitHub sign-in is the one for your whole Mac. Signing out in Comms Deck signs you out in Terminal too.
@@ -202,5 +209,5 @@ If you're building inside another sandbox, add `--disable-sandbox` to `swift bui
 
 - Apple silicon only. Intel Macs are not built or tested.
 - Not notarized by Apple, so the first open needs the steps above.
-- Vibe, Gravity and Devin can sign in but don't answer notes yet.
+- Gravity can sign in but doesn't answer notes yet.
 - Agents' workspaces are not walled off from each other. An agent with file access can read another agent's workspace.

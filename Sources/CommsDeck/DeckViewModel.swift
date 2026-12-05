@@ -257,8 +257,32 @@ final class DeckViewModel: ObservableObject {
     /// pilot note route as the composer's Send (`Mailbox.send`). The route queues
     /// the note locally; the per-row feedback shows queued or failed.
     func sendTaskBriefToPilot(_ task: CommsTask) {
+        queueTaskBriefNote(
+            text: CommsTaskBoard.brief(task),
+            tasks: [task],
+            queuedBanner: "Queued “\(task.title)” for Pilot."
+        )
+    }
+
+    /// Sends one Hyperdrive batch message to the active pilot through the same
+    /// owner → pilot note route as the Build button: a header, then each task's
+    /// full Build brief, then the start-and-parallelize instruction. Every task
+    /// in the batch gets the same per-row queued or failed feedback.
+    func sendTaskBriefBatchToPilot(_ batch: [CommsTask]) {
+        guard let first = batch.first else { return }
+        let banner = batch.count == 1
+            ? "Queued “\(first.title)” for Pilot."
+            : "Queued \(batch.count) tasks for Pilot."
+        queueTaskBriefNote(text: TaskScheduler.batchBrief(batch), tasks: batch, queuedBanner: banner)
+    }
+
+    /// The one pilot note route behind the Build button and the Hyperdrive
+    /// scheduler: queues `text` to the pilot and marks each task's row feedback.
+    private func queueTaskBriefNote(text: String, tasks: [CommsTask], queuedBanner: String) {
         guard activePilotSeat != nil else {
-            taskBriefDeliveries[task.id] = .failed("No active pilot to receive the brief.")
+            for task in tasks {
+                taskBriefDeliveries[task.id] = .failed("No active pilot to receive the brief.")
+            }
             statusBanner = "No active pilot to receive the task brief."
             statusIsError = true
             return
@@ -267,18 +291,117 @@ final class DeckViewModel: ObservableObject {
             let note = try mailbox.send(
                 from: Seats.owner,
                 to: Seats.pilot,
-                text: CommsTaskBoard.brief(task)
+                text: text
             )
-            taskBriefDeliveries[task.id] = .queued
-            statusBanner = "Queued “\(task.title)” for Pilot."
+            for task in tasks {
+                taskBriefDeliveries[task.id] = .queued
+            }
+            statusBanner = queuedBanner
             statusIsError = false
             refresh()
             selectedNoteID = note.id
         } catch {
-            taskBriefDeliveries[task.id] = .failed(error.localizedDescription)
+            for task in tasks {
+                taskBriefDeliveries[task.id] = .failed(error.localizedDescription)
+            }
             statusBanner = error.localizedDescription
             statusIsError = true
         }
+    }
+
+    // MARK: - Task Scheduler
+
+    /// UserDefaults keys for the Tasks panel's Hyperdrive toggle and the task IDs it has sent.
+    private static let schedulerEnabledKey = "tasks.scheduler.enabled"
+    private static let schedulerSentKey = "tasks.scheduler.sentTaskIDs"
+
+    /// When on, Hyperdrive sends one batch of up to three To do tasks to the
+    /// pilot through the same route as the Build button whenever the pilot has
+    /// been idle long enough and nothing is running. Off by default; the choice
+    /// persists.
+    @Published var isSchedulerEnabled: Bool {
+        didSet {
+            guard oldValue != isSchedulerEnabled else { return }
+            UserDefaults.standard.set(isSchedulerEnabled, forKey: Self.schedulerEnabledKey)
+        }
+    }
+
+    /// The scheduler's carried-over state: sent task IDs, the idle clock, and
+    /// the one-batch-per-idle-period flag.
+    private var schedulerState = TaskSchedulerState()
+
+    /// One line under the Hyperdrive toggle: what Hyperdrive is doing right now.
+    @Published private(set) var schedulerStatus: String = ""
+
+    /// The title of the task Hyperdrive sent most recently, for the status line.
+    private var schedulerLastSentTitle: String?
+
+    /// How many tasks Hyperdrive offered in that most recent batch.
+    private var schedulerLastOfferedCount = 0
+
+    /// One Hyperdrive tick: reads the live idle signals, asks the pure
+    /// `TaskScheduler` what to do, and sends at most one batch message through
+    /// `sendTaskBriefBatchToPilot` — exactly the Build button's route. Runs on
+    /// every refresh, which is frequent enough for the five-second idle hold.
+    private func runSchedulerTick(now: Date = Date()) {
+        guard isSchedulerEnabled else {
+            schedulerStatus = ""
+            return
+        }
+        guard let pilotSeat = activePilotSeat else {
+            schedulerStatus = "No active pilot"
+            return
+        }
+        var state = schedulerState
+        let decision = TaskScheduler.decide(
+            TaskSchedulerInputs(
+                isEnabled: isSchedulerEnabled,
+                isPilotInTurn: workingSeats.contains(pilotSeat),
+                hasQueuedPilotMessage: mailbox.pendingCount(for: pilotSeat) > 0,
+                isCrewWorking: subagentsByParent.values.contains { agents in agents.contains { $0.status == .working } },
+                now: now
+            ),
+            tasks: tasks,
+            state: &state
+        )
+        schedulerState = state
+        switch decision {
+        case .off:
+            schedulerStatus = ""
+        case .busy, .waitingForIdle:
+            schedulerStatus = "Waiting for idle"
+        case .holding:
+            schedulerStatus = schedulerSentStatusText() ?? "Waiting for idle"
+        case .nothingToSend:
+            schedulerStatus = "Nothing to send"
+        case .send(let taskIDs):
+            let batch = taskIDs.compactMap { id in tasks.first { $0.id == id } }
+            guard let first = batch.first else {
+                schedulerStatus = "Nothing to send"
+                return
+            }
+            sendTaskBriefBatchToPilot(batch)
+            if taskBriefDeliveries[first.id] == .queued {
+                // Committed only once the batch is actually queued, so a failed
+                // send is retried on a later idle period. Only the batch's first
+                // task is marked sent; the offered rest stay eligible.
+                TaskScheduler.commitSent(first.id, state: &schedulerState)
+                schedulerLastSentTitle = first.title
+                schedulerLastOfferedCount = batch.count
+                schedulerStatus = schedulerSentStatusText()!
+                UserDefaults.standard.set(Array(schedulerState.sentTaskIDs).sorted(), forKey: Self.schedulerSentKey)
+            } else {
+                schedulerStatus = "Could not send \(first.title)"
+            }
+        }
+    }
+
+    /// The "Sent …" status line: the batch's first task, plus how many extra
+    /// tasks the same message offered, e.g. "Sent P0 · BASE-03 · … (+2 offered)".
+    private func schedulerSentStatusText() -> String? {
+        guard let title = schedulerLastSentTitle else { return nil }
+        let extras = schedulerLastOfferedCount - 1
+        return extras > 0 ? "Sent \(title) (+\(extras) offered)" : "Sent \(title)"
     }
 
     @discardableResult
@@ -566,6 +689,9 @@ final class DeckViewModel: ObservableObject {
         self.taskStore = taskStore
         self.tasks = taskStore.load()
         self.replyTimeLimit = ReplyTimeLimit.minutes(root: mailbox.root)
+        // The Hyperdrive toggle and the set of already-sent task IDs persist across restarts.
+        self.isSchedulerEnabled = UserDefaults.standard.object(forKey: Self.schedulerEnabledKey) as? Bool ?? false
+        self.schedulerState.sentTaskIDs = Set(UserDefaults.standard.stringArray(forKey: Self.schedulerSentKey) ?? [])
         workingSeatObservation = Publishers.MergeMany(runtimes.map { runtime in
             runtime.turn.$isWorking.removeDuplicates().map { (runtime.seat, $0) }
         }).sink { [weak self] seat, isWorking in
@@ -836,6 +962,9 @@ final class DeckViewModel: ObservableObject {
         if selectedNoteID == nil || !entries.contains(where: { $0.id == selectedNoteID }) {
             selectedNoteID = entries.last?.id
         }
+
+        // The Tasks panel's Hyperdrive: offer the next To do batch when idle long enough.
+        runSchedulerTick()
     }
 
     // MARK: - User Actions

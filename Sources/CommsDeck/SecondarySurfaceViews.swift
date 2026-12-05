@@ -107,11 +107,32 @@ struct SecondarySurfaceCenterView: View {
             }
     }
 
+    /// The Tasks panel header: the Hyperdrive toggle, off by default, with a small
+    /// status line under it while it is on. The toggle only flips the setting;
+    /// sending goes through the same view model route as the Build button.
+    private var schedulerHeader: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Toggle("Hyperdrive", isOn: $model.isSchedulerEnabled)
+                .toggleStyle(.switch)
+                .help("Automatically offer the next To do tasks to the pilot in one message whenever the deck has been idle for a few seconds")
+                .accessibilityLabel(Text("Hyperdrive: automatically offer the next To do tasks to the pilot when idle"))
+            if model.isSchedulerEnabled, !model.schedulerStatus.isEmpty {
+                Text(model.schedulerStatus)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .help("What Hyperdrive is doing right now")
+                    .accessibilityLabel(Text("Hyperdrive status: \(model.schedulerStatus)"))
+            }
+        }
+    }
+
     private var tasksOverview: some View {
         let subagents = taskSubagents
         let stages: [TaskStage] = model.showCompletedTasks ? [.done] : [.todo, .doing]
         let visibleTasks = model.tasks.filter { stages.contains($0.status) }
         return VStack(alignment: .leading, spacing: 22) {
+            schedulerHeader
+
             Picker("Tasks view", selection: $model.showCompletedTasks) {
                 Text("Active").tag(false)
                 Text("Completed").tag(true)

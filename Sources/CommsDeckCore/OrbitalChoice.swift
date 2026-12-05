@@ -9,7 +9,7 @@
 //
 //    - Candidates come from the seats that can actually work as orbitals (the
 //      hub's registered executors, passed in; never the hard-coded kinds list,
-//      which over-reports executor-less seats such as `devin`).
+//      which over-reports executor-less seats such as `gravity`).
 //    - A candidate is eligible when it is registered and its Sub-agents switch
 //      is on — the same two gates `Subagents.turnSetup` applies per launch.
 //    - Eligible seats rank by fresh quota data from `config/account-usage.json`

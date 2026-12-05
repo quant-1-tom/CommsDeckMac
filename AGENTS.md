@@ -8,7 +8,8 @@ self-check executable. [HANDOFF.md](HANDOFF.md) provides historical context.
 Use a worktree when the destination and the clone's Git metadata are both writable.
 From that clone, run `git worktree add ../wt-agent-map -b docs/agent-map main`,
 substituting your own names and base. Otherwise clone inside your assigned workspace.
-See `Sources/CommsDeckCore/Subagents.swift:590` and `Sources/CommsDeckCore/CodexSandbox.swift:75`.
+See `Sources/CommsDeckCore/SubagentStore.swift:444` (the orbital run folder) and
+`Sources/CommsDeckCore/CodexSandbox.swift:58` (the Codex deny list).
 
 Update this map in the same change when behavior moves. Use repository-relative
 Markdown links for file paths so the self-check can validate them.
@@ -21,18 +22,19 @@ Markdown links for file paths so the self-check can validate them.
   [AgentCLI.swift](Sources/CommsDeckCore/AgentCLI.swift) contains shared CLI support.
   [VibeCLI.swift](Sources/CommsDeckCore/VibeCLI.swift) checks ACP auth status.
   [DeckViewModel.swift](Sources/CommsDeck/DeckViewModel.swift) wires the runtimes.
-  Vibe, Gravity, and Devin use [SignInSeatDispatcher](Sources/CommsDeckCore/SignInSeat.swift).
-  These sign-in-only placeholders can appear connected in Accounts while having
-  no turn runner or orbital executor. Plan usage comes from a source per seat in
+  Gravity uses [SignInSeatDispatcher](Sources/CommsDeckCore/SignInSeat.swift):
+  a sign-in-only placeholder that can appear connected in Accounts while having
+  no turn runner or orbital executor. Vibe and Devin answer notes through their
+  own dispatchers (see below). Plan usage comes from a source per seat in
   [AccountUsageSources.swift](Sources/CommsDeckCore/AccountUsageSources.swift):
   Grok, Codex, Claude, and Vibe each have one. Vibe's comes from `vibe-acp`'s
   `_account/read` (the monthly Vibe Code budget from Mistral's billing API) and
   says "Usage unavailable" when the account reports no budget.
   [AccountUsagePanel.swift](Sources/CommsDeck/AccountUsagePanel.swift) shows plan windows
   only, never context; [AccountUsageChecks.swift](Sources/CommsDeckSelfTest/AccountUsageChecks.swift) checks this.
-- **Vibe orbital** — After `feature/vibe-orbital` merges, `Sources/CommsDeckCore/VibeDispatcher.swift`
-  handles signed-in notes and delegated turns, and `Sources/CommsDeckCore/VibeTurn.swift`
-  runs the headless CLI. Both files are currently on the feature branch only.
+- **Vibe orbital** — [VibeDispatcher.swift](Sources/CommsDeckCore/VibeDispatcher.swift)
+  handles signed-in notes and delegated turns, and [VibeTurn.swift](Sources/CommsDeckCore/VibeTurn.swift)
+  runs the headless CLI.
   Enable Sub-agents for the Pilot and Vibe. Use `[[subagent: vibe as Smoke]]`
   followed by the brief. The hub runs it in its orbital workspace and queues the
   result for the Pilot. Use `[[subagent: Smoke]]` to resume the exported session
@@ -41,7 +43,7 @@ Markdown links for file paths so the self-check can validate them.
   `COMMS_DECK_VIBE_HOME/bin/vibe` as the test override. Its sibling `vibe-acp`
   handles auth. The turn sends the prompt on stdin with `--workdir`,
   `--prompt --output text`, `--system-prompt-file`, `--output-dir`,
-  `--time-limit`, and `--approval-policy accept-edits`. It adds cumulative
+  `--time-limit`, and `--approval-policy ask`. It adds cumulative
   `--max-tokens`, `--resume`, and Desktop `--add-dir` when applicable.
   Keep the `--enabled-tools` allowlist nonempty to exclude configured MCP tools
   and Vibe's own subagents. Vibe uses its native file rules and returns final text
@@ -55,8 +57,10 @@ Markdown links for file paths so the self-check can validate them.
   `DeckSubagentDispatcher`. The hub's `registeredSeats` supplies the kinds in
   [PilotBriefing.swift](Sources/CommsDeckCore/PilotBriefing.swift). Turn runners live in
   [ClaudeDispatcher.swift](Sources/CommsDeckCore/ClaudeDispatcher.swift),
-  [CodexDispatcher.swift](Sources/CommsDeckCore/CodexDispatcher.swift), and
-  [GrokDispatcher.swift](Sources/CommsDeckCore/GrokDispatcher.swift).
+  [CodexDispatcher.swift](Sources/CommsDeckCore/CodexDispatcher.swift),
+  [GrokDispatcher.swift](Sources/CommsDeckCore/GrokDispatcher.swift),
+  [VibeDispatcher.swift](Sources/CommsDeckCore/VibeDispatcher.swift), and
+  [DevinDispatcher.swift](Sources/CommsDeckCore/DevinDispatcher.swift).
   When adding a kind, register its executor and check the hard-coded `Subagents.kinds`
   fallback, `Seats.answeringAgents`, and [SubagentChecks.swift](Sources/CommsDeckSelfTest/SubagentChecks.swift).
 - **Orbital choice** — [OrbitalChoice.swift](Sources/CommsDeckCore/OrbitalChoice.swift)
@@ -106,7 +110,7 @@ Markdown links for file paths so the self-check can validate them.
   text, checked in [TaskChecks.swift](Sources/CommsDeckSelfTest/TaskChecks.swift).
 - **Pilot handover** — [PilotPickerView.swift](Sources/CommsDeck/PilotPickerView.swift)
   displays the elected pilot and account roster. The view model elects the pilot
-  automatically (`Sources/CommsDeck/DeckViewModel.swift:648` and
+  automatically (`Sources/CommsDeck/DeckViewModel.swift:787` and
   `Sources/CommsDeckCore/Pilot.swift:42`).
   [Pilot.swift](Sources/CommsDeckCore/Pilot.swift) persists the epoch and pending
   handover. The pilot dispatcher builds the
@@ -118,7 +122,7 @@ Markdown links for file paths so the self-check can validate them.
 - **Self-checks** — From the worktree root outside the orbital sandbox, run
   `swift build --disable-sandbox && .build/debug/CommsDeckSelfTest`. The orbital
   sandbox can block build metadata, temporary fixtures, and local Git writes.
-  See `HANDOFF.md:215`, `Sources/CommsDeckSelfTest/Harness.swift:96`, and
+  See `HANDOFF.md:177`, `Sources/CommsDeckSelfTest/Harness.swift:96`, and
   `Sources/CommsDeckSelfTest/GitChecks.swift:16`.
   The runner registers checks in
   [main.swift](Sources/CommsDeckSelfTest/main.swift) and assertions live in

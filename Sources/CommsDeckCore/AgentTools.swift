@@ -156,7 +156,7 @@ public enum AgentSwitch: String, CaseIterable, Identifiable, Sendable {
         case .memory:
             return "Let the agent keep its own long-term notes between chats. They are stored in that agent\u{2019}s folder in the app."
         case .subagents:
-            return "Let it start Claude, Codex, Grok or Vibe as sub-agents, its own kind included, that work in the background and stay open until closed, and let others start it. Each sub-agent has a one-word name, only the tools both agents have on, and no sub-agents of its own. They are listed under their creator in the sidebar: click one to see its work or close it. Each turn uses that agent\u{2019}s account; at most \(Subagents.maxOpen) open per agent."
+            return "Let it start Claude, Codex, Grok, Vibe or Devin as sub-agents, its own kind included, that work in the background and stay open until closed, and let others start it. Each sub-agent has a one-word name, only the tools both agents have on, and no sub-agents of its own. They are listed under their creator in the sidebar: click one to see its work or close it. Each turn uses that agent\u{2019}s account; at most \(Subagents.maxOpen) open per agent."
         }
     }
 

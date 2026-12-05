@@ -6,12 +6,16 @@ Standing rules for agents are in `AGENTS.md`.
 ## What it is
 
 A native macOS app (SwiftUI, Swift 5 language mode, macOS 13+). The owner and AI agents exchange
-"notes" in one feed. Notes are files on disk in a mailbox. Two agents answer notes today:
+"notes" in one feed. Notes are files on disk in a mailbox. Five agents answer notes today:
 
 - **Grok** through the Grok command-line tool (`grok -p ... --output-format streaming-json`).
 - **Codex** through the Codex command-line tool (`codex exec --json`).
+- **Claude** through Claude Code (`claude --print --output-format stream-json ...`).
+- **Vibe** through Mistral Vibe (`vibe --prompt --output text`, brief on stdin).
+- **Devin** through Cognition's Devin command-line tool (`devin -p --prompt-file <file> --config <file>`).
 
-GitHub is an account, not an agent: the Accounts screen can sign in and out of it through `gh`.
+**Gravity** can be signed in on the Accounts screen, but it has no turn runner yet and does not answer
+notes. GitHub is an account, not an agent: the Accounts screen can sign in and out of it through `gh`.
 
 Each agent's turn runs in the background and posts its reply back as a note.
 
@@ -29,7 +33,7 @@ scripts/
   build-release.sh      Makes dist/CommsDeck-<version>.dmg with the app, an Applications link,
                         and "Set Up Comms Deck.command"
   setup-dependencies.sh The setup script copied into the disk image. Checks the Mac and installs
-                        the Codex and Grok CLIs after asking
+                        the Codex, Grok and GitHub CLIs after asking
 ```
 
 ### Key files
@@ -41,8 +45,26 @@ scripts/
   arguments and parsing, and the loop that answers notes.
 - `CommsDeckCore/CodexCLI.swift`, `CodexTurn.swift`, `CodexSandbox.swift`, `CodexDispatcher.swift`:
   the same for Codex.
+- `CommsDeckCore/ClaudeCLI.swift`, `ClaudeDispatcher.swift`, `ClaudeTurnActivity.swift`: the same for
+  Claude Code, including the context-usage read from each turn's output.
+- `CommsDeckCore/VibeCLI.swift`, `VibeTurn.swift`, `VibeDispatcher.swift`: the Mistral Vibe seat.
+  Sign-in goes through `vibe --setup`; account status and sign-out through `vibe-acp`'s
+  `_auth/status` and `_auth/signOut`. Each turn writes tool permissions for the switches
+  (`VIBE_TOOLS`) and lists enabled tools with `--enabled-tools`.
+- `CommsDeckCore/DevinCLI.swift`, `DevinTurn.swift`, `DevinDispatcher.swift`: the Cognition Devin
+  seat. Each turn writes a config file that allows only the switched-on tools.
+- `CommsDeckCore/GravityCLI.swift`, `SignInSeat.swift`: Gravity sign-in only; a sign-in-only seat has
+  no turn runner.
+- `CommsDeckCore/Seats.swift`, `Pilot.swift`, `PilotDispatcher.swift`, `PilotTasks.swift`,
+  `CommsTask.swift`: seat catalog and pilot election, handover, and the tasks board the pilot keeps.
+- `CommsDeckCore/AccountUsage.swift`, `AccountUsageSources.swift`, `ContextUsage.swift`: account plan
+  usage per seat (never a model turn) and the context-window readings stored from Claude and Codex
+  turns.
+- `CommsDeckCore/SubagentStore.swift`, `FlightLog.swift`, `OrbitalChoice.swift`, `AgentOrder.swift`:
+  orbital persistence and results, the local flight log, and the deterministic orbital pick.
 - `CommsDeckCore/GitHubCLI.swift`, `CommsDeck/GitHubCard.swift`: GitHub sign-in through `gh`. It reuses
-  `GrokLoginSession`, which parses the one-time code and link for all three CLIs.
+  `GrokLoginSession`, which parses the one-time code and link, and every Accounts card (agent CLIs and
+  `gh` alike) runs its sign-in through it.
 - `CommsDeckCore/GitRunner.swift`, `GitParsing.swift`, `GitRepository.swift`, `RepositoryStore.swift`: the
   GitHub screen's engine. It runs `/usr/bin/git` and `gh`, parses their output, and keeps the list of
   repositories. Pulls are `--ff-only`, pushes are never forced, there is no merge or rebase. For
@@ -98,21 +120,28 @@ scripts/
   `@AppStorage("warpStripCollapsed")`) with the account-usage panel beside it, above the feed.
   Account usage (`AccountUsage.swift`, `AccountUsageSources.swift`) never runs a model turn: Claude via
   headless `claude -p /usage` (text, parsed), Codex via `codex app-server` JSON-RPC
-  `account/rateLimits/read` (rollout files as fallback), Grok via `grok usage --json`. Refreshed on
+  `account/rateLimits/read` (rollout files as fallback), Grok via `grok usage --json`, and Vibe via
+  `vibe-acp`'s `_account/read` (the monthly Vibe Code budget; it reports "Usage unavailable" when the
+  account has no budget). The panel shows plan windows only, never context. Refreshed on
   appear, every 5 minutes, and on demand. The composer sends to every connected agent when none is selected.
   On launch, a sub-agent left working is marked failed. Records live in `subagents/` (blocked for agents,
   cleared by Start over). The CLIs' own sub-agent tools stay removed.
-- `CommsDeckCore/AgentWorkspace.swift`: the folder Grok works in (default or the owner's choice).
-- `CommsDeck/DeckViewModel.swift`: owns the mailbox, both turn models, and the accounts.
+- `CommsDeckCore/AgentWorkspace.swift`: the folder an agent works in (a default under
+  `agents/<seat>/workspace/` or the owner's choice; the choice file is `config/workspace-grok.txt`).
+- `CommsDeck/DeckViewModel.swift`: owns the mailbox, the turn models for every seat, and the accounts.
 - `CommsDeck/AccountsScreen.swift`: one collapsible card per agent (sign-in, tools, folder, reasoning).
 - `CommsDeck/SettingsScreen.swift`: Updates and restart, and Start over.
 
 ## Data on the Mac
 
 All under `~/Library/Application Support/CommsDeck` (override with `COMMS_DECK_HOME`):
-`inbox/`, `delivered/`, `log/messages.jsonl`, `log/events.jsonl`, `seats/<seat>.json`,
-`config/tools/<seat>.json`, `config/sessions/<seat>.json`, `config/workspace-grok.txt`,
-`reasoning/<noteID>.json`, `attachments/<noteID>/`, `subagents/<runID>.json`, `agents/<seat>/workspace/`, and the CLI homes `grok/` and `codex/`.
+`inbox/`, `delivered/`, `log/messages.jsonl`, `log/events.jsonl`, `log/pilot.jsonl`,
+`log/flight-log.json`, `seats/<seat>.json`, `config/tools/<seat>.json`, `config/sessions/<seat>.json`,
+`config/workspace-grok.txt`, `config/tasks.json`, `config/pilot.json`, `config/agent-order.json`,
+`config/account-usage.json`, `config/orbit-budget.json`, `config/reply-time-limit.txt`,
+`config/next-version-change.txt`, `config/claude/`, `config/context/`, `reasoning/<noteID>.json`,
+`attachments/<noteID>/`, `subagents/<runID>.json`, `agents/<seat>/workspace/`, and the CLI homes
+`grok/`, `codex/`, `vibe/`, `devin/` and `gravity/`.
 
 ## Version and reset
 
@@ -146,13 +175,14 @@ reaches agents on their next message. Folder paths are included only for agents 
 
 ```sh
 swift build --disable-sandbox                       # add --disable-sandbox when run inside another sandbox
-.build/debug/CommsDeckSelfTest                      # expect "N passed, 0 failed" (303 at last count)
+.build/debug/CommsDeckSelfTest                      # expect "N passed, 0 failed" (354 at last count)
 .build/debug/CommsDeckSelfTest --if-changed         # skips when this clean commit already passed (.build/commsdeck-selfcheck.json)
 SWIFTPM_FLAGS="--disable-sandbox" scripts/make-app.sh
 SWIFTPM_FLAGS="--disable-sandbox" scripts/build-release.sh
 ```
 
-Overrides used by the self-checks: `COMMS_DECK_HOME`, `COMMS_DECK_GROK_HOME`, `COMMS_DECK_CODEX_HOME`.
+Overrides used by the self-checks: `COMMS_DECK_HOME`, `COMMS_DECK_GROK_HOME`, `COMMS_DECK_CODEX_HOME`,
+`COMMS_DECK_VIBE_HOME`, `COMMS_DECK_DEVIN_HOME`, `COMMS_DECK_GRAVITY_HOME`.
 
 ## Decisions already made
 
@@ -173,18 +203,20 @@ Overrides used by the self-checks: `COMMS_DECK_HOME`, `COMMS_DECK_GROK_HOME`, `C
   `$VAR` or `$(...)` are refused. The app's briefing tells agents to use literal paths.
 - **Sign-in links and one-time codes are kept in memory only.** They are never written to logs or messages.
 
-- **Three switches per agent.** The Accounts card shows `AgentSwitch` (Administrator Mode, Web search, Memory).
-  Each turns a group of `AgentCapability` values on or off together. Administrator Mode is files, the Desktop,
-  shell and GitHub together. The Desktop is opened
+- **Four switches per agent.** The Accounts card shows `AgentSwitch` (Administrator Mode, Web search,
+  Memory, Sub-agents). Each turns a group of `AgentCapability` values on or off together. Administrator
+  Mode is files, the Desktop, shell and GitHub together. The Desktop is opened
   (`--add-dir` for Claude and Grok, a `*-desktop` Codex profile where `~/Desktop` is `write`; probed with Codex
-  0.174.0). Settings saved by older versions are read through `normalized()`: a group that was only partly in
-  effect loads as off, so the merge never widens access. The GitHub card's “allow for all agents” switch was removed.
+  0.174.0). Sub-agents lets an agent start and accept background agents: tools are the intersection of
+  both agents' switches, minus memory and sub-agents. Settings saved by older versions are read through
+  `normalized()`: a group that was only partly in effect loads as off, so the merge never widens access.
+  The GitHub card's “allow for all agents” switch was removed.
 
 ## Open items
 
 1. **Private notes stay queued forever.** `Keep local / private` writes the note with `private: true`.
-   Agents skip private notes, so the inbox keeps them. The sidebar badge counts them, and the Accounts
-   card warns about them, but nothing can clear them. Planned fix: a Clear button on the Accounts card
+   Agents skip private notes, so the inbox keeps them. The Accounts card warns about them
+   (`heldPrivateCount`), but nothing can clear them. Planned fix: a Clear button on the Accounts card
    that moves them to `delivered/` with a receipt, or deletes them after confirmation.
 2. **Always-approve for Grok shell commands** is still the owner's decision. Without it, Grok cannot
    reliably run `swift build` in a turn.

@@ -37,8 +37,11 @@ BIN_PATH="$(swift build -c release --show-bin-path ${SWIFTPM_FLAGS})/${APP_NAME}
 
 echo "Packaging ${APP_DIR}..."
 rm -rf "${APP_DIR}"
-mkdir -p "${APP_DIR}/Contents/MacOS"
+mkdir -p "${APP_DIR}/Contents/MacOS" "${APP_DIR}/Contents/Resources"
 cp "${BIN_PATH}" "${APP_DIR}/Contents/MacOS/${APP_NAME}"
+
+# The app icon, built from the 1024 px master with iconutil -c icns.
+cp "Resources/AppIcon.icns" "${APP_DIR}/Contents/Resources/AppIcon.icns"
 
 # The property list tells macOS what the app is and how to launch it.
 cat > "${APP_DIR}/Contents/Info.plist" <<PLIST
@@ -54,6 +57,8 @@ cat > "${APP_DIR}/Contents/Info.plist" <<PLIST
     <string>${BUNDLE_ID}</string>
     <key>CFBundleExecutable</key>
     <string>${APP_NAME}</string>
+    <key>CFBundleIconFile</key>
+    <string>AppIcon</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
