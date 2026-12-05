@@ -265,7 +265,7 @@ public final class GrokDispatcher: SubagentExecutor, @unchecked Sendable {
             policy: policy
         )
         let cancellation = roleRequest?.cancellation
-        switch cli.runTurn(request, timeout: roleRequest?.crewTimeout ?? turnTimeout ?? ReplyTimeLimit.seconds(root: mailbox.root),
+        switch cli.runTurn(request, timeout: turnTimeout ?? ReplyTimeLimit.seconds(root: mailbox.root),
                            cancellation: cancellation, onOutput: roleRequest?.onOutput) {
         case .reply(let text, let session, _): return .success(SubagentTurnOutput(text: text, sessionID: session))
         case .failed(let message, _):

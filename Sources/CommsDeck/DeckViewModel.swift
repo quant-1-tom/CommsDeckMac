@@ -117,6 +117,7 @@ extension GrokDispatcher: DeckSubagentDispatcher {}
 extension CodexDispatcher: DeckSubagentDispatcher {}
 extension ClaudeDispatcher: DeckSubagentDispatcher {}
 extension VibeDispatcher: DeckSubagentDispatcher {}
+extension DevinDispatcher: DeckSubagentDispatcher {}
 
 /// Coordinates disk polling, Comms filtering, message composition, and delivery inspection.
 @MainActor
@@ -504,7 +505,7 @@ final class DeckViewModel: ObservableObject {
             (claudeCLI, ClaudeDispatcher(mailbox: mailbox, cli: claudeCLI), ClaudeUsageSource(cli: claudeCLI)),
             (vibeCLI, VibeDispatcher(mailbox: mailbox, cli: vibeCLI), nil),
             (gravityCLI, SignInSeatDispatcher(seatID: "gravity"), nil),
-            (devinCLI, SignInSeatDispatcher(seatID: "devin"), nil)
+            (devinCLI, DevinDispatcher(mailbox: mailbox, cli: devinCLI), nil)
         ]
 
         let hub = SubagentHub(root: mailbox.root)

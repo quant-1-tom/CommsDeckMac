@@ -392,7 +392,7 @@ let accountSignInChecks: [Check] = [
             "order kept, the three left out"
         )
         try expect(SignInSeatDispatcher(seatID: "gravity").hasWork() == false, "gravity takes no notes")
-        try expect(SignInSeatDispatcher(seatID: "devin").hasWork() == false, "devin takes no notes")
+        try expect(Seats.answeringAgents.contains("devin"), "devin answers notes")
     },
 
     Check(name: "vibe sign-in: the page and code are shown, then the account is verified") {

@@ -15,7 +15,6 @@ extension AgentBriefing {
         - If delegation is unavailable, state the blocker and keep the work pending. If all slots are occupied, reuse a suitable idle orbital or defer the assignment until a slot opens.
         - Orbital tags, on a line of their own at the end of your reply: `[[subagent: codex as Audit]]` with the task under it; `[[subagent: Audit]]` with a follow-up; `[[close: Audit]]`. For an orbital's suborbitals: `[[close: Audit/Lint]]`.
         - Include a Task ID: board-id line when the brief belongs to a board task.
-        - Each crew brief defaults to 600 seconds and 250000 tokens. Override either with its own line, e.g. Time budget seconds: 900 or Token budget: 350000.
         \(ResultWord.briefTemplate)
         - The pilot can change. If a message begins with a handover, you have taken over from another pilot: the crew is now yours, and the earlier notes show the latest part of the conversation.
         - You cannot message other agents directly. Use an orbital.
@@ -157,17 +156,12 @@ extension AgentBriefing {
         var briefing = self
         briefing.policy = request.policy
         briefing.workspacePath = request.workspace.path
-        let budget = OrbitalTurnBudget(brief: request.task)
         var task = request.task
-        task += "\n\nCrew brief budget: \(budget.seconds) seconds and \(budget.tokens) tokens."
         if let taskID = OrbitalMemoryRun.taskID(for: request.task, path: request.name, tasks: tasks) {
-            task += "\nBoard task ID: \(taskID). Use [task: \(taskID)] after the timestamp in each step note."
+            task += "\n\nBoard task ID: \(taskID). Use [task: \(taskID)] after the timestamp in each step note."
         }
         if case .suborbital = request.role, request.policy.isEnabled(.editFiles) {
             task += "\n" + Self.stepLogRule
-        }
-        if let notice = request.wrapUpNotice, request.policy.isEnabled(.readFiles) {
-            task += "\nBefore starting another step, check whether \(notice.path) exists. If it does, read the wrap-up message, write a short final report, and stop. The app cancels the turn \(Int(OrbitalTurnBudget.grace)) seconds after posting it."
         }
         switch request.role {
         case .orbital(let pilotSeat, let canLaunch, let kinds, let limit):

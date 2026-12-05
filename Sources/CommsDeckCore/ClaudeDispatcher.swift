@@ -204,7 +204,7 @@ public final class ClaudeDispatcher: SeatTurnDispatcher, SubagentExecutor, @unch
             ?? briefing.subagentRules(caller: caller)
         let output = cli.run(
             ClaudeCLI.replyArguments(rules: rules, policy: policy, sessionID: sessionID),
-            timeout: roleRequest?.crewTimeout ?? ReplyTimeLimit.seconds(root: mailbox.root),
+            timeout: ReplyTimeLimit.seconds(root: mailbox.root),
             input: prompt,
             workingDirectory: scratch,
             cancellation: roleRequest?.cancellation,

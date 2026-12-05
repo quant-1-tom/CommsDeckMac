@@ -77,7 +77,7 @@ struct AccountsView: View {
         case "gravity":
             return "This is the Gravity sign-in in the Mac keychain, the same one Terminal uses. Open the page and check that the code matches. This app never reads the token. Notes are not answered from here yet."
         case "devin":
-            return "Devin opens a browser sign-in. Finish there, or open the link shown here. The account is kept for Comms Deck, separate from a Terminal sign-in, and this app never reads it. Notes are not answered from here yet."
+            return "Devin opens a browser sign-in. Finish there, or open the link shown here. The account is kept for Comms Deck, separate from a Terminal sign-in, and this app never reads it. Devin answers notes and can work as an orbital or suborbital."
         default:
             return "Notes you send to \(name) in the Comms feed are answered here. Each answer is posted back as a note from \(name)."
         }
@@ -87,6 +87,8 @@ struct AccountsView: View {
         switch seat {
         case "vibe":
             return "Vibe runs outside the app’s file sandbox. Its file and shell tools use Vibe’s own access rules and may reach files outside the working folder."
+        case "devin":
+            return "Devin runs outside the app\u{2019}s file sandbox. Each turn passes Devin a rules file: switches that are on are allowed with no prompt, the rest are denied, and connected (MCP) tools are always denied. Devin has no long-term memory switch."
         case "grok":
             return "Grok runs without a file sandbox, because its sign-in file must stay readable. If you turn on \u{201C}Administrator Mode\u{201D}, Grok can reach any file your Mac account can, including this app\u{2019}s messages and Grok\u{2019}s sign-in."
         case "codex":

@@ -234,14 +234,9 @@ struct SubagentActivityCard: View {
                                 Label(warning, systemImage: "exclamationmark.triangle")
                                     .foregroundStyle(.orange)
                             }
-                            if latest.wrappingUp {
-                                Text("Budget exhausted · Wrapping up")
-                            }
                         }
                         if let latest, let tokens = latest.tokens {
-                            ProgressView(value: Double(min(tokens, latest.budget.tokens)), total: Double(latest.budget.tokens)) {
-                                Text("Tokens \(tokens.formatted()) / \(latest.budget.tokens.formatted())")
-                            }
+                            Text("Tokens \(tokens.formatted())")
                         } else {
                             Text("Tokens unknown")
                         }

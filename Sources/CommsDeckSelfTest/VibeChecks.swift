@@ -48,7 +48,7 @@ let vibeChecks: [Check] = [
     Check(name: "vibe kinds: a Vibe orbital is offered and its result reaches the Pilot") {
         let fake = try FakeVibeTurn()
         defer { try? FileManager.default.removeItem(at: fake.root) }
-        try expectEqual(Subagents.kinds, ["claude", "codex", "grok", "vibe"], "orbital kinds in briefs")
+        try expectEqual(Subagents.kinds, ["claude", "codex", "grok", "vibe", "devin"], "orbital kinds in briefs")
         try expect(Seats.answeringAgents.contains("vibe"), "Vibe can take notes")
         var policy = AgentToolPolicy.allOff
         policy.set(AgentCapability.subagents, to: true)
@@ -69,7 +69,9 @@ let vibeChecks: [Check] = [
         let folder = hub.store.workFolder(id: run.id)
         let args = try fake.read("arguments", in: folder)
         try expect(args.contains("--prompt\n--output\ntext\n"), "headless text output")
-        try expect(args.contains("--time-limit\n17\n") && args.contains("--max-tokens\n12345\n"), "brief limits passed to Vibe")
+        let replyLimit = Int(ReplyTimeLimit.seconds(root: fake.root))
+        try expect(args.contains("--time-limit\n\(replyLimit)\n"), "the app's reply time limit, not a brief line, is passed to Vibe")
+        try expect(!args.contains("--max-tokens"), "no token cap is passed to Vibe")
         try expect(args.contains("--workdir\n\(folder.path)\n"), "explicit orbital working directory")
         // Resolve both sides: `pwd -P` reports /private/var, while Foundation's
         // resolvingSymlinksInPath() maps /private/var back to /var.

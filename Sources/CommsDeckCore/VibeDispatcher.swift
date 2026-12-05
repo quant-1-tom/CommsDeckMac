@@ -119,19 +119,18 @@ public final class VibeDispatcher: SeatTurnDispatcher, SubagentExecutor, @unchec
 
     public func runSubagentTurn(_ request: SubagentTurnRequest) -> Result<SubagentTurnOutput, SubagentFailure> {
         let briefing = briefing(policy: request.policy, workspace: request.workspace)
-        let budget = OrbitalTurnBudget(brief: request.task)
         return cli.runTurn(prompt: briefing.subagentPrompt(for: request),
                            rules: briefing.subagentRules(for: request, budget: subagentHub?.store.budget ?? SubagentStore(root: mailbox.root).budget),
-                           workspace: request.workspace, policy: request.policy, seconds: budget.seconds,
-                           tokens: budget.tokens, sessionID: request.sessionID, cancellation: request.cancellation)
+                           workspace: request.workspace, policy: request.policy,
+                           seconds: Int(ReplyTimeLimit.seconds(root: mailbox.root)), tokens: nil, sessionID: request.sessionID, cancellation: request.cancellation)
     }
 
     public func runSubagentTurn(task: String, caller: String, policy: AgentToolPolicy, workspace: URL,
                                 sessionID: String?) -> Result<SubagentTurnOutput, SubagentFailure> {
         let briefing = briefing(policy: policy, workspace: workspace)
-        let budget = OrbitalTurnBudget(brief: task)
         return cli.runTurn(prompt: briefing.subagentPrompt(task: task, caller: caller),
                            rules: briefing.subagentRules(caller: caller), workspace: workspace,
-                           policy: policy, seconds: budget.seconds, tokens: budget.tokens, sessionID: sessionID)
+                           policy: policy, seconds: Int(ReplyTimeLimit.seconds(root: mailbox.root)), tokens: nil,
+                           sessionID: sessionID)
     }
 }

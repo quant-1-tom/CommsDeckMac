@@ -1,55 +1,11 @@
 import Foundation
 
-/// Limits for a single crew brief.
-public struct OrbitalTurnBudget: Equatable, Sendable {
-    public static let grace: TimeInterval = 30
-    public let seconds: Int
-    public let tokens: Int
-
-    public init(brief: String) {
-        var seconds = 600
-        var tokens = 250_000
-        for line in brief.split(whereSeparator: \.isNewline) {
-            let fields = line.lowercased().split(separator: ":", maxSplits: 1)
-            guard fields.count == 2,
-                  let value = Int(fields[1].trimmingCharacters(in: .whitespaces)), value > 0 else { continue }
-            switch fields[0].trimmingCharacters(in: .whitespaces) {
-            case "time budget seconds": seconds = value
-            case "token budget": tokens = value
-            default: break
-            }
-        }
-        self.seconds = seconds
-        self.tokens = tokens
-    }
-}
-
-public struct OrbitalBudgetWatch: Sendable {
-    public enum Action: Equatable { case wrapUp, cancel }
-    private var wrapUpAt: TimeInterval?
-    private var cancelled = false
-    public init() {}
-
-    public mutating func update(elapsed: TimeInterval, tokens: Int?, budget: OrbitalTurnBudget) -> Action? {
-        guard !cancelled else { return nil }
-        if let wrapUpAt {
-            guard elapsed - wrapUpAt >= OrbitalTurnBudget.grace else { return nil }
-            cancelled = true
-            return .cancel
-        }
-        guard elapsed >= TimeInterval(budget.seconds) || (tokens ?? 0) >= budget.tokens else { return nil }
-        wrapUpAt = elapsed
-        return .wrapUp
-    }
-}
-
 public struct OrbitalProgress: Sendable {
     public private(set) var activity = "started brief"
     public private(set) var updated = Date()
     public private(set) var warning: String?
+    /// Tokens the turn has reported so far. Display only; nothing stops a turn on this count.
     public private(set) var tokens: Int?
-    public private(set) var wrappingUp = false
-    public let budget: OrbitalTurnBudget
 
     private enum Repetition: Equatable, Sendable {
         case command(String), read(String)
@@ -68,7 +24,7 @@ public struct OrbitalProgress: Sendable {
     private var tools: [String: Tool] = [:]
     private var messageUsage: [String: Int] = [:]
 
-    public init(budget: OrbitalTurnBudget) { self.budget = budget }
+    public init() {}
 
     public func activityLine(now: Date) -> String {
         let seconds = Int(max(0, now.timeIntervalSince(updated)))
@@ -81,11 +37,6 @@ public struct OrbitalProgress: Sendable {
         failedBuild = nil
         tools.removeAll()
         messageUsage.removeAll()
-    }
-
-    mutating func recordWrapUp(delivered: Bool) {
-        wrappingUp = true
-        mark(delivered ? "wrap-up notice posted" : "wrap-up notice could not be written")
     }
 
     private mutating func mark(_ label: String) {
@@ -284,25 +235,13 @@ public struct OrbitalProgress: Sendable {
     }
 }
 
-/// Keeps one turn's event stream and wall-clock timer synchronized.
+/// Collects one turn's event stream for the activity line, token meter and loop warning.
+/// Display only: it never stops or limits the turn.
 final class OrbitalTurnMonitor: @unchecked Sendable {
     private let lock = NSLock()
-    private var progress: OrbitalProgress
-    private var watch = OrbitalBudgetWatch()
-    private var finished = false
-    private let started = ProcessInfo.processInfo.systemUptime
-    private let timer = DispatchSource.makeTimerSource(queue: .global(qos: .utility))
-    private let notice: URL
-    private let cancellation: TurnCancellation
+    private var progress = OrbitalProgress()
 
-    init(budget: OrbitalTurnBudget, notice: URL, cancellation: TurnCancellation) {
-        self.progress = OrbitalProgress(budget: budget)
-        self.notice = notice
-        self.cancellation = cancellation
-        timer.schedule(deadline: .now(), repeating: .milliseconds(250), leeway: .milliseconds(50))
-        timer.setEventHandler { [weak self] in self?.tick() }
-        timer.resume()
-    }
+    init() {}
 
     func snapshot() -> OrbitalProgress {
         lock.withLock { progress }
@@ -310,34 +249,11 @@ final class OrbitalTurnMonitor: @unchecked Sendable {
 
     func apply(_ lines: [String], seat: String) {
         lock.withLock {
-            // The brief's own notice checks should never count as repeated work.
-            for line in lines where !line.contains(notice.lastPathComponent) {
-                progress.apply(line, seat: seat)
-            }
+            for line in lines { progress.apply(line, seat: seat) }
         }
     }
 
     func finish() {
-        timer.cancel()
-        lock.withLock {
-            finished = true
-            progress.discardToolHistory()
-            try? FileManager.default.removeItem(at: notice)
-        }
-    }
-
-    private func tick() {
-        lock.withLock {
-            guard !finished, !cancellation.isCancelled else { return }
-            let elapsed = ProcessInfo.processInfo.systemUptime - started
-            switch watch.update(elapsed: elapsed, tokens: progress.tokens, budget: progress.budget) {
-            case .wrapUp:
-                let message = "Your brief budget is exhausted. Stop tool work, write a short final report with findings and unfinished work, and end this turn now."
-                let written = (try? message.write(to: notice, atomically: true, encoding: .utf8)) != nil
-                progress.recordWrapUp(delivered: written)
-            case .cancel: cancellation.cancel()
-            case nil: break
-            }
-        }
+        lock.withLock { progress.discardToolHistory() }
     }
 }

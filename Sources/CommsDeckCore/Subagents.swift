@@ -77,7 +77,7 @@ public enum Subagents {
     /// A sub-agent's answer longer than this is cut before it goes back to its creator.
     public static let maxResultCharacters = 40_000
     /// The agents that can work as sub-agents, for any creator, its own kind included.
-    public static let kinds = ["claude", "codex", "grok", "vibe"]
+    public static let kinds = ["claude", "codex", "grok", "vibe", "devin"]
 
     private static let tagPattern = #"\[\[\s*(subagent|close|to)\s*:\s*([^\]\n]*?)\s*\]\]"#
 
@@ -290,7 +290,6 @@ public struct SubagentTurnRequest: Sendable {
     public let sessionID: String?
     /// Cancelled when the agent is closed or stopped; the runner stops the CLI's process group.
     public let cancellation: TurnCancellation?
-    let wrapUpNotice: URL?
     var fullAccess = false
     var onOutput: (([String]) -> Void)? {
         guard let monitor else { return nil }
@@ -298,11 +297,6 @@ public struct SubagentTurnRequest: Sendable {
     }
     private var monitor: OrbitalTurnMonitor? = nil
     private var seat = ""
-
-    var crewTimeout: TimeInterval? {
-        guard wrapUpNotice != nil else { return nil }
-        return TimeInterval(OrbitalTurnBudget(brief: task).seconds) + OrbitalTurnBudget.grace + 60
-    }
 
     public init(role: SubagentRole, name: String, task: String, policy: AgentToolPolicy, workspace: URL,
                 sessionID: String?, cancellation: TurnCancellation? = nil) {
@@ -313,11 +307,10 @@ public struct SubagentTurnRequest: Sendable {
         self.workspace = workspace
         self.sessionID = sessionID
         self.cancellation = cancellation
-        self.wrapUpNotice = nil
     }
 
     init(role: SubagentRole, name: String, task: String, policy: AgentToolPolicy, workspace: URL,
-         sessionID: String?, cancellation: TurnCancellation, wrapUpNotice: URL,
+         sessionID: String?, cancellation: TurnCancellation,
          monitor: OrbitalTurnMonitor, seat: String, fullAccess: Bool = false) {
         self.role = role
         self.name = name
@@ -326,7 +319,6 @@ public struct SubagentTurnRequest: Sendable {
         self.workspace = workspace
         self.sessionID = sessionID
         self.cancellation = cancellation
-        self.wrapUpNotice = wrapUpNotice
         self.monitor = monitor
         self.seat = seat
         self.fullAccess = fullAccess
@@ -610,13 +602,11 @@ public final class SubagentHub: @unchecked Sendable {
                             return
                         }
                     }
-                    let notice = folder.appendingPathComponent(".commsdeck-wrap-up-\(UUID().uuidString).txt")
-                    let monitor = OrbitalTurnMonitor(budget: OrbitalTurnBudget(brief: accepted.task),
-                                                     notice: notice, cancellation: cancellation)
+                    let monitor = OrbitalTurnMonitor()
                     lock.withLock { monitors[agent.id] = monitor }
                     outcome = executor.runSubagentTurn(SubagentTurnRequest(
                         role: setup.role, name: agent.path, task: accepted.task, policy: setup.policy, workspace: folder,
-                        sessionID: current.sessionID, cancellation: cancellation, wrapUpNotice: notice,
+                        sessionID: current.sessionID, cancellation: cancellation,
                         monitor: monitor, seat: agent.target, fullAccess: fullAccess
                     ))
                     monitor.finish()
