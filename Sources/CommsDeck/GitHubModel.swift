@@ -95,10 +95,15 @@ final class GitHubModel: ObservableObject {
     @Published var pendingForceDelete: String?
 
     // Pull requests
-    @Published private(set) var pullRequests: [PullRequest] = []
+    @Published private(set) var pullRequests: [PullRequestReview] = []
     @Published private(set) var pullRequestsError: String?
+    @Published private(set) var pullRequestViewerError: String?
     @Published private(set) var isLoadingPullRequests = false
     @Published var selectedPullRequest: Int?
+    @Published var pendingMerge: PullRequestReview?
+    private var pullRequestViewer: String?
+    private var pullRequestsRemote: GitHubRemote?
+    private var pullRequestsLoadID = UUID()
 
     // Clone list
     @Published private(set) var myRepositories: [RemoteRepository] = []
@@ -353,25 +358,47 @@ final class GitHubModel: ObservableObject {
 
     private func loadPullRequests() async {
         guard let repo = repository else { return }
-        guard githubRemote != nil else {
+        let loadID = UUID()
+        pullRequestsLoadID = loadID
+        guard let remote = githubRemote else {
             pullRequests = []
             pullRequestsError = "This repository does not have a GitHub remote."
+            pullRequestViewerError = nil
+            pullRequestsRemote = nil
+            isLoadingPullRequests = false
             return
         }
         let path = repo.root.path
         isLoadingPullRequests = true
-        let result = await inBackground { try repo.pullRequests() }
+        let result = await inBackground {
+            let reviews = try repo.pullRequestReviews(in: remote)
+            let viewer = reviews.isEmpty ? nil : Result { try repo.pullRequestViewer() }
+            return (reviews, viewer)
+        }
+        guard pullRequestsLoadID == loadID, list.selected == path else { return }
         isLoadingPullRequests = false
-        guard list.selected == path else { return }
+        guard githubRemote == remote else {
+            await loadPullRequests()
+            return
+        }
+        pullRequestViewer = nil
+        pullRequestViewerError = nil
         switch result {
         case .failure(let error):
             pullRequests = []
             pullRequestsError = describe(error)
-        case .success(let loaded):
+            pullRequestsRemote = nil
+        case .success(let (loaded, viewer)):
             pullRequests = loaded
+            pullRequestsRemote = remote
             pullRequestsError = nil
-            if selectedPullRequest == nil || !loaded.contains(where: { $0.number == selectedPullRequest }) {
-                selectedPullRequest = loaded.first?.number
+            switch viewer {
+            case .success(let login): pullRequestViewer = login
+            case .failure(let error): pullRequestViewerError = describe(error)
+            case nil: break
+            }
+            if selectedPullRequest == nil || !loaded.contains(where: { $0.id == selectedPullRequest }) {
+                selectedPullRequest = loaded.first?.id
             }
         }
     }
@@ -592,6 +619,48 @@ final class GitHubModel: ObservableObject {
         Task { await loadPullRequests() }
     }
 
+    func canReview(_ action: PullRequestAction, _ review: PullRequestReview) -> Bool {
+        !isWorking && !isLoadingPullRequests && githubRemote == pullRequestsRemote &&
+            review.allows(action, viewer: pullRequestViewer)
+    }
+
+    func confirmMerge() {
+        guard let review = pendingMerge else { return }
+        pendingMerge = nil
+        performPullRequestAction(.merge, on: review)
+    }
+
+    func performPullRequestAction(_ action: PullRequestAction, on review: PullRequestReview) {
+        guard canReview(action, review), pullRequests.contains(review),
+              let repo = repository, let remote = pullRequestsRemote else { return }
+        let success: String
+        switch action {
+        case .ready:
+            busy = "Marking #\(review.id) ready…"
+            success = "Marked #\(review.id) ready for review."
+        case .approve:
+            busy = "Approving #\(review.id)…"
+            success = "Approved #\(review.id)."
+        case .merge:
+            busy = "Merging #\(review.id)…"
+            success = "GitHub accepted the merge request for #\(review.id)."
+        }
+        notice = nil
+        let path = repo.root.path
+        Task {
+            defer { busy = nil }
+            let result = await inBackground { try repo.performPullRequestAction(action, on: review, in: remote) }
+            guard list.selected == path, githubRemote == remote else { return }
+            switch result {
+            case .success:
+                notice = GitNotice(text: success, isError: false)
+            case .failure(let error):
+                notice = GitNotice(text: describe(error), isError: true)
+            }
+            await loadPullRequests()
+        }
+    }
+
     func createPullRequest(title: String, body: String) {
         perform("Opening the pull request…", then: { [weak self] address in
             let url = URL(string: address).flatMap { $0.scheme == "https" ? $0 : nil }
@@ -600,7 +669,10 @@ final class GitHubModel: ObservableObject {
     }
 
     func checkOutPullRequest(_ number: Int) {
-        perform("Checking out #\(number)…", success: "Checked out pull request #\(number).") { try $0.checkOutPullRequest(number) }
+        guard let remote = pullRequestsRemote, githubRemote == remote else { return }
+        perform("Checking out #\(number)…", success: "Checked out pull request #\(number).") {
+            try $0.checkOutPullRequest(number, in: remote)
+        }
     }
 
     // MARK: - Repositories
@@ -626,6 +698,8 @@ final class GitHubModel: ObservableObject {
         selectedChangePath = nil; diff = nil
         commits = []; activity = [:]; selectedCommitHash = nil; commitFiles = []; commitDiff = nil; commitMessage = ""
         pullRequests = []; pullRequestsError = nil; selectedPullRequest = nil
+        pullRequestViewer = nil; pullRequestViewerError = nil; pendingMerge = nil
+        pullRequestsRemote = nil; isLoadingPullRequests = false; pullRequestsLoadID = UUID()
         selectedBranchID = nil
         summary = ""; details = ""
         notice = nil
