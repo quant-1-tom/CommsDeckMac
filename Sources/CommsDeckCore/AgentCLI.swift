@@ -64,6 +64,12 @@ public extension AgentCLI {
     /// background helper running that inherits its output, and with a pipe
     /// that helper would keep this call waiting for output that never ends.
     ///
+    /// `overPipes` is for a server that talks JSON-RPC over stdio, such as an ACP agent:
+    /// it may refuse to write to a file, and it quits at end of input before answering.
+    /// Its stdin and stdout are then pipes, the input stays open until the command is
+    /// stopped, and a background reader copies stdout into the same temporary file, so
+    /// nothing here ever waits for a pipe to close.
+    ///
     /// Blocks the calling thread, so call it off the main thread.
     /// - Parameter onStdoutLines: When given, it is called on the calling thread with each
     ///   batch of complete stdout lines as they are written, so a
@@ -77,7 +83,7 @@ public extension AgentCLI {
         cancellation: TurnCancellation? = nil,
         onStdoutLines: (([String]) -> Void)? = nil,
         stopWhenStdoutContains marker: String? = nil,
-        holdInputOpen: Bool = false
+        overPipes: Bool = false
     ) -> CommandOutput {
         if cancellation?.isCancelled == true {
             return CommandOutput(status: -1, stdout: "", stderr: "", cancelled: true)
@@ -117,12 +123,9 @@ public extension AgentCLI {
                 try? FileManager.default.removeItem(at: inputURL)
             }
         }
-        // A server that reads requests from stdin (such as an ACP agent) quits at end of
-        // input before it answers. For one, the input goes through a pipe whose write end
-        // stays open here until the command is stopped.
         var inputPipe: Pipe?
         defer { try? inputPipe?.fileHandleForWriting.close() }
-        if holdInputOpen, let input {
+        if overPipes, let input {
             let pipe = Pipe()
             inputPipe = pipe
             do {
@@ -142,14 +145,38 @@ public extension AgentCLI {
                 return CommandOutput(status: -1, stdout: "", stderr: "Could not write the command input.")
             }
         }
+        var outputPipe: Pipe?
+        if overPipes {
+            let pipe = Pipe()
+            outputPipe = pipe
+            pipe.fileHandleForReading.readabilityHandler = { handle in
+                let data = handle.availableData
+                if data.isEmpty {
+                    handle.readabilityHandler = nil
+                } else {
+                    try? outHandle.write(contentsOf: data)
+                }
+            }
+        }
         let pid: pid_t
         do {
             pid = try spawnAgent(
                 process, input: inputPipe?.fileHandleForReading ?? inputHandle ?? (process.standardInput as? FileHandle),
-                output: outHandle, error: errHandle
+                output: outputPipe?.fileHandleForWriting ?? outHandle, error: errHandle
             )
         } catch {
+            outputPipe?.fileHandleForReading.readabilityHandler = nil
             return CommandOutput(status: -1, stdout: "", stderr: "Could not start the command-line agent: \(error.localizedDescription)")
+        }
+        // Only the child keeps these ends now: its exit closes stdout, and its stdin
+        // stays open through the write end held above.
+        try? outputPipe?.fileHandleForWriting.close()
+        try? inputPipe?.fileHandleForReading.close()
+        defer {
+            if let outputPipe {
+                outputPipe.fileHandleForReading.readabilityHandler = nil
+                try? outputPipe.fileHandleForReading.close()
+            }
         }
 
         var tailer = OutputLineTailer(url: outURL)
@@ -174,6 +201,10 @@ public extension AgentCLI {
             }
             status = agentStatus(pid)
             if status == nil { Thread.sleep(forTimeInterval: 0.1) }
+        }
+        if outputPipe != nil {
+            // Let the reader copy what was written just before the command ended.
+            Thread.sleep(forTimeInterval: 0.15)
         }
         if let onStdoutLines {
             let rest = tailer.newLines(final: true)

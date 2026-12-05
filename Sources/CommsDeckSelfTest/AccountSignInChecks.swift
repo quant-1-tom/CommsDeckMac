@@ -41,11 +41,16 @@ private struct FakeVibe {
         """#
         let acp = #"""
         #!/usr/bin/perl
-        # Like the real vibe-acp: auth methods are extensions named with a leading underscore,
+        # Like the real vibe-acp: stdout must be a pipe, auth methods are extensions named with a leading underscore,
         # requests are answered a moment after they arrive, and at end of input it quits
         # without answering, so a caller must keep stdin open until it has its answer.
         use strict; use warnings; use IO::Select; use File::Basename;
         $| = 1;
+        # The real one crashes at start when stdout is a file rather than a pipe.
+        unless (-p STDOUT || -S STDOUT) {
+            print STDERR "ValueError: Pipe transport is only for pipes, sockets and character devices\n";
+            exit 1;
+        }
         my $root = dirname(dirname(__FILE__));
         my $select = IO::Select->new(\*STDIN);
         my ($buffer, @pending) = ('');

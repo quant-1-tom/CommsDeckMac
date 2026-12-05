@@ -9,8 +9,10 @@
 //
 //  The account check and sign-out go through `vibe-acp`'s `_auth/status` and
 //  `_auth/signOut`. They are ACP extension methods, so the name starts with an
-//  underscore; without it Vibe answers "Method not found". Those answers name the credential source (keyring, Vibe's
-//  own file, or the environment) and do not include the key. `VIBE_HOME` is the
+//  underscore; without it Vibe answers "Method not found". `vibe-acp` only writes
+//  to a pipe and quits at end of input, so these calls use `run(overPipes:)`.
+//  Those answers name the credential source (keyring, Vibe's own file, or the
+//  environment) and do not include the key. `VIBE_HOME` is the
 //  app's folder, and `MISTRAL_API_KEY` is removed so a key in the environment
 //  is not treated as this account.
 //
@@ -83,7 +85,7 @@ public struct VibeCLI: AgentCLI {
             timeout: 20,
             input: Self.acpInput(method: "_auth/status", id: 2),
             stopWhenStdoutContains: "\"authenticated\"",
-            holdInputOpen: true
+            overPipes: true
         )
         return Self.parseAuthStatus(output)
     }
@@ -96,7 +98,7 @@ public struct VibeCLI: AgentCLI {
             timeout: 20,
             input: Self.acpInput(method: "_auth/signOut", id: 2),
             stopWhenStdoutContains: "\"id\":2",
-            holdInputOpen: true
+            overPipes: true
         )
         let printed = (output.stdout + output.stderr).lowercased()
         return !printed.contains("failed to sign out") && !output.timedOut
