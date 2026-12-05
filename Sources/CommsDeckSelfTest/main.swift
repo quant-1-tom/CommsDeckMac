@@ -30,7 +30,7 @@ if CommandLine.arguments.contains("--if-changed"), let record = cache.load(), re
 }
 
 let existingChecks = mailboxChecks + mcpChecks + systemChecks + seatConfigurationChecks + grokChecks + dispatchChecks + codexChecks + claudeChecks + workspaceChecks + githubChecks + gitChecks + agentGitHubChecks + agentAccessChecks + pilotChecks + resetChecks + repositoryContextChecks + versionChecks + updateChecks + messageDeleteChecks + agentOrderChecks + replyTimeLimitChecks + warpCoreChecks + taskChecks + attachmentChecks + subagentChecks + accountUsageChecks + contextUsageChecks + cancellationChecks + briefingChecks + accountSignInChecks + installCommandChecks + standingStateChecks
-let allChecks = existingChecks + orbitalProgressChecks + orbitalMemoryChecks + vibeChecks
+let allChecks = existingChecks + orbitalProgressChecks + orbitalMemoryChecks + vibeChecks + agentMapChecks
 let failures = runChecks(allChecks)
 if let commit = gitBefore?.commit {
     // A tree that changed during the run is recorded as not clean, so it is never reused.

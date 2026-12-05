@@ -1,6 +1,104 @@
-# Rules for agents working on Comms Deck
+# Comms Deck agent map
 
-Read `HANDOFF.md` first. It describes the layout, the commands, and the open items.
+[Package.swift](Package.swift) defines the SwiftUI app, the UI-free core, and the
+self-check executable. [HANDOFF.md](HANDOFF.md) provides historical context.
+
+## Where to work
+
+Use a worktree when the destination and the clone's Git metadata are both writable.
+From that clone, run `git worktree add ../wt-agent-map -b docs/agent-map main`,
+substituting your own names and base. Otherwise clone inside your assigned workspace.
+See `Sources/CommsDeckCore/Subagents.swift:590` and `Sources/CommsDeckCore/CodexSandbox.swift:75`.
+
+Update this map in the same change when behavior moves. Use repository-relative
+Markdown links for file paths so the self-check can validate them.
+
+## Where to look
+
+- **Seats and sign-in** — [Seats.swift](Sources/CommsDeckCore/Seats.swift) defines
+  seat descriptors and the note-answering set. [AccountsScreen.swift](Sources/CommsDeck/AccountsScreen.swift)
+  and [AccountsModel.swift](Sources/CommsDeck/AccountsModel.swift) handle Accounts UI and state.
+  [AgentCLI.swift](Sources/CommsDeckCore/AgentCLI.swift) contains shared CLI support.
+  [VibeCLI.swift](Sources/CommsDeckCore/VibeCLI.swift) checks ACP auth status.
+  [DeckViewModel.swift](Sources/CommsDeck/DeckViewModel.swift) wires the runtimes.
+  Vibe, Gravity, and Devin use [SignInSeatDispatcher](Sources/CommsDeckCore/SignInSeat.swift).
+  These sign-in-only placeholders can appear connected in Accounts while having
+  no turn runner or orbital executor.
+- **Vibe orbital** — After `feature/vibe-orbital` merges, `Sources/CommsDeckCore/VibeDispatcher.swift`
+  handles signed-in notes and delegated turns, and `Sources/CommsDeckCore/VibeTurn.swift`
+  runs the headless CLI. Both files are currently on the feature branch only.
+  Enable Sub-agents for the Pilot and Vibe. Use `[[subagent: vibe as Smoke]]`
+  followed by the brief. The hub runs it in its orbital workspace and queues the
+  result for the Pilot. Use `[[subagent: Smoke]]` to resume the exported session
+  and `[[close: Smoke]]` to close it.
+  `VibeCLI` finds `vibe` in the usual install paths or PATH, with
+  `COMMS_DECK_VIBE_HOME/bin/vibe` as the test override. Its sibling `vibe-acp`
+  handles auth. The turn sends the prompt on stdin with `--workdir`,
+  `--prompt --output text`, `--system-prompt-file`, `--output-dir`,
+  `--time-limit`, and `--approval-policy accept-edits`. It adds cumulative
+  `--max-tokens`, `--resume`, and Desktop `--add-dir` when applicable.
+  Keep the `--enabled-tools` allowlist nonempty to exclude configured MCP tools
+  and Vibe's own subagents. Vibe uses its native file rules and returns final text
+  without streaming tool events. Deadlines, token limits, and cancellation surface
+  as turn failures. `DeckViewModel` registers the executor, `Subagents.kinds`
+  adds `vibe`, and `Seats.answeringAgents` derives from it. The Pilot candidate
+  list stays unchanged.
+- **Orbital kinds and dispatchers** — [Subagents.swift](Sources/CommsDeckCore/Subagents.swift)
+  parses commands and runs the hub. [SubagentStore.swift](Sources/CommsDeckCore/SubagentStore.swift)
+  persists crew and results. The view model registers runtimes conforming to
+  `DeckSubagentDispatcher`. The hub's `registeredSeats` supplies the kinds in
+  [PilotBriefing.swift](Sources/CommsDeckCore/PilotBriefing.swift). Turn runners live in
+  [ClaudeDispatcher.swift](Sources/CommsDeckCore/ClaudeDispatcher.swift),
+  [CodexDispatcher.swift](Sources/CommsDeckCore/CodexDispatcher.swift), and
+  [GrokDispatcher.swift](Sources/CommsDeckCore/GrokDispatcher.swift).
+  When adding a kind, register its executor and check the hard-coded `Subagents.kinds`
+  fallback, `Seats.answeringAgents`, the view model's context-usage list, and
+  [SubagentChecks.swift](Sources/CommsDeckSelfTest/SubagentChecks.swift).
+- **Tasks board** — [CommsTask.swift](Sources/CommsDeckCore/CommsTask.swift) owns
+  stages, mutations, and persistence. [SecondarySurfaceViews.swift](Sources/CommsDeck/SecondarySurfaceViews.swift)
+  renders the board and routes owner actions through the view model.
+  [PilotTasks.swift](Sources/CommsDeckCore/PilotTasks.swift) decodes and applies pilot
+  updates. [PilotDispatcher.swift](Sources/CommsDeckCore/PilotDispatcher.swift)
+  writes them through the same store. The `tasks-delete-complete` branch
+  (`71883d5`) adds Complete and Delete buttons in the task row. Complete uses the
+  view model's status setter. Delete confirms in the view model, then removes
+  the task by ID through the existing store. [TaskChecks.swift](Sources/CommsDeckSelfTest/TaskChecks.swift)
+  covers both transitions with in-memory tasks on that branch.
+- **Pilot handover** — [PilotPickerView.swift](Sources/CommsDeck/PilotPickerView.swift)
+  displays the elected pilot and account roster. The view model elects the pilot
+  automatically (`Sources/CommsDeck/DeckViewModel.swift:648` and
+  `Sources/CommsDeckCore/Pilot.swift:42`).
+  [Pilot.swift](Sources/CommsDeckCore/Pilot.swift) persists the epoch and pending
+  handover. The pilot dispatcher builds the
+  handover through the pilot briefing with the adopted crew, tasks, waiting
+  results, and recent pilot conversation. It consumes the pending handover after
+  posting a successful reply if the epoch still matches. See
+  [PilotChecks.swift](Sources/CommsDeckSelfTest/PilotChecks.swift) and
+  [BriefingChecks.swift](Sources/CommsDeckSelfTest/BriefingChecks.swift).
+- **Self-checks** — From the worktree root outside the orbital sandbox, run
+  `swift build --disable-sandbox && .build/debug/CommsDeckSelfTest`. The orbital
+  sandbox can block build metadata, temporary fixtures, and local Git writes.
+  See `HANDOFF.md:215`, `Sources/CommsDeckSelfTest/Harness.swift:96`, and
+  `Sources/CommsDeckSelfTest/GitChecks.swift:16`.
+  The runner registers checks in
+  [main.swift](Sources/CommsDeckSelfTest/main.swift) and assertions live in
+  [Harness.swift](Sources/CommsDeckSelfTest/Harness.swift).
+  [AgentMapChecks.swift](Sources/CommsDeckSelfTest/AgentMapChecks.swift) checks this map.
+  Run without `--if-changed` to bypass the clean-commit cache.
+- **Version bumps** — [VERSION](VERSION) holds the marketing version.
+  [VersionChange.swift](Sources/CommsDeckCore/VersionChange.swift) defines fix
+  (patch) and feature (minor) bumps. On an in-app Push or Publish,
+  [GitHubModel.swift](Sources/CommsDeck/GitHubModel.swift) calls
+  [GitRepository.swift](Sources/CommsDeckCore/GitRepository.swift) to commit a
+  version bump before pushing when a valid version is present. An invalid version
+  stops the push. A repository without a version can still push. After a successful
+  versioned push to a GitHub remote, the app attempts a release. It attaches the
+  disk image and checksum if the executable release script builds them. Release
+  failures are reported after the push. See `Sources/CommsDeck/GitHubModel.swift:571`
+  and `Sources/CommsDeckCore/GitRepository.swift:124` and `:255`.
+  [make-app.sh](scripts/make-app.sh) packages the app and sets the build number
+  from the commit count. [build-release.sh](scripts/build-release.sh) makes the
+  disk image and checksum. See [VersionChecks.swift](Sources/CommsDeckSelfTest/VersionChecks.swift).
 
 ## Never
 
@@ -29,5 +127,8 @@ Read `HANDOFF.md` first. It describes the layout, the commands, and the open ite
 ## Conventions
 
 - Swift 5 language mode, SwiftPM tools 5.9, macOS 13 minimum. Core code has no UI imports.
-- New behaviour that can be tested offline gets a check in `Sources/CommsDeckSelfTest`. Tests use a
-  fake CLI shell script in a temporary folder, never the real CLIs or the owner's data.
+- New behaviour that can be tested offline gets a check in [Sources/CommsDeckSelfTest](Sources/CommsDeckSelfTest).
+  Normal agent CLI checks use fakes and temporary fixtures. Other checks use local
+  Git and `hdiutil` on fixtures. Live modes are opt-in. See
+  `Sources/CommsDeckSelfTest/GitChecks.swift:16`, `Sources/CommsDeckSelfTest/UpdateChecks.swift:183`,
+  and `Sources/CommsDeckSelfTest/main.swift:13`.
