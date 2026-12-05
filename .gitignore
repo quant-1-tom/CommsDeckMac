@@ -1,5 +1,6 @@
 # Swift Package Manager build output
 .build/
+.build-codex/
 .swiftpm/
 
 # Packaged app bundles from scripts/make-app.sh
