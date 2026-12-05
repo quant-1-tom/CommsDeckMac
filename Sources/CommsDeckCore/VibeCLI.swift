@@ -3,8 +3,9 @@
 //  CommsDeckCore
 //
 //  Talks to Mistral Vibe. Sign-in is `vibe --setup`: a wizard whose defaults are
-//  browser sign-in and a device code at auth.mistral.ai. The app types only the
-//  enters that accept those defaults, then shows the page and code the tool prints.
+//  browser sign-in at auth.mistral.ai. The app types only the enters that accept
+//  those defaults; the tool then opens the browser itself. A page or code it prints
+//  is shown too.
 //
 //  The account check and sign-out go through `vibe-acp`'s `auth/status` and
 //  `auth/signOut`. Those answers name the credential source (keyring, Vibe's

@@ -205,6 +205,69 @@ private func showedCode(_ states: [GrokLoginState], host: String, code: String?)
 
 let accountSignInChecks: [Check] = [
 
+    Check(name: "terminal reader: rows drawn with cursor moves become lines, frames and colours are dropped") {
+        var reader = TerminalLineReader()
+        let screen = "\u{1B}[?1049h\u{1B}]0;Vibe\u{07}\u{1B}[2;1H┌────────┐\u{1B}[3;1H│ \u{1B}[1mWelcome\u{1B}[0m │"
+            + "\u{1B}[5;3Hhttps://auth.example/device?user_code=ABCD-1234\u{1B}[6;3H│ ABCD-1234 │\u{1B}[7;1H"
+        var lines: [String] = []
+        // Split mid-sequence, as reads from a terminal can be.
+        let bytes = Array(screen.utf8)
+        let cut = bytes.count / 2
+        lines += reader.feed(Data(bytes[..<cut]))
+        lines += reader.feed(Data(bytes[cut...]))
+        try expect(lines.contains("Welcome"), "text inside a frame: \(lines)")
+        try expect(lines.contains("https://auth.example/device?user_code=ABCD-1234"), "the link on its row: \(lines)")
+        try expect(lines.contains("ABCD-1234"), "the code alone, without the frame: \(lines)")
+        try expect(!lines.contains { $0.contains("\u{1B}") || $0.contains("Vibe") }, "no escapes or titles: \(lines)")
+
+        var hyperlink = TerminalLineReader()
+        let linked = hyperlink.feed(Data("\u{1B}]8;;https://auth.example/x\u{1B}\\Open\u{1B}]8;;\u{1B}\\\r\n".utf8))
+        try expect(linked.contains("https://auth.example/x"), "an OSC 8 link is kept: \(linked)")
+    },
+
+    Check(name: "vibe sign-in: a full-screen setup gets a real terminal size and its keys after it settles") {
+        let fake = try FakeVibe()
+        defer { fake.cleanup() }
+        // Like the real setup: draws nothing in a 0×0 terminal, places text with cursor moves
+        // and no newlines, and drops keys typed while its welcome text animates.
+        let screen = #"""
+        #!/bin/bash
+        ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+        [ "$1" = "--setup" ] || exit 2
+        stty size > "$ROOT/size"
+        if [ "$(stty size)" = "0 0" ]; then sleep 30; exit 1; fi
+        for word in Welcome to the setup; do printf '\033[3;5H%s' "$word"; sleep 0.3; done
+        early=0
+        while IFS= read -r -t 0.05 _; do early=$((early + 1)); done
+        echo "$early" > "$ROOT/early"
+        count=0
+        while [ "$count" -lt 4 ]; do
+          IFS= read -r _ || break
+          count=$((count + 1))
+          printf '\033[3;5HStep %s' "$count"
+        done
+        echo "$count" > "$ROOT/enters"
+        printf '\033[5;3H\342\224\202 https://auth.mistral.ai/device?user_code=WDJB-MJHT \342\224\202\033[6;3H\342\224\202 WDJB-MJHT \342\224\202'
+        sleep 0.3
+        touch "$ROOT/signed-in"
+        exit 0
+        """#
+        try writeExecutable(screen, fake.home.appendingPathComponent("bin/vibe"))
+
+        let recorder = AccountStateRecorder()
+        let session = GrokLoginSession(cli: fake.cli, onChange: { recorder.record($0) })
+        session.start()
+        try expect(recorder.wait(timeout: 30) { $0.contains(where: isTerminalLogin) }, "attempt ends: \(recorder.states)")
+        let size = (try? String(contentsOf: fake.home.appendingPathComponent("size"), encoding: .utf8)) ?? ""
+        try expect(size.trimmingCharacters(in: .whitespacesAndNewlines) != "0 0", "a real terminal size: \(size)")
+        try expect(showedCode(recorder.states, host: "auth.mistral.ai", code: "WDJB-MJHT"), "page and code from a drawn screen: \(recorder.states)")
+        let early = (try? String(contentsOf: fake.home.appendingPathComponent("early"), encoding: .utf8)) ?? ""
+        try expectEqual(early.trimmingCharacters(in: .whitespacesAndNewlines), "0", "no key typed while the screen was animating")
+        let enters = (try? String(contentsOf: fake.home.appendingPathComponent("enters"), encoding: .utf8)) ?? ""
+        try expectEqual(enters.trimmingCharacters(in: .whitespacesAndNewlines), "4", "all four enters reached the wizard")
+        try expectEqual(recorder.states.last, .signedIn(summary: "Signed in to Vibe"), "ends signed in")
+    },
+
     Check(name: "vibe status: a key in the tool's answer never reaches the summary") {
         let signedIn = VibeCLI.parseAuthStatus(CommandOutput(
             status: 15,
@@ -375,7 +438,7 @@ let accountSignInChecks: [Check] = [
         try expectEqual(recorder.states.last, .signedIn(summary: "Signed in as jsmith"), "ends signed in")
 
         let choice = (try? String(contentsOf: fake.home.appendingPathComponent("choice"), encoding: .utf8)) ?? ""
-        try expectEqual(choice, "1", "the browser choice")
+        try expectEqual(choice, "", "one enter takes the menu's first choice, the browser")
         let env = (try? String(contentsOf: fake.home.appendingPathComponent("env"), encoding: .utf8)) ?? ""
         let share = fake.home.appendingPathComponent("share").path
         let config = fake.home.appendingPathComponent("config").path

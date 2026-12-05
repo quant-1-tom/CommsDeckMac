@@ -73,7 +73,7 @@ struct AccountsView: View {
     private static func signInNote(for seat: String, name: String) -> String {
         switch seat {
         case "vibe":
-            return "Vibe’s setup opens the sign-in page and shows a one-time code here. Enter the code in your browser. The account stays in Vibe’s own files for Comms Deck, and this app never reads the key. Notes are not answered from here yet."
+            return "Vibe’s setup opens a browser sign-in. Finish there, or open the link if one is shown here. The account stays in Vibe’s own files for Comms Deck, and this app never reads the key. Notes are not answered from here yet."
         case "gravity":
             return "This is the Gravity sign-in in the Mac keychain, the same one Terminal uses. Open the page and check that the code matches. This app never reads the token. Notes are not answered from here yet."
         case "devin":
@@ -232,7 +232,7 @@ private struct AgentAccountCard: View {
                     .foregroundStyle(.secondary)
             }
             if seat == "vibe" {
-                Text("When the browser opens, enter the one-time code shown here.")
+                Text("If Vibe opened your browser, finish signing in there. Otherwise open the link when it appears.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }

@@ -49,8 +49,10 @@ public struct DevinCLI: AgentCLI {
 
     public var loginNeedsTerminal: Bool { true }
 
-    /// The tool's first choice is "Log in with browser".
-    public var loginKeystrokes: String? { "1\r" }
+    /// The menu opens on its first choice, "Log in with browser", so one enter picks it.
+    /// No "1": if that alone confirms the choice, the enter after it lands on the
+    /// waiting screen, where enter means "paste a token manually".
+    public var loginKeystrokes: String? { "\r" }
 
     public func makeProcess(arguments: [String], extraEnvironment: [String: String]) -> Process {
         let process = Process()

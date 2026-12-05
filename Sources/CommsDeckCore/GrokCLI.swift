@@ -198,6 +198,18 @@ public final class GrokLoginSession: @unchecked Sendable {
     private var pendingCode: String?
     /// The terminal sign-in is reading from, closed when the attempt ends.
     private var terminalReader: FileHandle?
+    /// Turns a full-screen tool's drawing into lines. Set only for a terminal sign-in.
+    private var screenLines: TerminalLineReader?
+    /// When the terminal tool last drew something, so keystrokes wait for a still screen.
+    private var lastTerminalOutput = Date()
+
+    /// The size the sign-in terminal reports. A full-screen tool draws nothing in a 0×0
+    /// terminal, and a wide one keeps a long link on one row.
+    static let terminalRows: UInt16 = 50
+    static let terminalColumns: UInt16 = 220
+    /// How long the screen must be still before the next keystroke is typed. Wizards animate
+    /// and start slowly, and a key typed before a screen is ready is lost.
+    static let quietBeforeKeystroke: TimeInterval = 0.8
 
     /// - Parameters:
     ///   - cli: The CLI to run.
@@ -228,6 +240,7 @@ public final class GrokLoginSession: @unchecked Sendable {
             failureHint = nil
             pendingCode = nil
             lineBuffer = Data()
+            screenLines = nil
             transition(to: .starting)
 
             let process = cli.makeProcess(arguments: cli.loginArguments)
@@ -315,6 +328,11 @@ public final class GrokLoginSession: @unchecked Sendable {
             settings.c_lflag &= ~tcflag_t(ECHO | ECHOE | ECHOK | ECHONL)
             tcsetattr(slave, TCSANOW, &settings)
         }
+        // A new terminal reports 0×0, and full-screen tools such as Vibe's draw nothing in it.
+        var size = winsize(ws_row: Self.terminalRows, ws_col: Self.terminalColumns, ws_xpixel: 0, ws_ypixel: 0)
+        _ = withUnsafeMutablePointer(to: &size) { ioctl(slave, Self.setWindowSizeRequest, $0) }
+        screenLines = TerminalLineReader()
+        lastTerminalOutput = Date()
         let slaveHandle = FileHandle(fileDescriptor: slave, closeOnDealloc: true)
         process.standardInput = slaveHandle
         process.standardOutput = slaveHandle
@@ -356,16 +374,29 @@ public final class GrokLoginSession: @unchecked Sendable {
         }
     }
 
+    /// `TIOCSWINSZ`, which Swift does not import: `_IOW('t', 103, struct winsize)`.
+    static let setWindowSizeRequest = UInt(0x8008_7467)
+
+    /// Types one key each time the screen has been still for `quietBeforeKeystroke`.
+    /// A fixed schedule typed the keys while the tool was still starting or animating,
+    /// and the tool dropped them.
     private func writeKeystrokes(_ text: String, master: Int32) {
         let bytes = Array(text.utf8)
-        func send(_ index: Int) {
-            guard index < bytes.count, self.process?.isRunning == true else { return }
+        guard !bytes.isEmpty, let attempt = process else { return }
+        var index = 0
+        func tick() {
+            guard index < bytes.count, self.process === attempt, attempt.isRunning else { return }
             if case .awaitingBrowser = self.currentState { return }
-            var byte = bytes[index]
-            _ = Darwin.write(master, &byte, 1)
-            self.queue.asyncAfter(deadline: .now() + 0.35) { send(index + 1) }
+            if Date().timeIntervalSince(self.lastTerminalOutput) >= Self.quietBeforeKeystroke {
+                var byte = bytes[index]
+                _ = Darwin.write(master, &byte, 1)
+                index += 1
+                // Let the screen answer this key before the next one.
+                self.lastTerminalOutput = Date()
+            }
+            self.queue.asyncAfter(deadline: .now() + 0.1, execute: tick)
         }
-        queue.asyncAfter(deadline: .now() + 0.2) { send(0) }
+        queue.asyncAfter(deadline: .now() + 0.1, execute: tick)
     }
 
     private func closeTerminal() {
@@ -385,6 +416,11 @@ public final class GrokLoginSession: @unchecked Sendable {
 
     /// Splits CLI output into lines and reacts to each.
     private func consume(_ data: Data) {
+        if screenLines != nil {
+            lastTerminalOutput = Date()
+            for line in screenLines!.feed(data) { handle(line: line) }
+            return
+        }
         lineBuffer.append(data)
         while let newline = lineBuffer.firstIndex(of: 0x0A) {
             let lineData = lineBuffer[lineBuffer.startIndex..<newline]
