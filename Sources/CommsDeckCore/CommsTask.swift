@@ -37,6 +37,9 @@ public struct CommsTask: Codable, Equatable, Identifiable, Sendable {
     public var blockers: String?
     public var nextStep: String?
     public var outcome: String?
+    /// IDs of tasks that must be Completed before this one may be dispatched by Build or
+    /// Hyperdrive. Optional so a `tasks.json` written before dependencies still loads.
+    public var dependsOn: [String]?
 
     public init(id: String, title: String, detail: String, holder: String, status: TaskStage, updated: String) {
         self.id = id
@@ -135,6 +138,9 @@ public enum CommsTaskBoard {
                 lines.append("- \(allocation)")
             }
         }
+        if let dependsOn = task.dependsOn, !dependsOn.isEmpty {
+            lines += ["", "Depends on: \(dependsOn.joined(separator: ", "))"]
+        }
         if let blockers = nonEmpty(task.blockers) {
             lines += ["", "Blockers: \(blockers)"]
         }
@@ -145,6 +151,102 @@ public enum CommsTaskBoard {
             lines += ["", "Outcome: \(outcome)"]
         }
         return lines.joined(separator: "\n")
+    }
+
+    // MARK: - Filters
+
+    /// Narrows the board by search text, holder, and stage. The result is a subset of
+    /// `tasks` in board order with every task returned exactly as stored, so actions taken
+    /// on a filtered row always reach the original task ID.
+    public static func filtering(_ tasks: [CommsTask], filter: CommsTaskFilter) -> [CommsTask] {
+        let query = filter.query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let holder = filter.holder?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return tasks.filter { task in
+            if let status = filter.status, task.status != status { return false }
+            if let holder, !holder.isEmpty, task.holder != holder { return false }
+            guard !query.isEmpty else { return true }
+            return [task.id, task.title, task.detail].contains { $0.lowercased().contains(query) }
+        }
+    }
+
+    // MARK: - Dependencies
+
+    /// Prerequisite IDs of `task` that are not Completed yet. A prerequisite missing from
+    /// the board counts as open, so a deleted or mistyped link never unblocks dispatch.
+    public static func openPrerequisites(of task: CommsTask, in tasks: [CommsTask]) -> [String] {
+        (task.dependsOn ?? []).filter { id in
+            tasks.first { $0.id == id }?.status != .done
+        }
+    }
+
+    /// Build and Hyperdrive may only dispatch a task whose prerequisites are all Completed.
+    public static func canDispatch(_ task: CommsTask, in tasks: [CommsTask]) -> Bool {
+        openPrerequisites(of: task, in: tasks).isEmpty
+    }
+
+    /// True when following `dependsOn` links from any task leads back to itself.
+    public static func hasDependencyCycle(in tasks: [CommsTask]) -> Bool {
+        var edges: [String: [String]] = [:]
+        for task in tasks { edges[task.id] = task.dependsOn ?? [] }
+        var finished = Set<String>()
+        var onPath = Set<String>()
+        func visit(_ id: String) -> Bool {
+            if onPath.contains(id) { return true }
+            if finished.contains(id) { return false }
+            onPath.insert(id)
+            for next in edges[id] ?? [] where visit(next) { return true }
+            onPath.remove(id)
+            finished.insert(id)
+            return false
+        }
+        return tasks.contains { visit($0.id) }
+    }
+
+    /// Replaces a task's prerequisites. Returns `nil` (refused, board unchanged) when the
+    /// task does not exist, a prerequisite is not on the board, or the links would form a
+    /// cycle — including a task depending on itself. An empty list clears the links.
+    public static func settingDependencies(_ ids: [String], of id: String, in tasks: [CommsTask], updated: String) -> [CommsTask]? {
+        guard tasks.contains(where: { $0.id == id }) else { return nil }
+        var seen = Set<String>()
+        let cleaned = ids.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty && seen.insert($0).inserted }
+        let known = Set(tasks.map(\.id))
+        guard cleaned.allSatisfy({ known.contains($0) }) else { return nil }
+        let result = tasks.map { task -> CommsTask in
+            guard task.id == id else { return task }
+            var changed = task
+            changed.dependsOn = cleaned.isEmpty ? nil : cleaned
+            changed.updated = updated
+            return changed
+        }
+        return hasDependencyCycle(in: result) ? nil : result
+    }
+
+    // MARK: - Bulk assign
+
+    /// Prepares a bulk handoff for review. Only IDs on the board are kept, in the order
+    /// given; nothing changes until the review is confirmed and applied.
+    public static func reviewingBulkAssign(_ ids: [String], to holder: String, in tasks: [CommsTask]) -> CommsTaskBulkAssignReview? {
+        let seat = holder.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let known = Set(tasks.map(\.id))
+        var seen = Set<String>()
+        let kept = ids.filter { known.contains($0) && seen.insert($0).inserted }
+        guard !seat.isEmpty, !kept.isEmpty else { return nil }
+        return CommsTaskBulkAssignReview(taskIDs: kept, holder: seat)
+    }
+
+    /// Applies a reviewed bulk handoff: only a confirmed review changes the board, and only
+    /// the task IDs it lists get the new holder. No review, or an unconfirmed one, does nothing.
+    public static func applyingBulkAssign(_ review: CommsTaskBulkAssignReview?, in tasks: [CommsTask], updated: String) -> [CommsTask] {
+        guard let review, review.isConfirmed else { return tasks }
+        let ids = Set(review.taskIDs)
+        return tasks.map { task in
+            guard ids.contains(task.id), task.holder != review.holder else { return task }
+            var changed = task
+            changed.holder = review.holder
+            changed.updated = updated
+            return changed
+        }
     }
 
     private static func nonEmpty(_ value: String?) -> String? {
@@ -181,6 +283,45 @@ public enum CommsTaskBoard {
             if changed { updatedTask.updated = updated }
             return updatedTask
         }
+    }
+}
+
+/// What the Tasks board is narrowed to. `nil` holder or status means any.
+public struct CommsTaskFilter: Equatable, Sendable {
+    public var query: String
+    public var holder: String?
+    public var status: TaskStage?
+
+    public init(query: String = "", holder: String? = nil, status: TaskStage? = nil) {
+        self.query = query
+        self.holder = holder
+        self.status = status
+    }
+}
+
+/// A bulk handoff waiting for the owner's review: the exact task IDs and the new holder.
+/// It is created unconfirmed; `confirmed()` marks that the owner reviewed it.
+public struct CommsTaskBulkAssignReview: Equatable, Sendable {
+    public let taskIDs: [String]
+    public let holder: String
+    public private(set) var isConfirmed = false
+
+    public init(taskIDs: [String], holder: String) {
+        self.taskIDs = taskIDs
+        self.holder = holder
+    }
+
+    public func confirmed() -> CommsTaskBulkAssignReview {
+        var copy = self
+        copy.isConfirmed = true
+        return copy
+    }
+
+    /// The text shown for review: every selected ID and the new holder.
+    public var summary: String {
+        let name = Seats.descriptor(for: holder).displayName
+        let noun = taskIDs.count == 1 ? "task" : "tasks"
+        return (["Assign \(taskIDs.count) \(noun) to \(name):"] + taskIDs.map { "- \($0)" }).joined(separator: "\n")
     }
 }
 

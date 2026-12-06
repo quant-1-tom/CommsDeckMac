@@ -224,6 +224,63 @@ final class DeckViewModel: ObservableObject {
         storeTasks { CommsTaskBoard.assigning(holder, to: id, in: $0, updated: Mailbox.timestamp(for: Date())) }
     }
 
+    // MARK: - Task filters, dependencies, bulk assign
+
+    /// Search text, holder, and stage the Tasks board is narrowed to.
+    @Published var taskFilter = CommsTaskFilter()
+
+    /// Task IDs ticked for a bulk handoff.
+    @Published var bulkSelection: Set<String> = []
+
+    /// The holder chosen for the next bulk handoff.
+    @Published var bulkHolder: String = Seats.owner
+
+    /// The task whose prerequisites are being edited, and the draft ID list.
+    @Published var editingDependenciesFor: String?
+    @Published var dependencyDraft = ""
+
+    /// The bulk handoff shown for review; nothing is applied until the owner confirms it.
+    @Published private(set) var bulkAssignReview: CommsTaskBulkAssignReview?
+
+    /// Opens the review for the ticked tasks, listing their IDs in board order.
+    func reviewBulkAssign() {
+        let ordered = tasks.map(\.id).filter { bulkSelection.contains($0) }
+        bulkAssignReview = CommsTaskBoard.reviewingBulkAssign(ordered, to: bulkHolder, in: tasks)
+    }
+
+    /// Applies the reviewed handoff (only the IDs the review listed) and clears it.
+    func confirmBulkAssign() {
+        guard let review = bulkAssignReview else { return }
+        let stamp = Mailbox.timestamp(for: Date())
+        if storeTasks({ CommsTaskBoard.applyingBulkAssign(review.confirmed(), in: $0, updated: stamp) }) {
+            bulkSelection.subtract(review.taskIDs)
+        }
+        bulkAssignReview = nil
+    }
+
+    func cancelBulkAssign() {
+        bulkAssignReview = nil
+    }
+
+    /// Replaces a task's prerequisites from a comma-separated ID list. Unknown IDs and
+    /// cycles are refused and leave the board unchanged.
+    func setTaskDependencies(_ id: String, from text: String) {
+        let ids = text.split(separator: ",").map { String($0) }
+        let stamp = Mailbox.timestamp(for: Date())
+        var refused = false
+        storeTasks { current in
+            guard let next = CommsTaskBoard.settingDependencies(ids, of: id, in: current, updated: stamp) else {
+                refused = true
+                return current
+            }
+            return next
+        }
+        if refused {
+            statusBanner = "Dependencies not saved: an ID is not on the board or the links would form a cycle."
+            statusIsError = true
+        }
+    }
+
     /// Moves a task between To do, Doing, and Completed.
     func setTaskStatus(_ id: String, _ status: TaskStage) {
         storeTasks { CommsTaskBoard.setting(status, of: id, in: $0, updated: Mailbox.timestamp(for: Date())) }
@@ -257,6 +314,14 @@ final class DeckViewModel: ObservableObject {
     /// pilot note route as the composer's Send (`Mailbox.send`). The route queues
     /// the note locally; the per-row feedback shows queued or failed.
     func sendTaskBriefToPilot(_ task: CommsTask) {
+        let open = CommsTaskBoard.openPrerequisites(of: task, in: tasks)
+        guard open.isEmpty else {
+            let reason = "Waiting on \(open.joined(separator: ", ")) to be Completed."
+            taskBriefDeliveries[task.id] = .failed(reason)
+            statusBanner = "Not sent: “\(task.title)” — \(reason)"
+            statusIsError = true
+            return
+        }
         queueTaskBriefNote(
             text: CommsTaskBoard.brief(task),
             tasks: [task],
@@ -269,6 +334,7 @@ final class DeckViewModel: ObservableObject {
     /// full Build brief, then the start-and-parallelize instruction. Every task
     /// in the batch gets the same per-row queued or failed feedback.
     func sendTaskBriefBatchToPilot(_ batch: [CommsTask]) {
+        let batch = batch.filter { CommsTaskBoard.canDispatch($0, in: tasks) }
         guard let first = batch.first else { return }
         let banner = batch.count == 1
             ? "Queued “\(first.title)” for Pilot."
@@ -472,6 +538,106 @@ final class DeckViewModel: ObservableObject {
         }
     }
 
+    // MARK: - Diagnostics and Safe Mode (OPS-02)
+
+    /// Whether the next launches start in safe mode. This launch keeps its mode until restart.
+    @Published private(set) var safeModeSetting = UserDefaults.standard.bool(forKey: SafeMode.settingKey)
+
+    /// Saves the safe-mode setting. It applies from the next launch.
+    func setSafeModeSetting(_ isOn: Bool) {
+        UserDefaults.standard.set(isOn, forKey: SafeMode.settingKey)
+        safeModeSetting = isOn
+    }
+
+    /// A redacted health snapshot of this Mac's Comms Deck state. Reads only.
+    func healthSnapshotText() -> String {
+        HealthSnapshot.capture(mailbox: mailbox, appVersion: AppVersion.label, safeMode: workerGate.safeMode).rendered()
+    }
+
+    /// The health snapshot shown on the Settings card, or `nil` when hidden.
+    @Published private(set) var shownHealthSnapshot: String?
+
+    /// Shows a fresh health snapshot, or hides the one shown.
+    func toggleHealthSnapshot() {
+        shownHealthSnapshot = shownHealthSnapshot == nil ? healthSnapshotText() : nil
+    }
+
+    /// Copies the redacted health snapshot to the clipboard.
+    func copyHealthSnapshot() {
+        let text = healthSnapshotText()
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+        statusBanner = "Health snapshot copied (secrets removed)."
+        statusIsError = false
+    }
+
+    /// Asks for a folder, then writes redacted logs and a health snapshot into a new folder in it.
+    func exportDiagnostics() {
+        let panel = NSOpenPanel()
+        panel.message = "Choose where to save a redacted diagnostics folder. Message text is not included."
+        panel.prompt = "Export Here"
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.canCreateDirectories = true
+        panel.allowsMultipleSelection = false
+        guard panel.runModal() == .OK, let parent = panel.url else { return }
+        let stamp = Mailbox.timestamp(for: Date()).replacingOccurrences(of: ":", with: "-")
+        let destination = parent.appendingPathComponent("CommsDeck-diagnostics-\(stamp)", isDirectory: true)
+        do {
+            let health = HealthSnapshot.capture(mailbox: mailbox, appVersion: AppVersion.label, safeMode: workerGate.safeMode)
+            let report = try LogExport.run(mailbox: mailbox, to: destination, health: health)
+            statusBanner = "Exported \(report.written.count) redacted files to \(destination.lastPathComponent)."
+            statusIsError = false
+            NSWorkspace.shared.activateFileViewerSelecting([destination])
+        } catch {
+            statusBanner = "Could not export diagnostics: \(error)"
+            statusIsError = true
+        }
+    }
+
+    /// Asks first, then revokes brokered grants and signs every agent and GitHub out.
+    /// Messages, settings and project folders are kept. Never runs on its own.
+    func confirmAndClearCredentials() {
+        let question = NSAlert()
+        question.messageText = "Sign out of every agent and GitHub?"
+        question.informativeText = "This signs Grok, Codex, Claude, Vibe, Gravity, Devin and GitHub out through their own tools and revokes any credentials Comms Deck has handed to agents. Messages, settings and your project folders are kept. You will need to sign in again."
+        question.alertStyle = .warning
+        question.addButton(withTitle: "Sign Out Everywhere")
+        question.addButton(withTitle: "Cancel")
+        guard question.runModal() == .alertFirstButtonReturn else { return }
+        let clis = signInCLIs
+        Task {
+            let report = await Task.detached { CredentialClear.run(clis: clis) }.value
+            statusBanner = report.failed.isEmpty
+                ? "Signed out (\(report.signedOut.count) tools, \(report.revokedGrants.count) grants revoked)."
+                : "Some tools did not sign out: \(report.failed.joined(separator: ", "))."
+            statusIsError = !report.failed.isEmpty
+            if workerGate.allows(.accountCheck) {
+                for runtime in runtimes { runtime.accounts.refresh() }
+                githubAccounts.refresh()
+            }
+        }
+    }
+
+    // MARK: - Retention (OPS-03)
+
+    /// How many days operational records are kept, or `nil` to keep everything.
+    @Published private(set) var retentionDays: Int?
+
+    /// What the sweep at this launch removed.
+    @Published private(set) var lastRetentionReport = RetentionReport()
+
+    /// Saves the retention window. It is applied at the next launch, before any turn starts.
+    func setRetentionDays(_ days: Int?) {
+        do {
+            try RetentionPolicy.save(days, root: mailbox.root)
+            retentionDays = days
+        } catch {
+            statusBanner = "Could not save the retention setting."
+            statusIsError = true
+        }
+    }
+
     /// Updates `inspectorWidth` smoothly while dragging the right splitter, clamped to `240...420`.
     func dragInspectorSplitter(translationX: CGFloat) {
         let base = inspectorDragStartWidth ?? inspectorWidth
@@ -536,6 +702,10 @@ final class DeckViewModel: ObservableObject {
 
     /// The sub-agent whose details are open, if any.
     @Published var selectedSubagentID: String?
+
+    /// The Warp Core node picked in the orbit graph (a `WarpOrbitGraph` node ID), if any.
+    /// Selecting only highlights; the task sheet opens from the selection bar or Return.
+    @Published var warpSelectedNodeID: String?
 
     private let subagentHub: SubagentHub
 
@@ -611,6 +781,19 @@ final class DeckViewModel: ObservableObject {
     /// Built-in agents in display order.
     let runtimes: [AgentRuntime]
 
+    /// OPS-02: whether this launch may start workers. Off in safe mode.
+    let workerGate: WorkerGate
+
+    /// The running deck, for the Settings diagnostics card. `SettingsView` is built in a
+    /// file outside OPS-02's scope, so the card finds the model here instead of a parameter.
+    private(set) static weak var current: DeckViewModel?
+
+    /// Jobs an earlier launch left running, reconciled at this launch.
+    @Published private(set) var reconciledJobs = StaleJobReport()
+
+    /// Every CLI with a sign-in, for the explicit credential clear.
+    private let signInCLIs: [any AgentCLI]
+
     /// Seats currently answering notes.
     @Published private(set) var workingSeats: Set<String> = []
     private var workingSeatObservation: AnyCancellable?
@@ -655,7 +838,11 @@ final class DeckViewModel: ObservableObject {
         let vibeCLI = VibeCLI.appOwned()
         let gravityCLI = GravityCLI.appOwned()
         let devinCLI = DevinCLI.appOwned()
-        self.githubAccounts = AccountsModel(cli: GitHubCLI.appOwned())
+        let githubCLI = GitHubCLI.appOwned()
+        self.signInCLIs = [grokCLI, codexCLI, claudeCLI, vibeCLI, gravityCLI, devinCLI, githubCLI]
+        let gate = WorkerGate.forLaunch()
+        self.workerGate = gate
+        self.githubAccounts = AccountsModel(cli: githubCLI)
         self.github = GitHubModel(root: mailbox.root)
         self.github.start()
 
@@ -675,7 +862,11 @@ final class DeckViewModel: ObservableObject {
                 hub.register(executor)
             }
         }
-        hub.store.recoverInterrupted()
+        // Finishes sub-agents left working and seats left active, in safe mode too.
+        let reconciled = StaleJobReconciler.reconcile(mailbox: mailbox)
+        // OPS-03: apply the owner's retention window once, before any turn can write a log.
+        self.retentionDays = RetentionPolicy.days(root: mailbox.root)
+        self.lastRetentionReport = (try? RetentionSweep.run(mailbox: mailbox)) ?? RetentionReport()
         self.subagentHub = hub
         self.runtimes = agents.map { agent in
             AgentRuntime(
@@ -689,6 +880,7 @@ final class DeckViewModel: ObservableObject {
         self.taskStore = taskStore
         self.tasks = taskStore.load()
         self.replyTimeLimit = ReplyTimeLimit.minutes(root: mailbox.root)
+        self.reconciledJobs = reconciled
         // The Hyperdrive toggle and the set of already-sent task IDs persist across restarts.
         self.isSchedulerEnabled = UserDefaults.standard.object(forKey: Self.schedulerEnabledKey) as? Bool ?? false
         self.schedulerState.sentTaskIDs = Set(UserDefaults.standard.stringArray(forKey: Self.schedulerSentKey) ?? [])
@@ -717,12 +909,18 @@ final class DeckViewModel: ObservableObject {
             runtime.accounts.onSignedIn = { [weak self] in self?.connectSeat(seat, displayName: name) }
             runtime.accounts.onSignedOut = { [weak self] in self?.disconnectSeat(seat, displayName: name) }
         }
-        // Catch accounts that were already signed in before this launch.
-        for runtime in runtimes {
-            runtime.accounts.refresh()
+        // Catch accounts that were already signed in before this launch. Safe mode runs no agent CLI.
+        if gate.allows(.accountCheck) {
+            for runtime in runtimes {
+                runtime.accounts.refresh()
+            }
+            githubAccounts.refresh()
         }
-        githubAccounts.refresh()
+        if gate.safeMode {
+            statusBanner = "Safe mode: no agents will start. Turn it off in Settings and restart."
+        }
 
+        DeckViewModel.current = self
         timer = Timer.scheduledTimer(withTimeInterval: DeckViewModel.refreshInterval, repeats: true) { [weak self] _ in
             Task { @MainActor in
                 self?.refresh()
@@ -861,7 +1059,7 @@ final class DeckViewModel: ObservableObject {
     /// Fetches account usage without blocking the main thread.
     func refreshAccountUsage(force: Bool = false) {
         let now = Date()
-        guard !isRefreshingUsage else { return }
+        guard !isRefreshingUsage, workerGate.allows(.accountCheck) else { return }
         if !force, let finished = usageRefreshFinishedAt, now.timeIntervalSince(finished) < 60 {
             return
         }
@@ -950,7 +1148,9 @@ final class DeckViewModel: ObservableObject {
             focusedSeatID = nil
         }
 
-        refreshPilotReadiness(configured: configured)
+        if workerGate.allows(.pilotElection) {
+            refreshPilotReadiness(configured: configured)
+        }
 
         // A note waiting for an answering agent is answered here, once its account is signed in.
         for runtime in runtimes where Seats.answeringAgents.contains(runtime.seat) {
@@ -960,7 +1160,7 @@ final class DeckViewModel: ObservableObject {
             } else {
                 isSignedIn = false
             }
-            runtime.turn.tick(isSignedIn: isSignedIn)
+            runtime.turn.tick(isSignedIn: workerGate.mayStartTurn(isSignedIn: isSignedIn))
         }
 
         let notes = mailbox.timeline()
@@ -977,7 +1177,9 @@ final class DeckViewModel: ObservableObject {
         }
 
         // The Tasks panel's Hyperdrive: offer the next To do batch when idle long enough.
-        runSchedulerTick()
+        if workerGate.allows(.scheduler) {
+            runSchedulerTick()
+        }
     }
 
     // MARK: - User Actions
@@ -1488,6 +1690,40 @@ final class DeckViewModel: ObservableObject {
 
     func turnModel(for seat: String) -> AgentTurnModel? {
         runtimes.first { $0.seat == seat }?.turn
+    }
+
+    /// The Warp Core graph from data the deck already holds: the pilot seat and its turn
+    /// clock, and the live crew. Nothing here is fetched or estimated.
+    func warpOrbitGraph(now: Date = Date()) -> WarpOrbitGraph {
+        let pilotSeat = activePilotSeat
+        let working = pilotSeat.map { workingSeats.contains($0) } ?? false
+        let started = pilotSeat.flatMap { turnModel(for: $0)?.turnStartedAt }?.timeIntervalSince1970
+        return WarpOrbitGraph(
+            pilot: .init(name: pilotSeat.map { Seats.descriptor(for: $0).displayName },
+                         working: working, turnStarted: started),
+            crew: WarpOrbitLayout.crewNodes(groups: subagentsByParent),
+            now: now.timeIntervalSince1970
+        )
+    }
+
+    /// The UI-02 inspector for the Warp Core selection (`warpSelectedNodeID`), from records
+    /// the deck already keeps: the crew, the saved tool switches, the pilot seat's stored
+    /// context reading, and the Flight Log read fresh from disk. Nil when nothing is selected.
+    func warpInspector(graph: WarpOrbitGraph, now: Date = Date()) -> WarpInspector? {
+        let root = mailbox.root
+        let toolStore = AgentToolStore(root: root)
+        let contextStore = ContextUsageStore(root: root)
+        let pilotSeat = activePilotSeat
+        return WarpInspector.snapshot(
+            graph: graph, selected: warpSelectedNodeID,
+            agents: subagentsByParent.values.flatMap { $0 },
+            pilotSeat: pilotSeat,
+            pilotPendingNotes: pilotSeat.flatMap { seat in seatSnapshots.first { $0.id == seat }?.pendingCount },
+            context: { contextStore.load(seat: $0) },
+            tools: { toolStore.load(seat: $0) },
+            flightLog: subagentHub.store.flightLog.entries(),
+            now: now.timeIntervalSince1970
+        )
     }
 
     /// Sets up an agent's seat once its CLI is signed in. An existing record is left alone,

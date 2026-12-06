@@ -83,9 +83,11 @@ public enum TaskScheduler {
     /// The next batch to offer: the first tasks in board order that are still a
     /// To do, whose brief has not been sent yet, capped at `maxBatchSize`.
     /// Doing and Completed tasks are skipped, as are tasks the scheduler has
-    /// already sent.
+    /// already sent, and so is any task with a prerequisite not yet Completed.
     public static func nextBatch(in tasks: [CommsTask], sent: Set<String>) -> [CommsTask] {
-        Array(tasks.filter { $0.status == .todo && !sent.contains($0.id) }.prefix(maxBatchSize))
+        Array(tasks.filter {
+            $0.status == .todo && !sent.contains($0.id) && CommsTaskBoard.canDispatch($0, in: tasks)
+        }.prefix(maxBatchSize))
     }
 
     /// Builds the one Hyperdrive message for a batch: a header, then each

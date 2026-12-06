@@ -50,6 +50,37 @@ enum GitSheet: String, Identifiable {
     var id: String { rawValue }
 }
 
+/// UI-07: wording for review facts the screen may not have. Missing data is the word Unknown;
+/// nothing here guesses an agent, a check result, or a clean conflict state.
+enum ReviewFact {
+    static let unknown = "Unknown"
+
+    static func isFullOID(_ text: String) -> Bool {
+        (text.count == 40 || text.count == 64) && text.allSatisfy(\.isHexDigit)
+    }
+
+    /// A short form of a commit git reported, or Unknown.
+    static func commit(_ oid: String?) -> String {
+        guard let oid, isFullOID(oid) else { return unknown }
+        return String(oid.prefix(12))
+    }
+
+    /// The existing check summary, with "unavailable" shown as Unknown.
+    static func checks(_ checks: PullRequestReview.Checks) -> String {
+        checks == .unknown ? unknown : checks.rawValue
+    }
+
+    /// A conflict git reports in `status`, or nil when git reports none (which is not proof of clean).
+    static func conflict(in status: GitStatus) -> String? {
+        let count = status.changes.filter(\.isConflicted).count
+        guard count > 0 else { return nil }
+        return "\(count) conflicted file\(count == 1 ? "" : "s") in this checkout"
+    }
+
+    /// No agent or patch attribution is recorded for git changes, so it is always Unknown.
+    static let agent = unknown
+}
+
 /// Runs `work` on a background queue and hands back its result.
 private func inBackground<T: Sendable>(_ work: @escaping @Sendable () throws -> T) async -> Result<T, Error> {
     await withCheckedContinuation { continuation in
@@ -120,6 +151,10 @@ final class GitHubModel: ObservableObject {
     @Published private(set) var pullRequestViewerError: String?
     @Published private(set) var isLoadingPullRequests = false
     @Published var selectedPullRequest: Int?
+    /// UI-07: the commit each pull request's base branch points at in this clone's remote-tracking
+    /// ref, by PR number. Only what git already has locally; nothing is fetched, and a missing
+    /// entry is shown as Unknown.
+    @Published private(set) var pullRequestBaseOIDs: [Int: String] = [:]
     private var pullRequestViewer: String?
     private var pullRequestsRemote: GitHubRemote?
     private var pullRequestsLoadID = UUID()
@@ -525,11 +560,16 @@ final class GitHubModel: ObservableObject {
             return
         }
         let path = repo.root.path
+        let remoteName = remotes.contains("origin") ? "origin" : remotes.first
         isLoadingPullRequests = true
         let result = await inBackground {
             let reviews = try repo.pullRequestReviews(in: remote)
             let viewer = reviews.isEmpty ? nil : Result { try repo.pullRequestViewer() }
-            return (reviews, viewer)
+            var bases: [Int: String] = [:]
+            for review in reviews {
+                bases[review.id] = GitHubModel.localBaseOID(of: review.request.baseRef, remote: remoteName, in: repo)
+            }
+            return (reviews, viewer, bases)
         }
         guard pullRequestsLoadID == loadID, list.selected == path else { return }
         isLoadingPullRequests = false
@@ -542,10 +582,12 @@ final class GitHubModel: ObservableObject {
         switch result {
         case .failure(let error):
             pullRequests = []
+            pullRequestBaseOIDs = [:]
             pullRequestsError = describe(error)
             pullRequestsRemote = nil
-        case .success(let (loaded, viewer)):
+        case .success(let (loaded, viewer, bases)):
             pullRequests = loaded
+            pullRequestBaseOIDs = bases
             pullRequestsRemote = remote
             pullRequestsError = nil
             switch viewer {
@@ -801,6 +843,43 @@ final class GitHubModel: ObservableObject {
             review.allows(action, viewer: pullRequestViewer)
     }
 
+    // MARK: - Review facts (UI-07)
+
+    /// The full commit `refs/remotes/<remote>/<baseRef>` already points at in this clone, or nil.
+    /// Reads local refs only, so it can be behind GitHub; it never fetches.
+    nonisolated static func localBaseOID(of baseRef: String, remote: String?, in repo: GitRepository) -> String? {
+        guard let remote, GitBranch.isPlausibleName(remote), GitBranch.isPlausibleName(baseRef) else { return nil }
+        let output = repo.runner.run(
+            ["rev-parse", "--verify", "--quiet", "refs/remotes/\(remote)/\(baseRef)^{commit}"], in: repo.root, timeout: 10
+        )
+        let oid = output.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard output.status == 0, !output.timedOut, ReviewFact.isFullOID(oid) else { return nil }
+        return oid
+    }
+
+    /// What git already reports about conflicts for `review`: only the working tree's unmerged files,
+    /// and only while the PR's head branch is checked out. Anything else is Unknown, never "clean".
+    func pullRequestConflict(_ review: PullRequestReview) -> String {
+        guard let status, status.branch == review.request.headRef else { return ReviewFact.unknown }
+        return ReviewFact.conflict(in: status) ?? ReviewFact.unknown
+    }
+
+    /// Where the selected change sits in the list, for "2 of 5" and previous/next.
+    var selectedChangePosition: (index: Int, count: Int)? {
+        guard let changes = status?.changes, let path = selectedChangePath,
+              let index = changes.firstIndex(where: { $0.path == path }) else { return nil }
+        return (index, changes.count)
+    }
+
+    /// Moves the selection `step` files up or down the Changes list, stopping at either end.
+    func selectAdjacentChange(_ step: Int) {
+        guard let changes = status?.changes, !changes.isEmpty else { return }
+        let current = selectedChangePosition?.index ?? (step > 0 ? -1 : changes.count)
+        let next = current + step
+        guard changes.indices.contains(next) else { return }
+        selectChange(changes[next].path)
+    }
+
     /// Opens the inspector for merging `review`. Runs only after Approve.
     func requestMerge(_ review: PullRequestReview) {
         guard canReview(.merge, review) else { return }
@@ -887,7 +966,7 @@ final class GitHubModel: ObservableObject {
         status = nil; remotes = []; remoteURL = nil; branches = []
         selectedChangePath = nil; diff = nil
         commits = []; activity = [:]; selectedCommitHash = nil; commitFiles = []; commitDiff = nil; commitMessage = ""
-        pullRequests = []; pullRequestsError = nil; selectedPullRequest = nil
+        pullRequests = []; pullRequestsError = nil; selectedPullRequest = nil; pullRequestBaseOIDs = [:]
         pullRequestViewer = nil; pullRequestViewerError = nil; pendingApproval = nil
         pullRequestsRemote = nil; isLoadingPullRequests = false; pullRequestsLoadID = UUID()
         selectedBranchID = nil

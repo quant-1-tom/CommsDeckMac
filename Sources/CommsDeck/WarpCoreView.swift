@@ -27,6 +27,10 @@ struct WarpCoreStrip: View {
 
             if !isCollapsed {
                 WarpCoreReactor(model: model, picker: picker)
+                WarpSelectionBar(model: model, picker: picker)
+                    .padding(.top, 6)
+                    .padding(.bottom, 8)
+                WarpAgentInspector(model: model, picker: picker)
                     .padding(.bottom, 8)
             }
         }
@@ -40,6 +44,7 @@ private struct WarpCoreReactor: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @StateObject private var hover = OrbitHover()
+    @FocusState private var graphFocused: Bool
 
     private final class OrbitHover: ObservableObject {
         @Published var bodyID: String?
@@ -55,15 +60,16 @@ private struct WarpCoreReactor: View {
                 let time = reduceMotion ? 0 : timeline.date.timeIntervalSinceReferenceDate
                 let nodes = WarpOrbitLayout.crewNodes(groups: model.subagentsByParent)
                 let layout = WarpOrbitLayout(nodes: nodes, size: geo.size, time: time)
+                let graph = model.warpOrbitGraph(now: timeline.date)
                 ZStack {
                     Canvas { context, size in
                         drawOrbits(context, size: size, layout: layout)
                     }
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
-                    core(layout, orbitalCount: nodes.count, time: time)
+                    core(layout, graph: graph, orbitalCount: nodes.count, time: time)
                     ForEach(layout.bodies) { body in
-                        planet(body, spacing: layout.spacing, time: time)
+                        planet(body, graph: graph, spacing: layout.spacing, time: time)
                     }
                     Color.clear
                         .frame(width: 1, height: 1)
@@ -75,6 +81,15 @@ private struct WarpCoreReactor: View {
                 }
             }
         }
+        .focusable()
+        .focused($graphFocused)
+        .modifier(WarpGraphKeys { key in
+            let graph = model.warpOrbitGraph()
+            WarpGraphActions.apply(graph.handle(key, selected: model.warpSelectedNodeID), model: model, picker: picker)
+        })
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Warp Core orbit graph")
+        .accessibilityHint("Arrow keys move the selection, 0 to 9 pick a node, Return opens its task, Command-Period stops it, Escape clears.")
         .background(DeckTheme.canvasBackground)
         .clipShape(RoundedRectangle(cornerRadius: 12))
         .overlay {
@@ -84,7 +99,9 @@ private struct WarpCoreReactor: View {
         }
     }
 
-    private func core(_ layout: WarpOrbitLayout, orbitalCount: Int, time: TimeInterval) -> some View {
+    private func core(_ layout: WarpOrbitLayout, graph: WarpOrbitGraph, orbitalCount: Int, time: TimeInterval) -> some View {
+        let node = graph.node(WarpOrbitGraph.pilotNodeID)
+        let selected = model.warpSelectedNodeID == WarpOrbitGraph.pilotNodeID
         let pilot = model.pilotDescriptor
         let color = model.pilotAccent
         let radius = min(20, layout.spacing * 0.48)
@@ -92,7 +109,9 @@ private struct WarpCoreReactor: View {
         let hovered = picker.coreHovered
         let roster = "\(orbitalCount) \(orbitalCount == 1 ? "orbital" : "orbitals")"
         return Button {
-            picker.open(.core)
+            graphFocused = true
+            WarpGraphActions.apply(graph.handle(.node(WarpOrbitGraph.pilotNodeID), selected: model.warpSelectedNodeID),
+                                   model: model, picker: picker)
         } label: {
             ZStack {
                 if let pilot {
@@ -112,20 +131,29 @@ private struct WarpCoreReactor: View {
                         .font(.system(size: radius * 0.9, weight: .medium))
                         .foregroundStyle(.white.opacity(0.55))
                 }
+                if selected {
+                    Circle().strokeBorder(.white.opacity(0.85), lineWidth: 1.5)
+                        .frame(width: 2 * (radius + 3), height: 2 * (radius + 3))
+                }
             }
             .frame(width: hitRadius * 2, height: hitRadius * 2)
             .contentShape(Circle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(pilot.map { "\($0.displayName), pilot, \(pilotWorking ? "working" : "idle")" } ?? "Choose a pilot")
+        .accessibilityIdentifier("warp.\(WarpOrbitGraph.pilotNodeID)")
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .accessibilityLabel(pilot == nil ? "Choose a pilot" : (node?.accessibilityLabel ?? "Pilot"))
         .help(pilot.map { "\($0.displayName) is piloting · \(roster) · Click to swap" } ?? "Choose a pilot")
         .onHover { picker.coreHovered = $0 }
         .onDisappear { picker.coreHovered = false }
         .position(layout.center)
     }
 
-    private func planet(_ body: WarpOrbitLayout.Body, spacing: CGFloat, time: TimeInterval) -> some View {
+    private func planet(_ body: WarpOrbitLayout.Body, graph: WarpOrbitGraph, spacing: CGFloat, time: TimeInterval) -> some View {
         let agent = body.agent
+        let nodeID = WarpOrbitGraph.nodeID(agent: agent.id)
+        let node = graph.node(nodeID)
+        let selected = model.warpSelectedNodeID == nodeID
         let color = DeckTheme.seatColor(agent.target)
         let isChild = body.parent != nil
         let radius = min(isChild ? 5 : 12, spacing * (isChild ? 0.23 : 0.32))
@@ -135,7 +163,9 @@ private struct WarpCoreReactor: View {
         let border: Color = failed ? .red : .white.opacity(isChild || agent.target == "lumo" ? 0.65 : 0.25)
 
         return Button {
-            model.selectedSubagentID = agent.id
+            graphFocused = true
+            WarpGraphActions.apply(graph.handle(.node(nodeID), selected: model.warpSelectedNodeID),
+                                   model: model, picker: picker)
         } label: {
             ZStack {
                 ripples(color, radius: radius, reach: min(10, spacing * 0.42),
@@ -154,14 +184,30 @@ private struct WarpCoreReactor: View {
                             .foregroundStyle(.black.opacity(0.55))
                     }
                 }
-                selectionRing(id: agent.id, radius: radius)
+                selectionRing(selected: selected, radius: radius)
             }
             .frame(width: hitRadius * 2, height: hitRadius * 2)
             .contentShape(Circle())
+            .overlay(alignment: .top) {
+                // Orbitals and the selected node carry a visible name.
+                if !isChild || selected {
+                    Text(node?.label ?? agent.name)
+                        .font(.system(size: 9, weight: selected ? .semibold : .regular))
+                        .foregroundStyle(.white.opacity(selected ? 0.95 : 0.6))
+                        .lineLimit(1)
+                        .fixedSize()
+                        .offset(y: hitRadius * 2)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
+            }
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(agentSummary(agent, parent: parentName))
-        .help(agentHelp(agent, parent: parentName))
+        .accessibilityIdentifier("warp.\(nodeID)")
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .accessibilityLabel(node?.accessibilityLabel ?? agentSummary(agent, parent: parentName))
+        .accessibilityCustomContent("Link", graph.parentEdge(of: nodeID)?.label ?? "None")
+        .help(agentHelp(agent, parent: parentName) + "\nClick to select · Open Task or Stop below")
         .onHover { hovering in
             if hovering { hover.bodyID = body.id }
             else if hover.bodyID == body.id { hover.bodyID = nil }
@@ -172,9 +218,9 @@ private struct WarpCoreReactor: View {
         .position(body.center)
     }
 
-    @ViewBuilder private func selectionRing(id: String, radius: CGFloat) -> some View {
-        if model.selectedSubagentID == id {
-            Circle().strokeBorder(.white.opacity(0.8), lineWidth: 1)
+    @ViewBuilder private func selectionRing(selected: Bool, radius: CGFloat) -> some View {
+        if selected {
+            Circle().strokeBorder(.white.opacity(0.9), lineWidth: 1.5)
                 .frame(width: 2 * (radius + 3), height: 2 * (radius + 3))
         }
     }
@@ -236,7 +282,10 @@ private struct WarpCoreReactor: View {
             var link = Path()
             link.move(to: origin)
             link.addLine(to: body.center)
+            let selectedAgent = model.warpSelectedNodeID
             let highlighted = hover.bodyID == body.id || body.parent.map { $0.id == hover.bodyID } == true
+                || selectedAgent == WarpOrbitGraph.nodeID(agent: body.id)
+                || body.parent.map { WarpOrbitGraph.nodeID(agent: $0.id) == selectedAgent } == true
             context.stroke(link, with: .color(color.opacity(highlighted ? 0.95 : 0.4)),
                            lineWidth: highlighted ? 1.6 : 0.9)
         }
@@ -251,6 +300,222 @@ private struct Diamond: Shape {
             path.addLine(to: CGPoint(x: rect.midX, y: rect.maxY))
             path.addLine(to: CGPoint(x: rect.minX, y: rect.midY))
             path.closeSubpath()
+        }
+    }
+}
+
+/// Carries out a graph input's result: the selection, then any task, stop or picker effect.
+@MainActor
+enum WarpGraphActions {
+    static func apply(_ result: (selected: String?, effect: WarpOrbitGraph.Effect?),
+                      model: DeckViewModel, picker: PilotPickerPresentation) {
+        if model.warpSelectedNodeID != result.selected { model.warpSelectedNodeID = result.selected }
+        switch result.effect {
+        case .openTask(let agentID): model.selectedSubagentID = agentID
+        case .stop(let agentID): model.stopSubagent(id: agentID)
+        case .openPilotPicker: picker.open(.core)
+        case nil: break
+        }
+    }
+}
+
+/// Keyboard route into the graph while it has focus (macOS 14 and later). On macOS 13 the
+/// selection bar's buttons are the keyboard route, reached with Tab.
+private struct WarpGraphKeys: ViewModifier {
+    let send: (WarpOrbitGraph.Key) -> Void
+
+    func body(content: Content) -> some View {
+        if #available(macOS 14.0, *) {
+            content.onKeyPress(phases: .down) { press in
+                guard let key = Self.map(press) else { return .ignored }
+                send(key)
+                return .handled
+            }
+        } else {
+            content
+        }
+    }
+
+    @available(macOS 14.0, *)
+    private static func map(_ press: KeyPress) -> WarpOrbitGraph.Key? {
+        switch press.key {
+        case .rightArrow, .downArrow: return .next
+        case .leftArrow, .upArrow: return .previous
+        case .return, .space: return .activate
+        case .escape: return .clear
+        default: break
+        }
+        if press.modifiers.contains(.command) && press.characters == "." { return .stop }
+        guard press.modifiers.isDisjoint(with: [.command, .control, .option]),
+              let digit = Int(press.characters), (0...WarpOrbitGraph.maxDigitShortcut).contains(digit)
+        else { return nil }
+        return .digit(digit)
+    }
+}
+
+/// What the selected node is and what can be done with it: status, task, elapsed time,
+/// its link, and Open Task / Stop buttons. Unknown values are shown as unknown.
+private struct WarpSelectionBar: View {
+    @ObservedObject var model: DeckViewModel
+    @ObservedObject var picker: PilotPickerPresentation
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 1)) { timeline in
+            let graph = model.warpOrbitGraph(now: timeline.date)
+            let node = graph.node(graph.resolve(model.warpSelectedNodeID))
+            HStack(alignment: .top, spacing: 8) {
+                Button { send(.previous, graph) } label: { Image(systemName: "chevron.left") }
+                    .accessibilityLabel("Select previous node")
+                    .help("Previous node (Left Arrow)")
+                Button { send(.next, graph) } label: { Image(systemName: "chevron.right") }
+                    .accessibilityLabel("Select next node")
+                    .help("Next node (Right Arrow)")
+                if let node {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("\(node.label) · \(node.role) · \(node.status)")
+                            .font(.caption.weight(.semibold))
+                        Text("Task: \(node.taskText)").font(.caption2).lineLimit(2)
+                        Text("Elapsed: \(node.elapsedText)" + (graph.parentEdge(of: node.id).map { " · \($0.label)" } ?? ""))
+                            .font(.caption2).foregroundStyle(.secondary)
+                    }
+                    .accessibilityElement(children: .combine)
+                    .accessibilityIdentifier("warp.selection")
+                    Spacer(minLength: 4)
+                    if node.kind == .pilot {
+                        Button("Swap Pilot") { click(.openTask, graph) }
+                            .help("Open the pilot picker (Return)")
+                    } else {
+                        Button("Open Task") { click(.openTask, graph) }
+                            .disabled(!node.canOpenTask)
+                            .help("Open this agent's task and transcript (Return)")
+                            .accessibilityIdentifier("warp.openTask")
+                    }
+                    Button("Stop") { click(.stop, graph) }
+                        .disabled(!node.canStop)
+                        .help(node.stopUnavailableReason ?? "Stop this agent's task (Command-Period)")
+                        .accessibilityHint(node.stopUnavailableReason ?? "Stops the running task")
+                        .accessibilityIdentifier("warp.stop")
+                    Button { send(.clear, graph) } label: { Image(systemName: "xmark") }
+                        .buttonStyle(.borderless)
+                        .accessibilityLabel("Clear selection")
+                } else {
+                    Text("Select a node to see its status, task and elapsed time. With the graph focused: arrows move, 0–9 pick, Return opens the task, ⌘. stops.")
+                        .font(.caption2).foregroundStyle(.secondary)
+                    Spacer(minLength: 0)
+                }
+            }
+            .controlSize(.small)
+        }
+    }
+
+    private func send(_ key: WarpOrbitGraph.Key, _ graph: WarpOrbitGraph) {
+        WarpGraphActions.apply(graph.handle(key, selected: model.warpSelectedNodeID), model: model, picker: picker)
+    }
+
+    private func click(_ input: WarpOrbitGraph.Click, _ graph: WarpOrbitGraph) {
+        WarpGraphActions.apply(graph.handle(input, selected: model.warpSelectedNodeID), model: model, picker: picker)
+    }
+}
+
+/// UI-02: the inspector for the Warp Core selection. It follows `warpSelectedNodeID` and
+/// shows the run ID, task, elapsed time, context (when a reading is stored), permissions from
+/// the tool switches, communications, the run's Flight Log trace, and Stop through the same
+/// UI-01 route. Values the app does not hold are written out as Unknown.
+private struct WarpAgentInspector: View {
+    @ObservedObject var model: DeckViewModel
+    @ObservedObject var picker: PilotPickerPresentation
+    /// The node whose trace is open. Selecting another node closes it. (An object rather
+    /// than `@State`, which needs the SwiftUI macro plugin this package does not build with.)
+    @StateObject private var traceState = TraceState()
+
+    private final class TraceState: ObservableObject {
+        @Published var nodeID: String?
+    }
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 1)) { timeline in
+            let graph = model.warpOrbitGraph(now: timeline.date)
+            if let inspector = model.warpInspector(graph: graph, now: timeline.date) {
+                content(inspector, graph: graph)
+            }
+        }
+    }
+
+    private func content(_ inspector: WarpInspector, graph: WarpOrbitGraph) -> some View {
+        let showTrace = traceState.nodeID == inspector.nodeID
+        let on = inspector.permissions?.filter { $0.hasSuffix(": ON") }.map { String($0.dropLast(4)) } ?? []
+        let off = inspector.permissions?.filter { $0.hasSuffix(": OFF") }.map { String($0.dropLast(5)) } ?? []
+        return VStack(alignment: .leading, spacing: 4) {
+            Text("Inspector · \(inspector.label)").font(.caption.weight(.semibold))
+            row("Task", inspector.taskText)
+            row("Run ID", inspector.runIDText)
+            row("Elapsed", inspector.elapsedText)
+            row("Context", inspector.contextText)
+            if inspector.permissions != nil {
+                row("Permissions", "On: " + (on.isEmpty ? "None" : on.joined(separator: ", "))
+                    + "\nOff: " + (off.isEmpty ? "None" : off.joined(separator: ", ")))
+                    .help(inspector.permissionsText)
+            } else {
+                row("Permissions", inspector.permissionsText)
+            }
+            row("Comms", inspector.communications.isEmpty ? "Unknown (nothing recorded)"
+                : inspector.communications.joined(separator: "\n"))
+            HStack(spacing: 8) {
+                Button(showTrace ? "Hide Trace" : "View Trace") {
+                    traceState.nodeID = showTrace ? nil : inspector.nodeID
+                }
+                .help("Show this run's Flight Log entries")
+                .accessibilityIdentifier("warp.inspector.trace")
+                Button("Stop") {
+                    WarpGraphActions.apply(graph.handle(WarpOrbitGraph.Click.stop, selected: inspector.nodeID),
+                                           model: model, picker: picker)
+                }
+                .disabled(!inspector.canStop)
+                .help(inspector.stopUnavailableReason ?? "Stop this agent's task (Command-Period)")
+                .accessibilityHint(inspector.stopUnavailableReason ?? "Stops the running task")
+                .accessibilityIdentifier("warp.inspector.stop")
+                Spacer(minLength: 0)
+            }
+            .controlSize(.small)
+            if showTrace { trace(inspector.trace) }
+        }
+        .padding(8)
+        .background(RoundedRectangle(cornerRadius: 8).fill(.quaternary.opacity(0.5)))
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Inspector for \(inspector.label)")
+        .accessibilityIdentifier("warp.inspector")
+    }
+
+    private func row(_ title: String, _ value: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+            Text(title).font(.caption2.weight(.medium)).foregroundStyle(.secondary)
+                .frame(width: 70, alignment: .leading)
+            Text(value).font(.caption2).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    @ViewBuilder private func trace(_ trace: WarpInspector.Trace) -> some View {
+        switch trace {
+        case .unknown(let reason):
+            Text(reason).font(.caption2).foregroundStyle(.secondary)
+                .accessibilityIdentifier("warp.inspector.traceUnknown")
+        case .entries(let lines):
+            VStack(alignment: .leading, spacing: 4) {
+                ForEach(lines) { line in
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("\(line.status) · \(line.requester) → \(line.destination) · \(line.requestedAt.formatted(date: .omitted, time: .shortened))")
+                            .font(.caption2.weight(.semibold))
+                        Text(line.task).font(.caption2).lineLimit(3)
+                        if let detail = line.detail { Text(detail).font(.caption2).foregroundStyle(.secondary).lineLimit(4) }
+                        ForEach(Array(line.steps.enumerated()), id: \.offset) { _, step in
+                            Text("• \(step)").font(.caption2).foregroundStyle(.secondary).lineLimit(2)
+                        }
+                    }
+                    .accessibilityElement(children: .combine)
+                }
+            }
+            .accessibilityIdentifier("warp.inspector.traceEntries")
         }
     }
 }

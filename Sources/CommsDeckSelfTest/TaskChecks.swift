@@ -210,4 +210,125 @@ let taskChecks: [Check] = [
         try expectEqual(CommsTaskBoard.starting("", in: tasks, updated: "c"), tasks,
                         "an empty link changes nothing")
     },
+
+    Check(name: "tasks: an old tasks.json without dependsOn still loads, and links round-trip") {
+        let old = #"[{"id":"t1","title":"Patch","detail":"","holder":"claude","status":"todo","updated":"a"}]"#
+        let decoded = try JSONDecoder().decode([CommsTask].self, from: Data(old.utf8))
+        try expectEqual(decoded.count, 1, "the old board loads")
+        try expectEqual(decoded.first?.dependsOn, nil, "no links on an old task")
+        var linked = CommsTask(id: "t2", title: "Ship", detail: "", holder: "owner", status: .todo, updated: "a")
+        linked.dependsOn = ["t1"]
+        let roundTrip = try JSONDecoder().decode([CommsTask].self, from: JSONEncoder().encode(decoded + [linked]))
+        try expectEqual(roundTrip.last?.dependsOn, ["t1"], "links survive a save")
+    },
+
+    Check(name: "tasks: filters narrow the board without changing any task ID") {
+        var a = CommsTask(id: "UI-05", title: "Filters", detail: "search box", holder: "claude", status: .todo, updated: "a")
+        a.dependsOn = ["UI-04"]
+        let b = CommsTask(id: "UI-04", title: "Rows", detail: "", holder: "grok", status: .done, updated: "a")
+        let c = CommsTask(id: "SEC-03", title: "Shell", detail: "Search the egress", holder: "claude", status: .doing, updated: "a")
+        let tasks = [a, b, c]
+        let filters = [
+            CommsTaskFilter(), CommsTaskFilter(query: "search"), CommsTaskFilter(query: "ui-0"),
+            CommsTaskFilter(holder: "Claude"), CommsTaskFilter(status: .done),
+            CommsTaskFilter(query: "s", holder: "claude", status: .doing), CommsTaskFilter(query: "nothing"),
+        ]
+        for filter in filters {
+            let shown = CommsTaskBoard.filtering(tasks, filter: filter)
+            // Every shown task must be the stored task with the same ID, unchanged, in board order.
+            for task in shown {
+                try expectEqual(tasks.first { $0.id == task.id }, task, "filter keeps \(task.id) and its fields")
+            }
+            try expectEqual(shown.map(\.id), tasks.map(\.id).filter { id in shown.contains { $0.id == id } },
+                            "filter keeps board order")
+        }
+        try expectEqual(CommsTaskBoard.filtering(tasks, filter: CommsTaskFilter(query: "search")).map(\.id),
+                        ["UI-05", "SEC-03"], "search matches notes case-insensitively")
+        try expectEqual(CommsTaskBoard.filtering(tasks, filter: CommsTaskFilter(query: "ui-0")).map(\.id),
+                        ["UI-05", "UI-04"], "search matches IDs")
+        try expectEqual(CommsTaskBoard.filtering(tasks, filter: CommsTaskFilter(holder: "Claude")).map(\.id),
+                        ["UI-05", "SEC-03"], "holder filter")
+        try expectEqual(CommsTaskBoard.filtering(tasks, filter: CommsTaskFilter(status: .done)).map(\.id),
+                        ["UI-04"], "status filter")
+        try expectEqual(CommsTaskBoard.filtering(tasks, filter: CommsTaskFilter(query: "s", holder: "claude", status: .doing)).map(\.id),
+                        ["SEC-03"], "filters combine")
+        // Acting on a filtered row reaches the original task ID.
+        let shown = CommsTaskBoard.filtering(tasks, filter: CommsTaskFilter(holder: "grok"))
+        let handed = CommsTaskBoard.assigning("owner", to: try expectNotNilTask(shown.first?.id, "a grok row"), in: tasks, updated: "b")
+        try expectEqual(handed.map(\.id), tasks.map(\.id), "acting on a filtered row keeps every ID")
+        try expectEqual(handed[1].holder, "owner", "the filtered row's original task changed")
+    },
+
+    Check(name: "tasks: dependency links refuse cycles, self links, and unknown IDs") {
+        let tasks = ["a", "b", "c"].map { CommsTask(id: $0, title: $0, detail: "", holder: "owner", status: .todo, updated: "x") }
+        let linked = try expectNotNilTask(CommsTaskBoard.settingDependencies(["a", " a ", ""], of: "b", in: tasks, updated: "y"), "b → a")
+        try expectEqual(linked[1].dependsOn, ["a"], "IDs are trimmed and de-duplicated")
+        let chain = try expectNotNilTask(CommsTaskBoard.settingDependencies(["b"], of: "c", in: linked, updated: "y"), "c → b")
+        try expect(!CommsTaskBoard.hasDependencyCycle(in: chain), "a chain is not a cycle")
+        try expect(CommsTaskBoard.settingDependencies(["c"], of: "a", in: chain, updated: "z") == nil, "a → c closes a cycle")
+        try expect(CommsTaskBoard.settingDependencies(["a"], of: "a", in: tasks, updated: "z") == nil, "self link refused")
+        try expect(CommsTaskBoard.settingDependencies(["ghost"], of: "a", in: tasks, updated: "z") == nil, "unknown ID refused")
+        try expect(CommsTaskBoard.settingDependencies(["a"], of: "ghost", in: tasks, updated: "z") == nil, "unknown task refused")
+        let cleared = try expectNotNilTask(CommsTaskBoard.settingDependencies([], of: "b", in: linked, updated: "y"), "clear")
+        try expectEqual(cleared[1].dependsOn, nil, "an empty list clears the links")
+    },
+
+    Check(name: "tasks: a task with an open prerequisite cannot dispatch by Build or Hyperdrive") {
+        let pre = CommsTask(id: "pre", title: "Pre", detail: "", holder: "owner", status: .doing, updated: "a")
+        var after = CommsTask(id: "after", title: "After", detail: "", holder: "owner", status: .todo, updated: "a")
+        after.dependsOn = ["pre"]
+        var orphan = CommsTask(id: "orphan", title: "Orphan", detail: "", holder: "owner", status: .todo, updated: "a")
+        orphan.dependsOn = ["deleted"]
+        let free = CommsTask(id: "free", title: "Free", detail: "", holder: "owner", status: .todo, updated: "a")
+        let tasks = [pre, after, orphan, free]
+        try expect(!CommsTaskBoard.canDispatch(after, in: tasks), "Build is refused while the prerequisite is Doing")
+        try expectEqual(CommsTaskBoard.openPrerequisites(of: after, in: tasks), ["pre"], "the open prerequisite is named")
+        try expect(!CommsTaskBoard.canDispatch(orphan, in: tasks), "a missing prerequisite counts as open")
+        try expectEqual(TaskScheduler.nextBatch(in: tasks, sent: []).map(\.id), ["free"], "Hyperdrive skips blocked tasks")
+        var state = TaskSchedulerState(idleSince: Date(timeIntervalSince1970: 0))
+        let decision = TaskScheduler.decide(
+            TaskSchedulerInputs(isEnabled: true, isPilotInTurn: false, hasQueuedPilotMessage: false,
+                                isCrewWorking: false, now: Date(timeIntervalSince1970: 60)),
+            tasks: [pre, after], state: &state)
+        try expectEqual(decision, .nothingToSend, "Hyperdrive sends nothing when every To do is blocked")
+        try expect(CommsTaskBoard.brief(after).contains("Depends on: pre"), "the brief names its prerequisites")
+        let completed = CommsTaskBoard.setting(.done, of: "pre", in: tasks, updated: "b")
+        try expect(CommsTaskBoard.canDispatch(after, in: completed), "Completing the prerequisite unblocks dispatch")
+        try expectEqual(TaskScheduler.nextBatch(in: completed, sent: []).map(\.id), ["after", "free"], "Hyperdrive offers it then")
+    },
+
+    Check(name: "tasks: a PASSED result does not complete a prerequisite or unblock its dependents") {
+        let pre = CommsTask(id: "pre", title: "Pre", detail: "", holder: "claude", status: .doing, updated: "a")
+        var after = CommsTask(id: "after", title: "After", detail: "", holder: "owner", status: .todo, updated: "a")
+        after.dependsOn = ["pre"]
+        let result = CommsTaskBoard.applyingResult(.passed, succeeded: true, final: true, to: "pre",
+                                                   in: [pre, after], updated: "b", outcome: "Green.")
+        try expectEqual(result[0].status, .doing, "PASSED leaves the stage unchanged")
+        try expect(!CommsTaskBoard.canDispatch(result[1], in: result), "the dependent stays blocked")
+    },
+
+    Check(name: "tasks: bulk assign lists the IDs and holder, and applies only after review") {
+        let tasks = ["t1", "t2", "t3"].map { CommsTask(id: $0, title: $0, detail: "", holder: "claude", status: .todo, updated: "a") }
+        let review = try expectNotNilTask(
+            CommsTaskBoard.reviewingBulkAssign(["t3", "ghost", "t1", "t3"], to: " Grok ", in: tasks), "a review")
+        try expectEqual(review.taskIDs, ["t3", "t1"], "only board IDs, once each")
+        try expectEqual(review.holder, "grok", "the new holder is a seat id")
+        try expect(!review.isConfirmed, "a new review is not confirmed")
+        try expect(review.summary.contains("- t3") && review.summary.contains("- t1"), "the review shows every selected ID")
+        try expect(review.summary.contains("Grok"), "the review shows the new holder")
+        try expectEqual(CommsTaskBoard.applyingBulkAssign(nil, in: tasks, updated: "b"), tasks, "no review does nothing")
+        try expectEqual(CommsTaskBoard.applyingBulkAssign(review, in: tasks, updated: "b"), tasks,
+                        "an unconfirmed review does nothing")
+        let applied = CommsTaskBoard.applyingBulkAssign(review.confirmed(), in: tasks, updated: "b")
+        try expectEqual(applied.map(\.holder), ["grok", "claude", "grok"], "only reviewed IDs change holder")
+        try expectEqual(applied.map(\.id), tasks.map(\.id), "IDs and order are kept")
+        try expectEqual(applied.map(\.status), tasks.map(\.status), "bulk assign never moves the stage")
+        try expect(CommsTaskBoard.reviewingBulkAssign([], to: "grok", in: tasks) == nil, "an empty selection has no review")
+        try expect(CommsTaskBoard.reviewingBulkAssign(["t1"], to: "  ", in: tasks) == nil, "a blank holder has no review")
+    },
 ]
+
+private func expectNotNilTask<T>(_ value: T?, _ message: String, file: String = #fileID, line: Int = #line) throws -> T {
+    guard let value else { throw CheckFailure(message: "\(message): was nil (\(file):\(line))") }
+    return value
+}

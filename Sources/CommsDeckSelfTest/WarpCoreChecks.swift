@@ -35,6 +35,108 @@ private func layoutAgent(_ id: String, parent: String = Seats.pilot) throws -> S
     return try JSONDecoder().decode(Subagent.self, from: JSONSerialization.data(withJSONObject: record))
 }
 
+private func graphAgent(_ id: String, parent: String = Seats.pilot, target: String = "codex",
+                        status: Subagent.Status = .idle, task: String? = nil,
+                        started: TimeInterval? = nil, level: Int = 1, path: String? = nil) -> Subagent {
+    Subagent(id: id, parent: parent, target: target, name: id, status: status, sessionID: nil,
+             replyTo: "owner", hops: 0, currentTask: task, token: nil, created: 0, started: started,
+             level: level, path: path ?? id)
+}
+
+/// Pilot Grok; orbital Audit (working, task, started 125 s ago) with suborbital Audit/Lint
+/// (working, no task, no start time); a seat's crew member Helper (idle).
+private func sampleGraph(now: TimeInterval = 1_000) -> WarpOrbitGraph {
+    let audit = graphAgent("Audit", status: .working, task: "Review the diff", started: now - 125)
+    let lint = graphAgent("Lint", parent: SubagentStore.parentValue(forOrbital: "Audit"), target: "grok",
+                          status: .working, level: 2, path: "Audit/Lint")
+    let helper = graphAgent("Helper", parent: "vibe")
+    let crew = WarpOrbitLayout.crewNodes(groups: [
+        Seats.pilot: [audit],
+        SubagentStore.parentValue(forOrbital: "Audit"): [lint],
+        "vibe": [helper],
+    ])
+    return WarpOrbitGraph(pilot: .init(name: "Grok", working: true, turnStarted: nil), crew: crew, now: now)
+}
+
+private func graphUnwrap<T>(_ value: T?, _ message: String, file: String = #fileID, line: Int = #line) throws -> T {
+    guard let value else { throw CheckFailure(message: "\(message): missing (\(file):\(line))") }
+    return value
+}
+
+let warpGraphChecks: [Check] = [
+    Check(name: "warp core graph: nodes and edges have stable IDs and labels") {
+        let graph = sampleGraph()
+        try expectEqual(graph.nodes.map(\.id), ["pilot", "agent:Audit", "agent:Lint", "agent:Helper"],
+                        "pilot first, then each orbital and its suborbitals")
+        try expectEqual(graph.nodes.map(\.label), ["Grok", "Audit", "Audit/Lint", "Helper"], "every node is labelled")
+        try expectEqual(graph.edges.map(\.id),
+                        ["edge:agent:Audit->pilot", "edge:agent:Lint->agent:Audit", "edge:agent:Helper->pilot"],
+                        "one edge per parent link")
+        try expectEqual(graph.edges.map(\.label),
+                        ["Audit reports to Grok", "Audit/Lint reports to Audit", "Helper reports to Vibe"],
+                        "every edge is labelled")
+        try expectEqual(sampleGraph(now: 9_999).nodes.map(\.id), graph.nodes.map(\.id), "IDs do not move with time")
+        try expectEqual(graph.nodes.map(\.digit), [0, 1, 2, 3], "digit shortcuts follow node order")
+        try expect(graph.nodes.allSatisfy { !$0.accessibilityLabel.isEmpty && $0.accessibilityLabel.contains($0.status) },
+                   "accessibility labels carry status")
+    },
+    Check(name: "warp core graph: status, task and elapsed come from records, unknowns stay explicit") {
+        let graph = sampleGraph()
+        let audit = try graphUnwrap(graph.node("agent:Audit"), "Audit node")
+        try expectEqual(audit.task, "Review the diff", "recorded task")
+        try expectEqual(audit.elapsedText, "2m 05s", "elapsed from the recorded start")
+        let lint = try graphUnwrap(graph.node("agent:Lint"), "Lint node")
+        try expectEqual(lint.task, nil, "no task invented")
+        try expectEqual(lint.taskText, "Unknown (no task recorded)", "missing task is explicit")
+        try expectEqual(lint.elapsedText, "Unknown (no start time recorded)", "missing start is explicit")
+        let pilot = try graphUnwrap(graph.node("pilot"), "pilot node")
+        try expect(pilot.taskText.hasPrefix("Unknown"), "the pilot's note is not tracked, so it says unknown")
+        try expectEqual(pilot.elapsedText, "Unknown (no start time recorded)", "pilot without turn clock")
+        let helper = try graphUnwrap(graph.node("agent:Helper"), "Helper node")
+        try expectEqual(helper.elapsedText, "Not running", "idle agents do not tick")
+        try expectEqual(helper.status, "idle", "status")
+        let empty = WarpOrbitGraph(pilot: .init(name: nil, working: false, turnStarted: nil), crew: [], now: 0)
+        try expectEqual(empty.nodes.map(\.label), ["No pilot"], "an empty core still has a labelled node")
+        try expectEqual(WarpOrbitGraph.elapsedText(working: true, started: 0, now: 3_725), "1h 02m", "hours")
+    },
+    Check(name: "warp core graph: every node reaches its task or Stop within three actions") {
+        let graph = sampleGraph()
+        for node in graph.nodes {
+            let pointer = try graphUnwrap(graph.pointerRoute(to: .task, node: node.id), "\(node.id): pointer route to task")
+            try expect(pointer.count <= 3, "\(node.id): task within three clicks")
+            let keys = try graphUnwrap(graph.keyboardRoute(to: .task, node: node.id), "\(node.id): keyboard route to task")
+            try expect(keys.count <= 3, "\(node.id): task within three keys")
+            if node.canStop {
+                try expect((graph.pointerRoute(to: .stop, node: node.id)?.count ?? 99) <= 3, "\(node.id): Stop within three clicks")
+                try expect((graph.keyboardRoute(to: .stop, node: node.id)?.count ?? 99) <= 3, "\(node.id): Stop within three keys")
+            } else {
+                try expectEqual(graph.pointerRoute(to: .stop, node: node.id), nil, "\(node.id): no Stop when not running")
+                try expect(node.stopUnavailableReason != nil, "\(node.id): disabled Stop says why")
+            }
+        }
+        try expectEqual(graph.handle(WarpOrbitGraph.Key.stop, selected: "agent:Audit").effect, .stop(agentID: "Audit"), "Command-Period stops")
+        try expectEqual(graph.handle(.activate, selected: "agent:Lint").effect, .openTask(agentID: "Lint"), "Return opens task")
+        try expectEqual(graph.handle(.node("agent:Audit"), selected: nil).effect, nil, "a click only selects")
+        try expectEqual(graph.handle(.node("pilot"), selected: nil).effect, .openPilotPicker, "the core still opens the picker")
+        try expectEqual(graph.handle(WarpOrbitGraph.Key.stop, selected: "agent:Helper").effect, nil, "idle agent is not stopped")
+    },
+    Check(name: "warp core graph: keyboard selection cycles, clears and drops vanished nodes") {
+        let graph = sampleGraph()
+        try expectEqual(graph.handle(.next, selected: nil).selected, "pilot", "first Right selects the pilot")
+        try expectEqual(graph.handle(.previous, selected: "pilot").selected, "agent:Helper", "Left wraps")
+        try expectEqual(graph.handle(.next, selected: "agent:Helper").selected, "pilot", "Right wraps")
+        try expectEqual(graph.handle(.digit(2), selected: nil).selected, "agent:Lint", "digit jumps")
+        try expectEqual(graph.handle(.digit(8), selected: "agent:Lint").selected, "agent:Lint", "unused digit keeps selection")
+        try expectEqual(graph.handle(.clear, selected: "agent:Lint").selected, nil, "Escape clears")
+        try expectEqual(graph.resolve("agent:Gone"), nil, "a vanished node is no longer selected")
+        try expectEqual(graph.handle(.activate, selected: "agent:Gone").effect, nil, "no action on a vanished node")
+        let big = WarpOrbitGraph(pilot: .init(name: "Grok", working: false, turnStarted: nil),
+                                 crew: (0..<12).map { OrbitNode(agent: graphAgent("A\($0)"), children: []) }, now: 0)
+        try expectEqual(big.nodes.filter { $0.digit != nil }.count, 10, "0-9 cover the pilot and nine crew")
+        try expect(big.keyboardRoute(to: .task, node: "agent:A11") != nil, "later nodes stay reachable by arrows")
+    },
+]
+
 let warpCoreChecks: [Check] = [
     Check(name: "warp core: overflowing crews get wider rings with every parent link") {
         let nodes = try (0..<20).map { index in

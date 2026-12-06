@@ -17,7 +17,17 @@ struct DeliveryInspectorView: View {
 
     @ObservedObject var model: DeckViewModel
 
+    /// UI-03: receipts belong to the selected Comms note; other sections keep only account usage.
+    private var panels: [InspectorPanel] {
+        DeliveryInspectorLayout.panels(
+            onComms: model.selectedSection == .comms,
+            hasSelectedNote: model.selectedEntry != nil,
+            hasFocusedSeat: model.focusedSeatSnapshot != nil
+        )
+    }
+
     var body: some View {
+        let panels = self.panels
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 AccountUsagePanel(model: model)
@@ -30,17 +40,18 @@ struct DeliveryInspectorView: View {
                             model.refreshAccountUsage()
                         }
                     }
-                Divider().overlay(DeckTheme.subtleBorder)
 
-                if let entry = model.selectedEntry {
+                if panels.contains(.noteReceipts), let entry = model.selectedEntry {
+                    Divider().overlay(DeckTheme.subtleBorder)
                     noteInspectorHeader(entry)
                     Divider().overlay(DeckTheme.subtleBorder)
                     recipientsSection(entry)
-                } else {
+                } else if panels.contains(.noteEmptyState) {
+                    Divider().overlay(DeckTheme.subtleBorder)
                     emptyInspectorState
                 }
 
-                if let seatSnapshot = model.focusedSeatSnapshot {
+                if panels.contains(.seatState), let seatSnapshot = model.focusedSeatSnapshot {
                     Divider().overlay(DeckTheme.subtleBorder)
                     seatDiagnosticCard(seatSnapshot)
                 }
@@ -91,6 +102,20 @@ struct DeliveryInspectorView: View {
                 Text(entry.note.recipientSeats.map { Seats.descriptor(for: $0).displayName }.joined(separator: ", "))
                     .font(.subheadline.weight(.semibold))
                     .lineLimit(2)
+
+                Spacer(minLength: 4)
+
+                // UI-03: copy the selected note from the inspector too.
+                let copied = model.copiedMessageID == entry.id
+                Button {
+                    model.copyMessage(entry.id)
+                } label: {
+                    Label(copied ? "Copied" : "Copy", systemImage: copied ? "checkmark" : "doc.on.doc")
+                        .font(.caption2.weight(.medium))
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(copied ? Color.green : Color.secondary)
+                .help("Copy this message")
             }
 
             VStack(alignment: .leading, spacing: 3) {
@@ -102,6 +127,12 @@ struct DeliveryInspectorView: View {
                 metadataRow(
                     label: "Wake policy",
                     value: entry.note.quiet ? "Quiet FYI (never wakes)" : "Deliver when seat is ready"
+                )
+                metadataRow(
+                    label: "Attachments",
+                    value: entry.note.attachments.isEmpty
+                        ? "None"
+                        : entry.note.attachments.map { "\($0.name) (\($0.sizeText))" }.joined(separator: ", ")
                 )
             }
             .padding(10)
@@ -133,7 +164,7 @@ struct DeliveryInspectorView: View {
 
     private func recipientsSection(_ entry: TimelineEntry) -> some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("RECIPIENT RECEIPTS")
+            Text("DELIVERY HISTORY")
                 .font(.caption2.weight(.semibold))
                 .foregroundStyle(.secondary)
 

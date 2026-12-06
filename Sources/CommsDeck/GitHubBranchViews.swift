@@ -214,11 +214,11 @@ struct PullRequestsList: View {
                         .background(Capsule().fill(Color.gray.opacity(0.3)))
                 }
             }
-            Text("#\(pullRequest.number) · \(pullRequest.author) · \(pullRequest.headRef) → \(pullRequest.baseRef)")
+            Text("#\(pullRequest.number) · \(pullRequest.author.isEmpty ? ReviewFact.unknown : pullRequest.author) · \(pullRequest.headRef) → \(pullRequest.baseRef)")
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
-            Text(review.checks.rawValue)
+            Text(ReviewFact.checks(review.checks) == ReviewFact.unknown ? "Checks: Unknown" : review.checks.rawValue)
                 .font(.caption)
                 .foregroundColor(review.checks == .failing ? .red : .secondary)
         }
@@ -240,14 +240,54 @@ struct PullRequestDetail: View {
             if let review = model.pullRequests.first(where: { $0.id == model.selectedPullRequest }) {
                 detail(review)
             } else {
-                Text("Select a pull request to read it.")
+                // UI-07: separate empty states for nothing to review and nothing selected.
+                Text(emptyText)
                     .font(.callout)
                     .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .padding(24)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
         // UX-03: Merge… opens the approval inspector (`ApprovalInspectorView`), which shows the
         // exact intent and, for SEC-12, the merge's outbound disclosure before any approval exists.
+    }
+
+    private var emptyText: String {
+        if model.isLoadingPullRequests { return "Loading pull requests…" }
+        if model.pullRequestsError != nil { return "Pull requests could not be read, so there is nothing to review." }
+        if model.pullRequests.isEmpty { return "No open pull requests to review." }
+        return "Select a pull request to read it."
+    }
+
+    /// UI-07: base commit, checks, conflict and agent, each the word Unknown when git or GitHub
+    /// has not reported it.
+    private func facts(_ review: PullRequestReview) -> some View {
+        let base = model.pullRequestBaseOIDs[review.id]
+        return Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 3) {
+            GridRow {
+                Text("Base commit").foregroundStyle(.secondary)
+                Text(ReviewFact.commit(base))
+                    .font(.caption.monospaced())
+                    .textSelection(.enabled)
+                    .help(base.map { "\(review.request.baseRef) in this clone is at \($0). It may be behind GitHub until you fetch." }
+                          ?? "Git has no local copy of \(review.request.baseRef), so the base commit is unknown.")
+            }
+            GridRow {
+                Text("Checks").foregroundStyle(.secondary)
+                Text(ReviewFact.checks(review.checks))
+                    .foregroundColor(review.checks == .failing ? .red : .primary)
+            }
+            GridRow {
+                Text("Conflicts").foregroundStyle(.secondary)
+                Text(model.pullRequestConflict(review))
+            }
+            GridRow {
+                Text("Agent").foregroundStyle(.secondary)
+                Text(ReviewFact.agent)
+            }
+        }
+        .font(.caption)
     }
 
     private func detail(_ review: PullRequestReview) -> some View {
@@ -256,7 +296,7 @@ struct PullRequestDetail: View {
             Text("\(pullRequest.title) #\(pullRequest.number)")
                 .font(.title3.weight(.semibold))
                 .textSelection(.enabled)
-            Text("\(pullRequest.author) wants to merge \(pullRequest.headRef) into \(pullRequest.baseRef)")
+            Text("\(pullRequest.author.isEmpty ? ReviewFact.unknown : pullRequest.author) wants to merge \(pullRequest.headRef) into \(pullRequest.baseRef)")
                 .font(.callout)
                 .foregroundStyle(.secondary)
             if let updated = pullRequest.updated {
@@ -264,6 +304,7 @@ struct PullRequestDetail: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
+            facts(review)
             HStack {
                 Button("Open on GitHub") {
                     if let url = URL(string: pullRequest.url) { model.open(url) }

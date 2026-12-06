@@ -311,20 +311,71 @@ struct ChangeDetail: View {
                     if let diff = model.diff {
                         LineCounts(added: diff.addedCount, removed: diff.removedCount)
                     }
+                    navigation
                     Button("Discard…") { model.requestDiscard([change]) }
                         .controlSize(.small)
                 }
                 .padding(.horizontal, 14)
                 .padding(.vertical, 8)
+                facts(change)
+                    .padding(.horizontal, 14)
+                    .padding(.bottom, 8)
                 Divider().overlay(DeckTheme.subtleBorder)
                 GitDiffView(diff: model.diff, emptyText: "There are no line changes to show for this file.")
             } else {
-                Text(model.status?.changes.isEmpty == false ? "Select a file to see its changes." : "Nothing to commit. Edit a file and it appears here.")
+                Text(emptyText)
                     .font(.callout)
                     .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .padding(24)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
+    }
+
+    /// UI-07: no repository read yet, no changes, or changes but none selected.
+    private var emptyText: String {
+        guard let status = model.status else { return "Reading the repository…" }
+        if status.changes.isEmpty { return "No changes to review. Edit a file and it appears here." }
+        return "Select a file to see its changes, or use the arrows to step through them."
+    }
+
+    /// UI-07: previous/next file, with the position in the list.
+    private var navigation: some View {
+        let position = model.selectedChangePosition
+        return HStack(spacing: 4) {
+            Button { model.selectAdjacentChange(-1) } label: { Image(systemName: "chevron.up") }
+                .disabled((position?.index ?? 0) <= 0)
+                .help("Previous file")
+                .accessibilityLabel("Previous file")
+                .keyboardShortcut(.upArrow, modifiers: [.command, .option])
+            if let position {
+                Text("\(position.index + 1) of \(position.count)")
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
+            Button { model.selectAdjacentChange(1) } label: { Image(systemName: "chevron.down") }
+                .disabled(position.map { $0.index + 1 >= $0.count } ?? true)
+                .help("Next file")
+                .accessibilityLabel("Next file")
+                .keyboardShortcut(.downArrow, modifiers: [.command, .option])
+        }
+        .controlSize(.small)
+    }
+
+    /// UI-07: the commit this diff is against (HEAD as git reports it), conflict and agent.
+    private func facts(_ change: GitChange) -> some View {
+        HStack(spacing: 12) {
+            Text("Base \(change.isUntracked ? "none (new file)" : ReviewFact.commit(model.status?.headOID))")
+                .textSelection(.enabled)
+                .help(model.status?.headOID.map { "The diff is against HEAD, \($0)." } ?? "There is no commit yet, so the base is unknown.")
+            Text("Conflict: \(change.isConflicted ? "Conflicted in this checkout" : ReviewFact.unknown)")
+                .foregroundColor(change.isConflicted ? .red : .secondary)
+            Text("Agent: \(ReviewFact.agent)")
+            Spacer()
+        }
+        .font(.caption)
+        .foregroundStyle(.secondary)
     }
 }
 

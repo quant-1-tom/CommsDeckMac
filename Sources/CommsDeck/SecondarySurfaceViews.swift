@@ -129,7 +129,9 @@ struct SecondarySurfaceCenterView: View {
     private var tasksOverview: some View {
         let subagents = taskSubagents
         let stages: [TaskStage] = model.showCompletedTasks ? [.done] : [.todo, .doing]
-        let visibleTasks = model.tasks.filter { stages.contains($0.status) }
+        // Filters return the stored tasks unchanged, so every row action keeps its original ID.
+        let visibleTasks = CommsTaskBoard.filtering(model.tasks, filter: model.taskFilter)
+            .filter { stages.contains($0.status) }
         return VStack(alignment: .leading, spacing: 22) {
             schedulerHeader
 
@@ -139,6 +141,12 @@ struct SecondarySurfaceCenterView: View {
             }
             .pickerStyle(.segmented)
             .labelsHidden()
+
+            taskFilterBar(stages: stages)
+
+            if !model.showCompletedTasks {
+                bulkAssignBar
+            }
 
             if !model.showCompletedTasks && !subagents.isEmpty {
                 VStack(alignment: .leading, spacing: 8) {
@@ -181,7 +189,8 @@ struct SecondarySurfaceCenterView: View {
                         .font(.title2)
                         .foregroundStyle(.secondary)
                         .accessibilityHidden(true)
-                    Text(model.showCompletedTasks ? "No completed tasks" : "No active tasks")
+                    Text(model.taskFilter != CommsTaskFilter() ? "No tasks match the filters"
+                         : model.showCompletedTasks ? "No completed tasks" : "No active tasks")
                         .font(.headline)
                 }
                 .multilineTextAlignment(.center)
@@ -203,6 +212,122 @@ struct SecondarySurfaceCenterView: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    /// Search, holder, and stage filters. They only narrow what is shown.
+    private func taskFilterBar(stages: [TaskStage]) -> some View {
+        HStack(spacing: 8) {
+            TextField("Search ID, title, notes", text: $model.taskFilter.query)
+                .textFieldStyle(.roundedBorder)
+                .accessibilityLabel(Text("Search tasks"))
+            Picker("Holder", selection: $model.taskFilter.holder) {
+                Text("Any holder").tag(String?.none)
+                ForEach(model.taskHolders, id: \.self) { seat in
+                    Text(Seats.descriptor(for: seat).displayName).tag(String?.some(seat))
+                }
+            }
+            .fixedSize()
+            .accessibilityLabel(Text("Filter by holder"))
+            Picker("Status", selection: $model.taskFilter.status) {
+                Text("Any status").tag(TaskStage?.none)
+                ForEach(stages) { stage in
+                    Text(stage.title).tag(TaskStage?.some(stage))
+                }
+            }
+            .fixedSize()
+            .accessibilityLabel(Text("Filter by status"))
+            if model.taskFilter != CommsTaskFilter() {
+                Button("Clear") { model.taskFilter = CommsTaskFilter() }
+                    .buttonStyle(.bordered)
+                    .accessibilityLabel(Text("Clear task filters"))
+            }
+        }
+        .labelsHidden()
+    }
+
+    /// Bulk assign: pick a holder for the ticked tasks, review the exact IDs, then apply.
+    private var bulkAssignBar: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Text(model.bulkSelection.isEmpty ? "Tick tasks to assign them together"
+                     : "\(model.bulkSelection.count) selected")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                Spacer(minLength: 8)
+                Picker("New holder", selection: $model.bulkHolder) {
+                    ForEach(model.taskHolders, id: \.self) { seat in
+                        Text(Seats.descriptor(for: seat).displayName).tag(seat)
+                    }
+                }
+                .labelsHidden()
+                .fixedSize()
+                .accessibilityLabel(Text("New holder for the selected tasks"))
+                Button("Review assign…") { model.reviewBulkAssign() }
+                    .buttonStyle(.bordered)
+                    .disabled(model.bulkSelection.isEmpty)
+                    .help("Show the selected task IDs and the new holder before anything changes")
+            }
+            if let review = model.bulkAssignReview {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(review.summary)
+                        .font(.callout.monospaced())
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                    HStack(spacing: 8) {
+                        Button("Apply") { model.confirmBulkAssign() }
+                            .buttonStyle(.borderedProminent)
+                            .tint(DeckTheme.brandPurple)
+                            .accessibilityLabel(Text("Apply: assign \(review.taskIDs.count) tasks to \(Seats.descriptor(for: review.holder).displayName)"))
+                        Button("Cancel") { model.cancelBulkAssign() }
+                            .buttonStyle(.bordered)
+                    }
+                }
+                .padding(10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(taskCard)
+                .accessibilityElement(children: .contain)
+                .accessibilityLabel(Text("Bulk assign review"))
+            }
+        }
+    }
+
+    /// Prerequisite links on a row: each shows its ID and stage and narrows the board to it.
+    @ViewBuilder
+    private func taskDependencies(_ task: CommsTask) -> some View {
+        let deps = task.dependsOn ?? []
+        let open = Set(CommsTaskBoard.openPrerequisites(of: task, in: model.tasks))
+        if !deps.isEmpty {
+            HStack(spacing: 6) {
+                Text("Depends on")
+                    .font(.caption.bold())
+                ForEach(deps, id: \.self) { id in
+                    let stage = model.tasks.first { $0.id == id }?.status.title ?? "Missing"
+                    Button {
+                        model.taskFilter = CommsTaskFilter(query: id)
+                    } label: {
+                        Label("\(id) · \(stage)", systemImage: open.contains(id) ? "lock" : "checkmark")
+                            .font(.caption)
+                    }
+                    .buttonStyle(.link)
+                    .help("Show \(id) on the board")
+                    .accessibilityLabel(Text("Prerequisite \(id), \(stage)"))
+                }
+            }
+        }
+        if model.editingDependenciesFor == task.id {
+            HStack(spacing: 6) {
+                TextField("Prerequisite IDs, comma-separated", text: $model.dependencyDraft)
+                    .textFieldStyle(.roundedBorder)
+                    .accessibilityLabel(Text("Prerequisite IDs for \(task.title)"))
+                Button("Save") {
+                    model.setTaskDependencies(task.id, from: model.dependencyDraft)
+                    model.editingDependenciesFor = nil
+                }
+                .buttonStyle(.bordered)
+                Button("Cancel") { model.editingDependenciesFor = nil }
+                    .buttonStyle(.bordered)
+            }
+        }
     }
 
     private func taskStageHeading(_ stage: TaskStage, count: Int) -> some View {
@@ -238,8 +363,20 @@ struct SecondarySurfaceCenterView: View {
     /// stage moves belong to the pilot and the board's mutations, so the row only
     /// offers Build (send the brief to the active pilot), Complete, and Delete.
     private func taskRow(_ task: CommsTask) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
+        let openPrerequisites = CommsTaskBoard.openPrerequisites(of: task, in: model.tasks)
+        return VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .firstTextBaseline, spacing: 10) {
+                if task.status != .done {
+                    Toggle(isOn: Binding(
+                        get: { model.bulkSelection.contains(task.id) },
+                        set: { on in
+                            if on { model.bulkSelection.insert(task.id) } else { model.bulkSelection.remove(task.id) }
+                        }
+                    )) { EmptyView() }
+                    .toggleStyle(.checkbox)
+                    .labelsHidden()
+                    .accessibilityLabel(Text("Select \(task.title) for bulk assign"))
+                }
                 Text(task.title)
                     .font(.headline)
                     .fixedSize(horizontal: false, vertical: true)
@@ -268,6 +405,12 @@ struct SecondarySurfaceCenterView: View {
                 taskField("Blockers", task.blockers)
                 taskField("Next step", task.nextStep)
             }
+            Text(task.id)
+                .font(.caption.monospaced())
+                .foregroundStyle(.secondary)
+                .textSelection(.enabled)
+                .accessibilityLabel(Text("Task ID \(task.id)"))
+            taskDependencies(task)
             HStack(spacing: 8) {
                 Button {
                     model.sendTaskBriefToPilot(task)
@@ -276,8 +419,21 @@ struct SecondarySurfaceCenterView: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(DeckTheme.brandPurple)
-                .help("Send this task’s ID and brief to the active pilot")
-                .accessibilityLabel(Text("Build: send the brief for \(task.title) to the pilot"))
+                .disabled(!openPrerequisites.isEmpty)
+                .help(openPrerequisites.isEmpty ? "Send this task’s ID and brief to the active pilot"
+                      : "Blocked until \(openPrerequisites.joined(separator: ", ")) is Completed")
+                .accessibilityLabel(Text(openPrerequisites.isEmpty
+                    ? "Build: send the brief for \(task.title) to the pilot"
+                    : "Build blocked: waiting on \(openPrerequisites.joined(separator: ", "))"))
+
+                if task.status != .done {
+                    Button("Dependencies…") {
+                        model.dependencyDraft = (task.dependsOn ?? []).joined(separator: ", ")
+                        model.editingDependenciesFor = task.id
+                    }
+                    .buttonStyle(.bordered)
+                    .accessibilityLabel(Text("Edit prerequisites for \(task.title)"))
+                }
 
                 Button("Complete") { model.setTaskStatus(task.id, .done) }
                     .buttonStyle(.bordered)

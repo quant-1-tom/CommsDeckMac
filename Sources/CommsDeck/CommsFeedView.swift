@@ -595,6 +595,18 @@ struct CommsFeedView: View {
                 PilotPickerView(model: model, picker: pilotPicker)
             }
 
+            // UI-03: who receives this draft and whether it stays on this Mac, before Send.
+            Label(
+                ComposerDestination.summary(agentName: pilot?.displayName, isPrivate: model.draftPrivate, quiet: model.draftQuiet),
+                systemImage: ComposerDestination.symbol(isPrivate: model.draftPrivate)
+            )
+            .font(.caption2)
+            .foregroundStyle(model.draftPrivate ? Color.indigo : Color.secondary)
+            .lineLimit(1)
+            .truncationMode(.tail)
+            .accessibilityLabel("Destination")
+            .accessibilityValue(ComposerDestination.summary(agentName: pilot?.displayName, isPrivate: model.draftPrivate, quiet: model.draftQuiet))
+
             if pilot == nil {
                 Button("Show Warp Core") {
                     isWarpCoreCollapsed = false
