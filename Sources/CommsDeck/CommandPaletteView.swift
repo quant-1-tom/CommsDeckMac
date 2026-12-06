@@ -24,7 +24,7 @@ struct CommandPaletteItem: Identifiable {
         let sections = DeckSection.allCases.filter { $0 != .system }.map { section in
             CommandPaletteItem(
                 id: "section.\(section.id)",
-                title: "Go to \(section == .comms ? "Warp Core" : section.rawValue)",
+                title: "Go to \(section.title)",
                 symbolName: section.symbolName,
                 run: { model.selectSection(section) }
             )

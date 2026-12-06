@@ -29,11 +29,17 @@ enum DeckSection: String, CaseIterable, Identifiable {
 
     var id: String { rawValue }
 
+    /// The name the owner sees in the sidebar, page title, and command palette.
+    /// `comms` keeps its internal name; its destination is Mission Control, which hosts the Warp Core.
+    var title: String {
+        self == .comms ? "Mission Control" : rawValue
+    }
+
     /// SF Symbol matching the sidebar iconography in the product mockups.
     var symbolName: String {
         switch self {
         case .comms:
-            return "bubble.left.and.bubble.right.fill"
+            return "atom"
         case .tasks:
             return "checkmark.square.fill"
         case .flightLog:

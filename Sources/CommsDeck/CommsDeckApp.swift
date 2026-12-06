@@ -29,7 +29,7 @@ struct CommsDeckApp: App {
     @StateObject private var model = DeckViewModel(mailbox: Mailbox.open())
 
     var body: some Scene {
-        WindowGroup(model.localSessionTitle) {
+        WindowGroup(DeckViewModel.windowTitle) {
             ContentView(model: model)
         }
         .defaultSize(width: 1040, height: 660)
@@ -102,11 +102,21 @@ struct CommsDeckApp: App {
 }
 
 extension DeckViewModel {
+    /// The app name the owner sees in the sidebar and window title.
+    static let appDisplayName = "QUANTSHELL"
+
+    /// Centred in the title bar, for example "QUANTSHELL - Version 0.21.2". The number is the
+    /// bundle's CFBundleShortVersionString, which scripts/make-app.sh copies from the VERSION file.
+    static var windowTitle: String {
+        guard let number = AppVersion.number else { return "\(appDisplayName) - Development build" }
+        return "\(appDisplayName) - Version \(number)"
+    }
+
     /// Counts in-flight turns for built-in agents and sub-agents marked working in the local store.
     /// Idle seats, queued notes, and conversations saved for later resumption contribute zero.
-    var localSessionTitle: String {
+    /// Still tracked, but no longer shown beside the app name.
+    var localSessionCount: Int {
         let workingSubagents = subagentsByParent.values.joined().lazy.filter { $0.status == .working }.count
-        let count = workingSeats.count + workingSubagents
-        return "QUANT [\(count)]"
+        return workingSeats.count + workingSubagents
     }
 }

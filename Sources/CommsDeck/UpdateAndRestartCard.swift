@@ -32,8 +32,6 @@ struct UpdateAndRestartCard: View {
             Text("Updates and restart")
                 .font(.headline)
                 .accessibilityAddTraits(.isHeader)
-            Text(AppVersion.label)
-                .font(.callout.monospacedDigit())
             statusLine
             if !updates.isInstalledApp {
                 Text("Updates replace the app you opened. Open Comms Deck from Applications to install one.")

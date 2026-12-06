@@ -89,8 +89,9 @@ struct CommsFeedView: View {
 
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
-                    Text("Comms")
+                    Text(DeckSection.comms.title)
                         .font(.headline)
+                        .accessibilityAddTraits(.isHeader)
                     if let seatID = model.focusedSeatID {
                         let descriptor = Seats.descriptor(for: seatID)
                         Text("• \(descriptor.displayName)")

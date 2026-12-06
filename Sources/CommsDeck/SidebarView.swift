@@ -2,8 +2,8 @@
 //  SidebarView.swift
 //  CommsDeck
 //
-//  Left column of the three-column macOS shell: the brand header, one navigation
-//  column of destinations, and the app version pinned to the bottom.
+//  Left column of the three-column macOS shell: the brand header and one navigation
+//  column of destinations. The version is shown once, in the window title.
 //
 
 import CommsDeckCore
@@ -28,14 +28,6 @@ struct SidebarView: View {
                 .padding(.top, 14)
                 .padding(.bottom, 10)
             }
-
-            Text(AppVersion.label)
-                .font(.caption2.monospacedDigit())
-                .foregroundStyle(.tertiary)
-                .lineLimit(1)
-                .padding(.horizontal, 18)
-                .padding(.vertical, 10)
-                .frame(maxWidth: .infinity, alignment: .leading)
         }
         .background(DeckTheme.canvasBackground)
         .onReceive(Self.idleTimer) { date in
@@ -56,10 +48,9 @@ struct SidebarView: View {
                     .foregroundStyle(DeckTheme.brandPurple)
             }
             VStack(alignment: .leading, spacing: 2) {
-                Text(verbatim: model.localSessionTitle)
-                    .font(.headline.monospacedDigit())
+                Text(verbatim: DeckViewModel.appDisplayName)
+                    .font(.headline)
                     .lineLimit(1)
-                    .help("Counts active built-in agent turns and working sub-agents on this Mac.")
                 Text("Local AI Agent Team")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
@@ -85,7 +76,7 @@ struct SidebarView: View {
                             .foregroundStyle(isSelected ? DeckTheme.brandPurple : .secondary)
                             .frame(width: 20, alignment: .center)
 
-                        Text(section == .comms ? "Warp Core" : section.rawValue)
+                        Text(section.title)
                             .font(.system(size: 13, weight: isSelected ? .semibold : .regular))
                             .foregroundStyle(isSelected ? Color.primary : Color.primary.opacity(0.82))
                             .lineLimit(1)
@@ -108,6 +99,7 @@ struct SidebarView: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .help("Go to \(section.title)")
                 .accessibilityAddTraits(isSelected ? .isSelected : [])
             }
         }

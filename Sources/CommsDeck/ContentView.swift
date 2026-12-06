@@ -111,6 +111,7 @@ struct ContentView: View {
         }
         .frame(minWidth: 520, idealWidth: 1040, minHeight: 380, idealHeight: 660)
         .background(DeckTheme.canvasBackground)
+        .background(WindowChrome())
         .preferredColorScheme(.dark)
         .sheet(isPresented: Binding(
             get: { model.selectedSubagentID != nil },
@@ -120,6 +121,30 @@ struct ContentView: View {
                 SubagentDetailView(model: model, id: id)
             }
         }
+    }
+}
+
+/// Paints the title bar in the window's own dark canvas colour, with no separator line.
+/// Only the title bar's look changes: the traffic-light buttons, dragging, resizing, and full
+/// screen keep the standard style mask, and the title stays centred by AppKit.
+private struct WindowChrome: NSViewRepresentable {
+
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView()
+        DispatchQueue.main.async { apply(to: view.window) }
+        return view
+    }
+
+    func updateNSView(_ nsView: NSView, context: Context) {
+        DispatchQueue.main.async { apply(to: nsView.window) }
+    }
+
+    private func apply(to window: NSWindow?) {
+        guard let window else { return }
+        window.titlebarAppearsTransparent = true
+        window.titlebarSeparatorStyle = .none
+        window.titleVisibility = .visible
+        window.backgroundColor = NSColor(DeckTheme.canvasBackground)
     }
 }
 
