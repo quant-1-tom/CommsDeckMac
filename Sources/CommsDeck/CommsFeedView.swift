@@ -5,7 +5,7 @@
 //  Center column when "Comms" is selected (Slide 05 — "Know where each note went"):
 //    - Filter bar (Pilot, All, Waiting, Quiet, Local) + optional active seat filter pill
 //    - Chronological message timeline with sender -> recipient badges & live receipt status
-//    - Bottom composer with the elected Pilot route, Quiet / Local toggles, and Send button
+//    - Bottom composer: paperclip, attachments, what-leaves-this-Mac note, message field (Return sends)
 //
 
 import AppKit
@@ -556,56 +556,6 @@ struct CommsFeedView: View {
 
     // MARK: - Bottom Composer ("Compose with intent")
 
-    private var composerRoute: some View {
-        let pilot = model.pilotDescriptor
-        let color = model.pilotAccent
-        return HStack(spacing: 8) {
-            Text("To:")
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.secondary)
-            Button {
-                pilotPicker.open(.composer)
-            } label: {
-                Label(pilot.map { "\($0.displayName) · pilot" } ?? "No pilot",
-                      systemImage: pilot?.symbolName ?? "circle.dashed")
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(color)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 4)
-                    .background(color.opacity(pilot == nil ? 0.06 : 0.24), in: Capsule())
-                    .overlay {
-                        Capsule().strokeBorder(color.opacity(0.8),
-                                               style: StrokeStyle(lineWidth: 1, dash: pilot == nil ? [3, 3] : []))
-                    }
-            }
-            .buttonStyle(.plain)
-            .help("Show Pilot and crew status")
-            .popover(isPresented: pilotPicker.binding(for: .composer), arrowEdge: .top) {
-                PilotPickerView(model: model, picker: pilotPicker)
-            }
-
-            // UI-03: who receives this draft and whether it stays on this Mac, before Send.
-            Label(
-                ComposerDestination.summary(agentName: pilot?.displayName, isPrivate: model.draftPrivate, quiet: model.draftQuiet),
-                systemImage: ComposerDestination.symbol(isPrivate: model.draftPrivate)
-            )
-            .font(.caption2)
-            .foregroundStyle(model.draftPrivate ? Color.indigo : Color.secondary)
-            .lineLimit(1)
-            .truncationMode(.tail)
-            .accessibilityLabel("Destination")
-            .accessibilityValue(ComposerDestination.summary(agentName: pilot?.displayName, isPrivate: model.draftPrivate, quiet: model.draftQuiet))
-
-            if pilot == nil {
-                Button("Show Warp Core") {
-                    pilotPicker.open(.core)
-                }
-                .buttonStyle(.link)
-                .font(.caption)
-            }
-        }
-    }
-
     private var canSendToPilot: Bool {
         model.activePilotSeat != nil && model.canSendDraft
     }
@@ -617,14 +567,12 @@ struct CommsFeedView: View {
 
     private var composerPanel: some View {
         VStack(alignment: .leading, spacing: 9) {
-            composerRoute
-
             if !model.draftAttachments.isEmpty {
                 draftAttachmentsRow
             }
 
-            // SEC-12: what leaves this Mac, shown before the owner presses Send.
-            // Collapsed by default; expanding shows every line, still above Send.
+            // SEC-12: what leaves this Mac, shown before the owner presses Return to send.
+            // Collapsed by default; expanding shows every line, still above the message field.
             if let disclosure = model.draftDisclosure {
                 VStack(alignment: .leading, spacing: 6) {
                     Button {
@@ -651,14 +599,14 @@ struct CommsFeedView: View {
                 }
             }
 
-            // Message input + send button
+            // Message input; Return sends (onSubmit), there is no Send button
             HStack(alignment: .bottom, spacing: 8) {
                 Button {
                     model.chooseDraftAttachments()
                 } label: {
                     Image(systemName: "paperclip")
                         .font(.system(size: 14, weight: .semibold))
-                        .padding(8)
+                        .frame(width: ComposerMetrics.lineHeight, height: ComposerMetrics.lineHeight)
                         .background(
                             RoundedRectangle(cornerRadius: 8, style: .continuous)
                                 .fill(DeckTheme.cardBackground)
@@ -671,7 +619,9 @@ struct CommsFeedView: View {
                 TextField(model.pilotDescriptor.map { "Message \($0.displayName)…" } ?? "Waiting for a pilot…", text: $model.draftText, axis: .vertical)
                     .textFieldStyle(.plain)
                     .lineLimit(1...4)
-                    .padding(9)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 8)
+                    .frame(minHeight: ComposerMetrics.lineHeight)
                     .background(
                         RoundedRectangle(cornerRadius: 8, style: .continuous)
                             .fill(DeckTheme.cardBackground)
@@ -683,46 +633,14 @@ struct CommsFeedView: View {
                     .onSubmit {
                         sendToPilot()
                     }
-
-                Button {
-                    sendToPilot()
-                } label: {
-                    Label("Send", systemImage: "arrow.up.circle.fill")
-                        .font(.subheadline.weight(.semibold))
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 8)
-                        .background(
-                            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                .fill(canSendToPilot ? DeckTheme.brandPurple : DeckTheme.cardBackground)
-                        )
-                        .foregroundStyle(canSendToPilot ? Color.white : Color.secondary)
-                }
-                .buttonStyle(.plain)
-                .disabled(!canSendToPilot)
-                .keyboardShortcut(.defaultAction)
             }
 
-            // Intent options + feedback status
-            HStack(spacing: 14) {
-                Toggle("Quiet (FYI — don't wake)", isOn: $model.draftQuiet)
-                    .toggleStyle(.checkbox)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-
-                Toggle("Private (hold on this Mac, send to no agent)", isOn: $model.draftPrivate)
-                    .toggleStyle(.checkbox)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .help("A private note is stored on this Mac only and is never given to an agent or its provider.")
-
-                Spacer(minLength: 4)
-
-                if !model.statusBanner.isEmpty {
-                    Text(model.statusBanner)
-                        .font(.caption2)
-                        .foregroundStyle(model.statusIsError ? Color.red : Color.secondary)
-                        .lineLimit(1)
-                }
+            // Feedback status
+            if !model.statusBanner.isEmpty {
+                Text(model.statusBanner)
+                    .font(.caption2)
+                    .foregroundStyle(model.statusIsError ? Color.red : Color.secondary)
+                    .lineLimit(1)
             }
         }
         .padding(14)
@@ -731,6 +649,11 @@ struct CommsFeedView: View {
             acceptDroppedFiles(providers)
         }
     }
+}
+
+/// One line of the composer: the message field at one line, and the paperclip beside it.
+private enum ComposerMetrics {
+    static let lineHeight: CGFloat = 34
 }
 
 /// How tall the open Warp Core may be, so a drag always leaves room for the notes and the composer.

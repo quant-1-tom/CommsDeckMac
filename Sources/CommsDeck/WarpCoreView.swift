@@ -5,34 +5,26 @@ struct WarpCoreStrip: View {
     @ObservedObject var model: DeckViewModel
     @ObservedObject var picker: PilotPickerPresentation
 
-    /// The title is a static label: the drawing always stays open.
+    /// No title row: the drawing always stays open, with Hyperdrive inside its window.
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 8) {
-                Text("Warp Core")
-                    .font(.caption.weight(.semibold))
-                    .accessibilityAddTraits(.isHeader)
-                Spacer()
-            }
-            .frame(height: 28)
-
-            HStack(alignment: .top, spacing: 12) {
-                WarpHyperdriveControl(model: model)
-                VStack(spacing: 0) {
-                    WarpCoreReactor(model: model, picker: picker)
-                    if model.warpSelectedNodeID != nil {
-                        WarpSelectionBar(model: model, picker: picker)
-                    }
-                    WarpAgentInspector(model: model, picker: picker)
-                        .padding(.bottom, 8)
+            WarpCoreReactor(model: model, picker: picker)
+                .overlay(alignment: .topLeading) {
+                    WarpHyperdriveControl(model: model)
+                        .padding(10)
                 }
+            if model.warpSelectedNodeID != nil {
+                WarpSelectionBar(model: model, picker: picker)
             }
+            WarpAgentInspector(model: model, picker: picker)
+                .padding(.bottom, 8)
         }
+        .padding(.top, 8)
         .padding(.horizontal, 14)
     }
 }
 
-/// The Hyperdrive button on the left of the Warp Core drawing, off by default, with
+/// The Hyperdrive button in the top-leading corner of the Warp Core drawing, off by default, with
 /// the scheduler status beside it while it is on. It only flips the setting;
 /// sending goes through the same view model route as the Build button.
 private struct WarpHyperdriveControl: View {
@@ -58,7 +50,7 @@ private struct WarpHyperdriveControl: View {
                     .accessibilityLabel(Text("Hyperdrive status: \(model.schedulerStatus)"))
             }
         }
-        .frame(width: 120, alignment: .leading)
+        .frame(maxWidth: 160, alignment: .leading)
     }
 }
 

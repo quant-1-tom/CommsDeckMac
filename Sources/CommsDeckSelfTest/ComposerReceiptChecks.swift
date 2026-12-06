@@ -2,8 +2,8 @@
 //  ComposerReceiptChecks.swift
 //  CommsDeckSelfTest
 //
-//  UI-03: before Send the owner sees the agent destination, attachment preview, the Quiet and
-//  Private switches and Copy; delivery receipts show only for the selected Comms note and never
+//  UI-03: before Send the owner sees the attachment preview, the collapsed note of what
+//  leaves this Mac, and Copy; Return sends (no Send button, To: row or Quiet/Private switches); delivery receipts show only for the selected Comms note and never
 //  on unrelated sections. The layout and wording are driven through `DeliveryInspectorLayout`
 //  and `ComposerDestination` (CommsDeckCore); the view wiring is read as source, so run the
 //  suite from the package root. Each source check fails if a required route is removed.
@@ -61,21 +61,33 @@ let composerReceiptChecks: [Check] = [
                    "private and sent drafts use different icons")
     },
 
-    Check(name: "UI-03: composer keeps destination, attachment preview, Quiet/Private, Send and Copy") {
+    Check(name: "UI-03: composer keeps attachment preview, disclosure, Return-to-send and Copy, without a Send button, To:, Quiet or Private") {
         let feed = try composerSource("Sources/CommsDeck/CommsFeedView.swift")
-        let route = try composerRegion(feed, from: "private var composerRoute", to: "private var canSendToPilot")
-        try requireRoutes(route, ["Text(\"To:\")", "ComposerDestination.summary(", "isPrivate: model.draftPrivate"],
-                          in: "composerRoute")
         let panel = try composerRegion(feed, from: "private var composerPanel", to: "private enum WarpCoreSplit")
         try requireRoutes(panel, [
-            "composerRoute",
             "draftAttachmentsRow",
             "OutboundDisclosureView(disclosure:",
-            "$model.draftQuiet",
-            "$model.draftPrivate",
+            "isDraftDisclosureExpanded",
+            "model.chooseDraftAttachments()",
+            "$model.draftText",
+            ".onSubmit",
             "sendToPilot()",
-            "Label(\"Send\"",
+            ".frame(minHeight: ComposerMetrics.lineHeight)",
         ], in: "composerPanel")
+        for send in ["Label(\"Send\"", "Text(\"Send\")", "Button(\"Send\"", "\"arrow.up.circle.fill\"", ".keyboardShortcut(.defaultAction)"] {
+            try expect(!panel.contains(send), "the composer has no Send button: found \(send)")
+        }
+        for gone in ["composerRoute", "Text(\"To:\")", "$model.draftQuiet", "$model.draftPrivate", "Goes to"] {
+            try expect(!feed.contains(gone), "the composer no longer shows \(gone)")
+        }
+        let warp = try composerSource("Sources/CommsDeck/WarpCoreView.swift")
+        let strip = try composerRegion(warp, from: "struct WarpCoreStrip", to: "private struct WarpHyperdriveControl")
+        try expect(!strip.contains("Text(\"Warp Core\")"), "the Warp Core title row is gone")
+        try expect(!strip.contains("HStack(alignment: .top"), "no outer Hyperdrive column beside the drawing")
+        try requireRoutes(strip, [".overlay(alignment: .topLeading)", "WarpHyperdriveControl(model: model)"],
+                          in: "WarpCoreStrip (Hyperdrive inside the drawing)")
+        try requireRoutes(Substring(warp), ["$model.isSchedulerEnabled", "model.schedulerStatus"],
+                          in: "WarpHyperdriveControl")
         let card = try composerRegion(feed, from: "private func noteCard", to: "private func reasoningHint")
         try requireRoutes(card, ["model.copyMessage(entry.id)", "model.selectedNoteID = entry.id"], in: "noteCard")
         let model = try composerSource("Sources/CommsDeck/DeckViewModel.swift")

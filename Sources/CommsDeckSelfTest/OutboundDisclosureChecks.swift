@@ -177,10 +177,10 @@ let outboundDisclosureChecks: [Check] = [
         let feed = try packageSource("Sources/CommsDeck/CommsFeedView.swift")
         guard let panel = feed.range(of: "private var composerPanel"),
               let shown = feed.range(of: "OutboundDisclosureView(disclosure: disclosure)", range: panel.upperBound..<feed.endIndex),
-              let send = feed.range(of: "Label(\"Send\"", range: panel.upperBound..<feed.endIndex) else {
-            throw CheckFailure(message: "composer must render OutboundDisclosureView alongside Send")
+              let send = feed.range(of: ".onSubmit", range: panel.upperBound..<feed.endIndex) else {
+            throw CheckFailure(message: "composer must render OutboundDisclosureView alongside Return-to-send")
         }
-        try expect(shown.lowerBound < send.lowerBound, "composer disclosure must come before the Send button")
+        try expect(shown.lowerBound < send.lowerBound, "composer disclosure must come before the message field that sends on Return")
         try expect(feed.contains("model.draftDisclosure"), "composer reads the draft disclosure")
 
         let viewModel = try packageSource("Sources/CommsDeck/DeckViewModel.swift")
