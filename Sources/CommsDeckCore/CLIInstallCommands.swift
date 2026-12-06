@@ -25,6 +25,7 @@ public enum CLIInstallCommands {
             + " if [ -x \"$f\" ]; then ln -sf \"$f\" {HOME}/bin/grok; break; fi; done",
         "vibe": "curl -LsSf https://mistral.ai/vibe/install.sh | bash",
         "devin": "curl -fsSL https://cli.devin.ai/install.sh | bash",
+        "gravity": "curl -fsSL https://antigravity.google/cli/install.sh | bash",
     ]
 
     /// The command for `seat`, with the CLI's home folder filled in. Nil when none is known.

@@ -13,11 +13,12 @@ struct WarpCoreStrip: View {
                     WarpHyperdriveControl(model: model)
                         .padding(10)
                 }
-            if model.warpSelectedNodeID != nil {
+            // The pilot's selection bar and inspector open as a popup on the core instead.
+            if let selected = model.warpSelectedNodeID, selected != WarpOrbitGraph.pilotNodeID {
                 WarpSelectionBar(model: model, picker: picker)
+                WarpAgentInspector(model: model, picker: picker)
+                    .padding(.bottom, 8)
             }
-            WarpAgentInspector(model: model, picker: picker)
-                .padding(.bottom, 8)
         }
         .padding(.top, 8)
         .padding(.horizontal, 14)
@@ -159,10 +160,27 @@ private struct WarpCoreReactor: View {
         .accessibilityIdentifier("warp.\(WarpOrbitGraph.pilotNodeID)")
         .accessibilityAddTraits(selected ? .isSelected : [])
         .accessibilityLabel(pilot == nil ? "Choose a pilot" : (node?.accessibilityLabel ?? "Pilot"))
-        .help(pilot.map { "\($0.displayName) is piloting · \(roster) · Click to swap" } ?? "Choose a pilot")
+        .help(pilot.map { "\($0.displayName) is piloting · \(roster) · Click to inspect · Swap Pilot inside" }
+              ?? "Inspect the pilot seat · Swap Pilot inside to choose one")
         .onHover { picker.coreHovered = $0 }
         .onDisappear { picker.coreHovered = false }
+        .popover(isPresented: pilotInspectorBinding, arrowEdge: .bottom) {
+            WarpPilotInspectorPopup(model: model, picker: picker)
+        }
         .position(layout.center)
+    }
+
+    /// The pilot inspector popup is open while the pilot is the Warp Core selection; closing
+    /// it clears that selection.
+    private var pilotInspectorBinding: Binding<Bool> {
+        Binding(
+            get: { model.warpSelectedNodeID == WarpOrbitGraph.pilotNodeID },
+            set: { showing in
+                if !showing, model.warpSelectedNodeID == WarpOrbitGraph.pilotNodeID {
+                    model.warpSelectedNodeID = nil
+                }
+            }
+        )
     }
 
     private func planet(_ body: WarpOrbitLayout.Body, graph: WarpOrbitGraph, spacing: CGFloat, time: TimeInterval) -> some View {
@@ -329,7 +347,14 @@ enum WarpGraphActions {
         switch result.effect {
         case .openTask(let agentID): model.selectedSubagentID = agentID
         case .stop(let agentID): model.stopSubagent(id: agentID)
-        case .openPilotPicker: picker.open(.core)
+        case .openPilotPicker:
+            // Swap Pilot from the pilot popup: close the popup first so only the picker shows.
+            if model.warpSelectedNodeID == WarpOrbitGraph.pilotNodeID {
+                model.warpSelectedNodeID = nil
+                DispatchQueue.main.async { picker.open(.core) }
+            } else {
+                picker.open(.core)
+            }
         case nil: break
         }
     }
@@ -366,6 +391,23 @@ private struct WarpGraphKeys: ViewModifier {
               let digit = Int(press.characters), (0...WarpOrbitGraph.maxDigitShortcut).contains(digit)
         else { return nil }
         return .digit(digit)
+    }
+}
+
+/// The pilot's selection bar (with Swap Pilot) and inspector, shown as a popup anchored to the
+/// pilot core rather than inline under the drawing.
+private struct WarpPilotInspectorPopup: View {
+    @ObservedObject var model: DeckViewModel
+    @ObservedObject var picker: PilotPickerPresentation
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            WarpSelectionBar(model: model, picker: picker)
+            WarpAgentInspector(model: model, picker: picker)
+        }
+        .padding(12)
+        .frame(width: 340)
+        .accessibilityIdentifier("warp.pilotPopup")
     }
 }
 

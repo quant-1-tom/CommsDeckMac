@@ -117,7 +117,11 @@ let warpGraphChecks: [Check] = [
         try expectEqual(graph.handle(WarpOrbitGraph.Key.stop, selected: "agent:Audit").effect, .stop(agentID: "Audit"), "Command-Period stops")
         try expectEqual(graph.handle(.activate, selected: "agent:Lint").effect, .openTask(agentID: "Lint"), "Return opens task")
         try expectEqual(graph.handle(.node("agent:Audit"), selected: nil).effect, nil, "a click only selects")
-        try expectEqual(graph.handle(.node("pilot"), selected: nil).effect, .openPilotPicker, "the core still opens the picker")
+        let pilotClick = graph.handle(.node("pilot"), selected: nil)
+        try expectEqual(pilotClick.selected, "pilot", "a pilot click selects the pilot")
+        try expectEqual(pilotClick.effect, nil, "a pilot click opens the inspector popup, not the picker")
+        try expectEqual(graph.handle(.openTask, selected: "pilot").effect, .openPilotPicker, "Swap Pilot opens the picker")
+        try expectEqual(graph.handle(.activate, selected: "pilot").effect, .openPilotPicker, "Return on the pilot opens the picker")
         try expectEqual(graph.handle(WarpOrbitGraph.Key.stop, selected: "agent:Helper").effect, nil, "idle agent is not stopped")
     },
     Check(name: "warp core graph: keyboard selection cycles, clears and drops vanished nodes") {

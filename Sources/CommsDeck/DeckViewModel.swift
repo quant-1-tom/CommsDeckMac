@@ -1552,10 +1552,7 @@ final class DeckViewModel: ObservableObject {
             )
             draftText = ""
             draftAttachments = []
-            let fileCount = note.attachments.count
-            statusBanner = fileCount == 0
-                ? "Queued for Pilot."
-                : "Queued for Pilot with \(fileCount) file\(fileCount == 1 ? "" : "s")."
+            statusBanner = ""
             statusIsError = false
             refresh()
             selectedNoteID = note.id

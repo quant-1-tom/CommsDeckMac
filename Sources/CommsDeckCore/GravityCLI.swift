@@ -32,13 +32,19 @@ public struct GravityCLI: AgentCLI {
         return GravityCLI(home: CLIInstall.supportFolder("gravity"))
     }
 
+    /// The official installer writes `agy` into `~/.local/bin`. An existing
+    /// `gravity` binary is used only when `agy` is absent. With neither, the
+    /// card shows `~/.local/bin/agy`. `COMMS_DECK_GRAVITY_HOME` still selects
+    /// `bin/gravity` inside that folder for the self-tests.
     public var executableURL: URL {
         if let override = ProcessInfo.processInfo.environment["COMMS_DECK_GRAVITY_HOME"], !override.isEmpty {
             return home.appendingPathComponent("bin/gravity")
         }
-        let installed = CLIInstall.executable(named: "gravity")
-        if FileManager.default.isExecutableFile(atPath: installed.path) { return installed }
-        return home.appendingPathComponent("bin/gravity")
+        let agy = CLIInstall.executable(named: "agy")
+        if FileManager.default.isExecutableFile(atPath: agy.path) { return agy }
+        let gravity = CLIInstall.executable(named: "gravity")
+        if FileManager.default.isExecutableFile(atPath: gravity.path) { return gravity }
+        return FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".local/bin/agy")
     }
 
     public var isInstalled: Bool {

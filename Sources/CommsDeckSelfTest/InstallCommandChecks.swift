@@ -9,6 +9,7 @@ let installCommandChecks: [Check] = [
             "grok": "https://x.ai/",
             "vibe": "https://mistral.ai/",
             "devin": "https://cli.devin.ai/",
+            "gravity": "https://antigravity.google/",
         ]
         try expectEqual(Set(CLIInstallCommands.table.keys), Set(hosts.keys), "install table seats")
         for (seat, template) in CLIInstallCommands.table {
@@ -18,7 +19,12 @@ let installCommandChecks: [Check] = [
             try expect(!template.contains("\n"), "\(seat) is one line")
             try expect(!template.contains("sudo"), "\(seat) never asks for sudo")
         }
-        try expect(CLIInstallCommands.command(for: "gravity", home: URL(fileURLWithPath: "/tmp")) == nil,
+        try expectEqual(
+            CLIInstallCommands.command(for: "gravity", home: URL(fileURLWithPath: "/tmp")),
+            "curl -fsSL https://antigravity.google/cli/install.sh | bash",
+            "gravity is one HTTPS curl line from antigravity.google with no sudo"
+        )
+        try expect(CLIInstallCommands.command(for: "lumo", home: URL(fileURLWithPath: "/tmp")) == nil,
                    "a seat without a known installer has no command")
     },
 

@@ -293,8 +293,9 @@ public struct WarpOrbitGraph: Equatable, Sendable {
         switch click {
         case .node(let id):
             guard let node = node(id) else { return (resolve(selected), nil) }
-            // Clicking the pilot core keeps opening the pilot picker, as before.
-            return (node.id, node.kind == .pilot ? .openPilotPicker : nil)
+            // A click only selects, the pilot included: the view shows the pilot's inspector as a
+            // popup, and its Swap Pilot button (Click.openTask) opens the picker on purpose.
+            return (node.id, nil)
         case .openTask:
             return (resolve(selected), effect(.task, on: resolve(selected)))
         case .stop:
