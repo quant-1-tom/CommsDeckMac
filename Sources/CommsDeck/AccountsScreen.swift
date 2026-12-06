@@ -2,10 +2,11 @@
 //  AccountsScreen.swift
 //  CommsDeck
 //
-//  The Accounts screen: one card per agent that can be connected. Each card shows
-//  install state, sign-in and sign-out, and, for the agents that answer notes, the
-//  switches for what the agent may do and a preview of what it is told. The sign-in
-//  page opens in your own browser; the app never sees your password or token.
+//  The Accounts group on the Settings page: a menu picker of agents and GitHub, and the
+//  selected account's card. Each card shows install state, sign-in and sign-out, and, for
+//  the agents that answer notes, the switches for what the agent may do and a preview of
+//  what it is told. The sign-in page opens in your own browser; the app never sees your
+//  password or token.
 //
 
 import CommsDeckCore
@@ -19,44 +20,62 @@ struct AgentFolder {
     let reset: () -> Void
 }
 
-struct AccountsView: View {
+/// The Accounts group on the Settings page. A menu picker chooses one agent or GitHub,
+/// and only that account's card is shown, styled like the other Settings cards.
+struct AccountsSettingsGroup: View {
 
     let runtimes: [AgentRuntime]
     @ObservedObject var githubAccounts: AccountsModel
     /// Where Grok works. Shown on its card.
     let grokFolder: AgentFolder
 
+    /// The account shown, by seat ID, or `github`. Remembered between launches.
+    @AppStorage("settingsAccountSelection") private var storedSelection = ""
+
+    private static let githubID = "github"
+
+    /// The stored choice when it still names an account here, otherwise the first one.
+    private var selection: Binding<String> {
+        Binding(
+            get: {
+                let ids = runtimes.map(\.seat) + [Self.githubID]
+                return ids.contains(storedSelection) ? storedSelection : (ids.first ?? Self.githubID)
+            },
+            set: { storedSelection = $0 }
+        )
+    }
+
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("Accounts")
-                        .font(.title2.bold())
-                    Text("Connect agents to this Mac. An agent appears in the deck once it is connected.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-
-                QuotaSelectorExplanationView()
-
+        VStack(alignment: .leading, spacing: 12) {
+            Picker("Account", selection: selection) {
                 ForEach(runtimes, id: \.seat) { runtime in
-                    let name = Seats.descriptor(for: runtime.seat).displayName
-                    AgentAccountCard(
-                        name: name,
-                        seat: runtime.seat,
-                        accounts: runtime.accounts,
-                        agent: runtime.turn,
-                        signInNote: Self.signInNote(for: runtime.seat, name: name),
-                        toolsFootnote: Self.toolsFootnote(for: runtime.seat),
-                        workingFolder: runtime.seat == "grok" ? grokFolder : nil,
-                        showsToolSettings: Seats.answeringAgents.contains(runtime.seat),
-                        detail: runtime.seat == "claude" ? Self.claudeCapabilityDetail : { $0.detail }
-                    )
+                    Text(Seats.descriptor(for: runtime.seat).displayName).tag(runtime.seat)
                 }
-
-                GitHubAccountCard(accounts: githubAccounts)
+                Text("GitHub").tag(Self.githubID)
             }
-            .padding(.bottom, 16)
+            .pickerStyle(.menu)
+            .frame(maxWidth: 320)
+            .accessibilityHint("Chooses which account's sign-in and settings are shown.")
+
+            if selection.wrappedValue == Self.githubID {
+                GitHubAccountCard(accounts: githubAccounts)
+            } else if let runtime = runtimes.first(where: { $0.seat == selection.wrappedValue }) {
+                let name = Seats.descriptor(for: runtime.seat).displayName
+                AgentAccountCard(
+                    name: name,
+                    seat: runtime.seat,
+                    accounts: runtime.accounts,
+                    agent: runtime.turn,
+                    signInNote: Self.signInNote(for: runtime.seat, name: name),
+                    toolsFootnote: Self.toolsFootnote(for: runtime.seat),
+                    workingFolder: runtime.seat == "grok" ? grokFolder : nil,
+                    showsToolSettings: Seats.answeringAgents.contains(runtime.seat),
+                    detail: runtime.seat == "claude" ? Self.claudeCapabilityDetail : { $0.detail }
+                )
+                .id(runtime.seat)
+            }
+
+            QuotaSelectorExplanationView()
         }
         .onAppear {
             for runtime in runtimes {
@@ -139,9 +158,6 @@ private struct AgentAccountCard: View {
     /// The folder the agent works in, when it has one to choose.
     var workingFolder: AgentFolder?
 
-    /// Whether the card's settings are open. Remembered per agent between launches.
-    @AppStorage private var isExpanded: Bool
-
     init(
         name: String,
         seat: String,
@@ -162,63 +178,33 @@ private struct AgentAccountCard: View {
         self.showsToolSettings = showsToolSettings
         self.detail = detail
         self.workingFolder = workingFolder
-        _isExpanded = AppStorage(wrappedValue: true, "accountsCardExpanded.\(seat)")
     }
 
-    /// A sign-in in progress always shows, so its link and code are never hidden.
-    private var showsSettings: Bool {
-        if isExpanded { return true }
-        switch accounts.login {
-        case .starting, .awaitingBrowser, .verifying: return true
-        default: return false
-        }
-    }
-
+    /// Styled like the other Settings cards: 14pt padding, full width, a faint rounded fill.
     var body: some View {
-        let accent = DeckTheme.seatColor(seat)
-        return VStack(alignment: .leading, spacing: 14) {
-            Button {
-                withAnimation(.easeInOut(duration: 0.18)) { isExpanded.toggle() }
-            } label: {
-                HStack(spacing: 8) {
-                    Image(systemName: Seats.descriptor(for: seat).symbolName)
-                        .foregroundStyle(accent)
-                    Text(name)
-                        .font(.headline)
-                    Spacer()
-                    statusPill
-                    Image(systemName: "chevron.right")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                        .rotationEffect(.degrees(showsSettings ? 90 : 0))
-                }
-                .contentShape(Rectangle())
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                Image(systemName: Seats.descriptor(for: seat).symbolName)
+                    .foregroundStyle(DeckTheme.seatColor(seat))
+                Text(name)
+                    .font(.headline)
+                    .accessibilityAddTraits(.isHeader)
+                Spacer()
+                statusLabel
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel("\(name) settings")
-            .accessibilityValue(showsSettings ? "expanded" : "collapsed")
-            .accessibilityHint("Shows or hides \(name)'s sign-in and settings")
 
-            if showsSettings {
-                content
+            content
 
-                if let error = accounts.signOutError {
-                    Text(error)
-                        .font(.caption)
-                        .foregroundStyle(.red)
-                }
+            if let error = accounts.signOutError {
+                Text(error)
+                    .font(.caption)
+                    .foregroundStyle(.red)
             }
         }
-        .padding(16)
-        .frame(maxWidth: 520, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .fill(DeckTheme.cardBackground)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .stroke(DeckTheme.subtleBorder, lineWidth: 1)
-        )
+        .buttonStyle(.bordered)
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 10).fill(Color.primary.opacity(0.04)))
     }
 
     /// The body of the card for the current state.
@@ -249,7 +235,7 @@ private struct AgentAccountCard: View {
                 Text("Finish signing in with your browser")
                     .font(.subheadline.weight(.semibold))
                 Text("Open the sign-in page on \(url.host ?? "the web"), sign in with your \(name) account, and come back here. This screen updates by itself.")
-                    .font(.callout)
+                    .font(.caption)
                     .foregroundStyle(.secondary)
                 if let code {
                     VStack(alignment: .leading, spacing: 4) {
@@ -288,7 +274,7 @@ private struct AgentAccountCard: View {
                 .foregroundStyle(.red)
         } else if case .cancelled = accounts.login {
             Text("Sign-in cancelled.")
-                .font(.callout)
+                .font(.caption)
                 .foregroundStyle(.secondary)
         }
 
@@ -329,7 +315,7 @@ private struct AgentAccountCard: View {
         case .signedOut:
             VStack(alignment: .leading, spacing: 10) {
                 Text("Sign in to connect \(name) to this deck.")
-                    .font(.callout)
+                    .font(.caption)
                     .foregroundStyle(.secondary)
                 Button("Sign in to \(name)") { accounts.signIn() }
                     .buttonStyle(.borderedProminent)
@@ -365,7 +351,7 @@ private struct AgentAccountCard: View {
         case .unknown(let reason):
             VStack(alignment: .leading, spacing: 10) {
                 Text(reason)
-                    .font(.callout)
+                    .font(.caption)
                     .foregroundStyle(.secondary)
                 HStack {
                     Button("Check again") { accounts.refresh() }
@@ -566,25 +552,22 @@ private struct AgentAccountCard: View {
         }
     }
 
-    private var statusPill: some View {
+    private var statusLabel: some View {
         let (label, color) = pillContent
         return Text(label)
-            .font(.caption2.weight(.bold))
-            .padding(.horizontal, 9)
-            .padding(.vertical, 4)
-            .background(color.opacity(0.18))
+            .font(.caption.weight(.medium))
             .foregroundStyle(color)
-            .clipShape(Capsule())
+            .accessibilityLabel("\(name) status: \(label)")
     }
 
     private var pillContent: (String, Color) {
-        if accounts.login.isInProgress { return ("SIGNING IN", .orange) }
+        if accounts.login.isInProgress { return ("Signing in", .orange) }
         switch accounts.status {
-        case .none: return ("CHECKING", .secondary)
-        case .cliMissing: return ("NOT INSTALLED", .red)
-        case .signedOut: return ("SIGNED OUT", .secondary)
-        case .signedIn: return ("CONNECTED", .green)
-        case .unknown: return ("UNKNOWN", .orange)
+        case .none: return ("Checking", .secondary)
+        case .cliMissing: return ("Not installed", .red)
+        case .signedOut: return ("Signed out", .secondary)
+        case .signedIn: return ("Connected", .green)
+        case .unknown: return ("Unknown", .orange)
         }
     }
 }

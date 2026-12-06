@@ -813,7 +813,10 @@ final class DeckViewModel: ObservableObject {
     }
 
     /// Currently active top-level section in the left sidebar. Defaults to `.comms` for Milestone 1.
-    @Published var selectedSection: DeckSection = .comms
+    /// Accounts lives inside Settings, so choosing Accounts opens Settings.
+    @Published var selectedSection: DeckSection = .comms {
+        didSet { if selectedSection == .accounts { selectedSection = .settings } }
+    }
 
     /// Bumped when Comms is chosen, so the feed scrolls to the latest note.
     @Published var commsScrollRequest = 0

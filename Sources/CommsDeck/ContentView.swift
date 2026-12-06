@@ -32,7 +32,7 @@ struct ContentView: View {
     @FocusState private var isSidebarFocused: Bool
 
     /// Sources in sidebar order, for Up/Down when the sidebar has keyboard focus.
-    private var sidebarSections: [DeckSection] { DeckSection.allCases.filter { $0 != .system } }
+    private var sidebarSections: [DeckSection] { DeckSection.allCases.filter { $0 != .system && $0 != .accounts } }
 
     private func stepSidebarSection(_ direction: MoveCommandDirection) {
         let sections = sidebarSections

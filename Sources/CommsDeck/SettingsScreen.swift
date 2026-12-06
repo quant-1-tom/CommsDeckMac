@@ -3,7 +3,8 @@
 //  CommsDeck
 //
 //  The Settings source (UI-10): operations settings in labelled groups, each showing its
-//  current status and what pressing it does. Updates and update recovery, backup and
+//  current status and what pressing it does. Accounts (one agent or GitHub at a time,
+//  chosen from a menu), updates and update recovery, backup and
 //  restore (OPS-01), diagnostics and safe mode (OPS-02), retention (OPS-03) and the reply
 //  time limit, then destructive actions last. Every destructive button asks first.
 //
@@ -37,6 +38,12 @@ struct SettingsView: View {
     var onRestoreBackup: (() -> Void)? = nil
     /// Comms Deck's data folder, measured for the reset preview.
     var dataRoot: URL? = nil
+    /// The agents shown in the Accounts group.
+    var runtimes: [AgentRuntime] = []
+    /// GitHub's sign-in, the last choice in the Accounts menu. Nil hides the group.
+    var githubAccounts: AccountsModel? = nil
+    /// Where Grok works, shown on its account card.
+    var grokFolder: AgentFolder? = nil
 
     var body: some View {
         ScrollView {
@@ -45,9 +52,14 @@ struct SettingsView: View {
                     Text("Settings")
                         .font(.title2.bold())
                         .accessibilityAddTraits(.isHeader)
-                    Text("Operations settings, grouped. Each shows its current status and what it does. Destructive actions are last and always ask first.")
+                    Text("Accounts and operations settings, grouped. Choose an agent or GitHub to sign in and set what it may do. Each shows its current status and what it does. Destructive actions are last and always ask first.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
+                }
+
+                if let githubAccounts, let grokFolder {
+                    SettingsGroupHeader(title: "Accounts")
+                    AccountsSettingsGroup(runtimes: runtimes, githubAccounts: githubAccounts, grokFolder: grokFolder)
                 }
 
                 SettingsGroupHeader(title: "Updates and recovery")

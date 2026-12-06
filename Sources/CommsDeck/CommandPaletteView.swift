@@ -18,10 +18,10 @@ struct CommandPaletteItem: Identifiable {
     let symbolName: String
     let run: @MainActor () -> Void
 
-    /// Everything the palette offers. Sections match the sidebar's SOURCES list (System is not in it).
+    /// Everything the palette offers. Sections match the sidebar's SOURCES list (System and Accounts are not in it).
     @MainActor
     static func existingActions(_ model: DeckViewModel) -> [CommandPaletteItem] {
-        let sections = DeckSection.allCases.filter { $0 != .system }.map { section in
+        let sections = DeckSection.allCases.filter { $0 != .system && $0 != .accounts }.map { section in
             CommandPaletteItem(
                 id: "section.\(section.id)",
                 title: "Go to \(section.title)",

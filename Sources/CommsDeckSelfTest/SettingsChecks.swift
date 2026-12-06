@@ -62,6 +62,32 @@ let settingsChecks: [Check] = [
         try expect(screen.contains(".accessibilityAddTraits(.isHeader)"), "group headers are headings for VoiceOver")
     },
 
+    Check(name: "settings: accounts are one menu picker and one selected card, and Accounts opens Settings") {
+        let screen = try settingsSource("Sources/CommsDeck/SettingsScreen.swift")
+        let body = try settingsRegion(screen, from: "struct SettingsView", to: "struct SettingsGroupHeader")
+        try expect(body.contains("Text(\"Settings\")"), "the page keeps its Settings title")
+        let header = try position("SettingsGroupHeader(title: \"Accounts\")", in: body, "group")
+        let group = try position("AccountsSettingsGroup(", in: body, "group")
+        try expect(header < group, "the Accounts group sits under its header")
+        let accounts = try settingsSource("Sources/CommsDeck/AccountsScreen.swift")
+        let picker = try settingsRegion(accounts, from: "struct AccountsSettingsGroup", to: "private static func signInNote")
+        try expect(picker.contains(".pickerStyle(.menu)"), "accounts are chosen from a menu")
+        try expect(picker.contains("Text(\"GitHub\").tag(Self.githubID)"), "GitHub is in the menu")
+        try expect(picker.components(separatedBy: "AgentAccountCard(").count == 2
+                   && picker.components(separatedBy: "GitHubAccountCard(").count == 2,
+                   "one card is built for the selected account")
+        try expect(!accounts.contains("struct AccountsView"), "no separate Accounts page")
+        let card = "RoundedRectangle(cornerRadius: 10).fill(Color.primary.opacity(0.04))"
+        try expect(accounts.contains(card) && accounts.contains(".padding(14)"), "agent card uses the Settings card style")
+        let github = try settingsSource("Sources/CommsDeck/GitHubCard.swift")
+        try expect(github.contains(card) && github.contains(".padding(14)"), "GitHub card uses the Settings card style")
+        let model = try settingsSource("Sources/CommsDeck/DeckViewModel.swift")
+        try expect(model.contains("didSet { if selectedSection == .accounts { selectedSection = .settings } }"),
+                   "a stored Accounts selection opens Settings")
+        let surfaces = try settingsSource("Sources/CommsDeck/SecondarySurfaceViews.swift")
+        try expect(surfaces.contains("case .accounts, .settings:"), "the content routes Accounts to Settings")
+    },
+
     Check(name: "settings: restore and update recovery are reachable from Settings") {
         let surfaces = try settingsSource("Sources/CommsDeck/SecondarySurfaceViews.swift")
         let call = try settingsRegion(surfaces, from: "SettingsView(", to: "case .comms")

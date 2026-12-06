@@ -65,7 +65,7 @@ struct SidebarView: View {
 
     private var navigationSection: some View {
         VStack(alignment: .leading, spacing: 2) {
-            ForEach(DeckSection.allCases.filter { $0 != .system }) { section in
+            ForEach(DeckSection.allCases.filter { $0 != .system && $0 != .accounts }) { section in
                 let isSelected = (model.selectedSection == section && model.focusedSeatID == nil)
                 Button {
                     model.selectSection(section)

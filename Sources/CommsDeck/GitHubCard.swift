@@ -2,7 +2,7 @@
 //  GitHubCard.swift
 //  CommsDeck
 //
-//  The GitHub card on the Accounts screen: install state, sign-in, and sign-out. Sign-in
+//  The GitHub card in the Settings Accounts group: install state, sign-in, and sign-out. Sign-in
 //  opens GitHub in your browser and shows a one-time code to enter there. GitHub's own
 //  command-line tool keeps the token in the macOS keychain. Comms Deck never sees it.
 //
@@ -14,19 +14,7 @@ struct GitHubAccountCard: View {
 
     @ObservedObject var accounts: AccountsModel
 
-    /// Whether the card's contents are open. Remembered between launches.
-    @AppStorage("accountsCardExpanded.github") private var isExpanded = true
-
     private let name = "GitHub"
-
-    /// A sign-in in progress always shows, so its link and code are never hidden.
-    private var showsContents: Bool {
-        if isExpanded { return true }
-        switch accounts.login {
-        case .starting, .awaitingBrowser, .verifying: return true
-        default: return false
-        }
-    }
 
     /// Agents get GitHub through their own switch, so the card says where it is.
     private var agentAccessNote: some View {
@@ -35,52 +23,33 @@ struct GitHubAccountCard: View {
             .foregroundStyle(.secondary)
     }
 
+    /// Styled like the other Settings cards: 14pt padding, full width, a faint rounded fill.
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Button {
-                withAnimation(.easeInOut(duration: 0.18)) { isExpanded.toggle() }
-            } label: {
-                HStack(spacing: 8) {
-                    Image(systemName: "chevron.left.forwardslash.chevron.right")
-                        .foregroundStyle(DeckTheme.brandPurple)
-                    Text(name)
-                        .font(.headline)
-                    Spacer()
-                    statusPill
-                    Image(systemName: "chevron.right")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                        .rotationEffect(.degrees(showsContents ? 90 : 0))
-                }
-                .contentShape(Rectangle())
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                Image(systemName: "chevron.left.forwardslash.chevron.right")
+                    .foregroundStyle(DeckTheme.brandPurple)
+                Text(name)
+                    .font(.headline)
+                    .accessibilityAddTraits(.isHeader)
+                Spacer()
+                statusLabel
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel("\(name) settings")
-            .accessibilityValue(showsContents ? "expanded" : "collapsed")
-            .accessibilityHint("Shows or hides the \(name) sign-in")
 
-            if showsContents {
-                content
+            content
 
-                agentAccessNote
+            agentAccessNote
 
-                if let error = accounts.signOutError {
-                    Text(error)
-                        .font(.caption)
-                        .foregroundStyle(.red)
-                }
+            if let error = accounts.signOutError {
+                Text(error)
+                    .font(.caption)
+                    .foregroundStyle(.red)
             }
         }
-        .padding(16)
-        .frame(maxWidth: 520, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .fill(DeckTheme.cardBackground)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .stroke(DeckTheme.subtleBorder, lineWidth: 1)
-        )
+        .buttonStyle(.bordered)
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 10).fill(Color.primary.opacity(0.04)))
     }
 
     // MARK: - Body for each state
@@ -97,7 +66,7 @@ struct GitHubAccountCard: View {
                 Text("Finish signing in with your browser")
                     .font(.subheadline.weight(.semibold))
                 Text("Open the sign-in page on \(url.host ?? "the web"), enter the code below, and approve the sign-in. This screen updates by itself.")
-                    .font(.callout)
+                    .font(.caption)
                     .foregroundStyle(.secondary)
                 if let code {
                     VStack(alignment: .leading, spacing: 4) {
@@ -135,7 +104,7 @@ struct GitHubAccountCard: View {
                 .foregroundStyle(.red)
         } else if case .cancelled = accounts.login {
             Text("Sign-in cancelled.")
-                .font(.callout)
+                .font(.caption)
                 .foregroundStyle(.secondary)
         }
 
@@ -158,7 +127,7 @@ struct GitHubAccountCard: View {
         case .signedOut:
             VStack(alignment: .leading, spacing: 10) {
                 Text("Sign in so tools on this Mac can work with your GitHub repositories.")
-                    .font(.callout)
+                    .font(.caption)
                     .foregroundStyle(.secondary)
                 Button("Sign in to \(name)") { accounts.signIn() }
                     .buttonStyle(.borderedProminent)
@@ -187,7 +156,7 @@ struct GitHubAccountCard: View {
         case .unknown(let reason):
             VStack(alignment: .leading, spacing: 10) {
                 Text(reason)
-                    .font(.callout)
+                    .font(.caption)
                     .foregroundStyle(.secondary)
                 HStack {
                     Button("Check again") { accounts.refresh() }
@@ -209,25 +178,22 @@ struct GitHubAccountCard: View {
         }
     }
 
-    private var statusPill: some View {
+    private var statusLabel: some View {
         let (label, color) = pillContent
         return Text(label)
-            .font(.caption2.weight(.bold))
-            .padding(.horizontal, 9)
-            .padding(.vertical, 4)
-            .background(color.opacity(0.18))
+            .font(.caption.weight(.medium))
             .foregroundStyle(color)
-            .clipShape(Capsule())
+            .accessibilityLabel("\(name) status: \(label)")
     }
 
     private var pillContent: (String, Color) {
-        if accounts.login.isInProgress { return ("SIGNING IN", .orange) }
+        if accounts.login.isInProgress { return ("Signing in", .orange) }
         switch accounts.status {
-        case .none: return ("CHECKING", .secondary)
-        case .cliMissing: return ("NOT INSTALLED", .red)
-        case .signedOut: return ("SIGNED OUT", .secondary)
-        case .signedIn: return ("CONNECTED", .green)
-        case .unknown: return ("UNKNOWN", .orange)
+        case .none: return ("Checking", .secondary)
+        case .cliMissing: return ("Not installed", .red)
+        case .signedOut: return ("Signed out", .secondary)
+        case .signedIn: return ("Connected", .green)
+        case .unknown: return ("Unknown", .orange)
         }
     }
 }

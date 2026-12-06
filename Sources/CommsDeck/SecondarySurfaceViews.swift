@@ -31,7 +31,7 @@ struct SecondarySurfaceCenterView: View {
                 .buttonStyle(.plain)
                 .help("Toggle Left Sidebar")
 
-                Text(section.rawValue)
+                Text((section == .accounts ? DeckSection.settings : section).rawValue)
                     .font(.headline)
 
                 Spacer()
@@ -65,13 +65,8 @@ struct SecondarySurfaceCenterView: View {
                             flightLogOverview
                         case .system:
                             SystemResourcesView(monitor: model.system)
-                        case .accounts:
-                            AccountsView(
-                                runtimes: model.runtimes,
-                                githubAccounts: model.githubAccounts,
-                                grokFolder: model.grokFolderState()
-                            )
-                        case .settings:
+                        case .accounts, .settings:
+                            // Accounts lives inside Settings; a stored Accounts selection opens Settings.
                             SettingsView(
                                 updates: model.updates,
                                 onRestart: { model.restartComms() },
@@ -84,7 +79,10 @@ struct SecondarySurfaceCenterView: View {
                                 onSetReplyTimeLimit: { model.setReplyTimeLimit($0) },
                                 onBackUp: { model.backUpNow() },
                                 onRestoreBackup: { model.restoreFromBackup() },
-                                dataRoot: URL(fileURLWithPath: model.mailboxPath, isDirectory: true)
+                                dataRoot: URL(fileURLWithPath: model.mailboxPath, isDirectory: true),
+                                runtimes: model.runtimes,
+                                githubAccounts: model.githubAccounts,
+                                grokFolder: model.grokFolderState()
                             )
                         case .comms, .github, .memory:
                             EmptyView()
