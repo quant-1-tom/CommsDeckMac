@@ -6,6 +6,8 @@ struct WarpCoreStrip: View {
     @ObservedObject var picker: PilotPickerPresentation
 
     /// No title row: the drawing always stays open, with Hyperdrive inside its window.
+    /// Nothing is drawn under it: the selection bar and inspector open as a popup on the
+    /// selected node (the pilot core or the clicked orbital) instead.
     var body: some View {
         VStack(spacing: 0) {
             WarpCoreReactor(model: model, picker: picker)
@@ -13,12 +15,6 @@ struct WarpCoreStrip: View {
                     WarpHyperdriveControl(model: model)
                         .padding(10)
                 }
-            // The pilot's selection bar and inspector open as a popup on the core instead.
-            if let selected = model.warpSelectedNodeID, selected != WarpOrbitGraph.pilotNodeID {
-                WarpSelectionBar(model: model, picker: picker)
-                WarpAgentInspector(model: model, picker: picker)
-                    .padding(.bottom, 8)
-            }
         }
         .padding(.top, 8)
         .padding(.horizontal, 14)
@@ -241,7 +237,7 @@ private struct WarpCoreReactor: View {
         .accessibilityAddTraits(selected ? .isSelected : [])
         .accessibilityLabel(node?.accessibilityLabel ?? agentSummary(agent, parent: parentName))
         .accessibilityCustomContent("Link", graph.parentEdge(of: nodeID)?.label ?? "None")
-        .help(agentHelp(agent, parent: parentName) + "\nClick to select · Open Task or Stop below")
+        .help(agentHelp(agent, parent: parentName) + "\nClick to inspect · Open Task or Stop inside")
         .onHover { hovering in
             if hovering { hover.bodyID = body.id }
             else if hover.bodyID == body.id { hover.bodyID = nil }
@@ -249,7 +245,23 @@ private struct WarpCoreReactor: View {
         .onDisappear {
             if hover.bodyID == body.id { hover.bodyID = nil }
         }
+        .popover(isPresented: orbitalInspectorBinding(nodeID), arrowEdge: .bottom) {
+            WarpOrbitalInspectorPopup(model: model, picker: picker)
+        }
         .position(body.center)
+    }
+
+    /// An orbital's inspector popup is open while that orbital is the Warp Core selection;
+    /// closing it clears that selection (the same rule as the pilot popup).
+    private func orbitalInspectorBinding(_ nodeID: String) -> Binding<Bool> {
+        Binding(
+            get: { model.warpSelectedNodeID == nodeID },
+            set: { showing in
+                if !showing, model.warpSelectedNodeID == nodeID {
+                    model.warpSelectedNodeID = nil
+                }
+            }
+        )
     }
 
     @ViewBuilder private func selectionRing(selected: Bool, radius: CGFloat) -> some View {
@@ -408,6 +420,23 @@ private struct WarpPilotInspectorPopup: View {
         .padding(12)
         .frame(width: 340)
         .accessibilityIdentifier("warp.pilotPopup")
+    }
+}
+
+/// An orbital's selection bar (Open Task, Stop) and inspector, shown as a popup anchored to the
+/// clicked orbital, following the pilot popup's pattern.
+private struct WarpOrbitalInspectorPopup: View {
+    @ObservedObject var model: DeckViewModel
+    @ObservedObject var picker: PilotPickerPresentation
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            WarpSelectionBar(model: model, picker: picker)
+            WarpAgentInspector(model: model, picker: picker)
+        }
+        .padding(12)
+        .frame(width: 340)
+        .accessibilityIdentifier("warp.orbitalPopup")
     }
 }
 
