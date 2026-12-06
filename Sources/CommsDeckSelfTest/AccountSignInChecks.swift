@@ -367,9 +367,11 @@ let accountSignInChecks: [Check] = [
 
     Check(name: "sign-in commands: device page for gravity, setup for vibe, browser for devin") {
         try expectEqual(VibeCLI(home: URL(fileURLWithPath: "/tmp/v"), executableURL: URL(fileURLWithPath: "/tmp/v/bin/vibe")).loginArguments, ["--setup"], "vibe setup")
-        let gravity = GravityCLI(home: URL(fileURLWithPath: "/tmp/g")).loginArguments
+        let gravity = GravityCLI.loginArguments(for: URL(fileURLWithPath: "/tmp/g/bin/gravity"))
         try expect(gravity.contains("login") && gravity.contains("--no-browser"), "gravity device page: \(gravity)")
         try expect(!gravity.contains("--token"), "gravity never prints a token")
+        let agy = GravityCLI.loginArguments(for: URL(fileURLWithPath: "/tmp/g/.local/bin/agy"))
+        try expectEqual(agy, [], "agy has no login subcommand; it signs in when started with no arguments")
         let devin = DevinCLI(home: URL(fileURLWithPath: "/tmp/d")).loginArguments
         try expectEqual(devin, ["auth", "login"], "devin browser login")
         try expect(!devin.contains("--force-manual-token-flow"), "devin never asks this app for a token")

@@ -105,9 +105,6 @@ struct CommsFeedView: View {
                             .foregroundStyle(DeckTheme.color(for: descriptor.accent))
                     }
                 }
-                Text("Chronological local relay • \(model.filteredEntries.count) note(s)")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
             }
 
             Spacer(minLength: 8)

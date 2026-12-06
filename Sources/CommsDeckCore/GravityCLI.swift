@@ -51,7 +51,21 @@ public struct GravityCLI: AgentCLI {
         FileManager.default.isExecutableFile(atPath: executableURL.path)
     }
 
-    public var loginArguments: [String] { ["login", "--no-browser"] }
+    /// `agy` has no `login` subcommand and answers "unknown subcommand: login".
+    /// It signs in when it is started with no arguments in a terminal, so the
+    /// sign-in for `agy` passes nothing and runs in a terminal. An older
+    /// `gravity` binary keeps `login --no-browser`.
+    public var loginArguments: [String] { Self.loginArguments(for: executableURL) }
+
+    public var loginNeedsTerminal: Bool { Self.isAgy(executableURL) }
+
+    public static func loginArguments(for executable: URL) -> [String] {
+        isAgy(executable) ? [] : ["login", "--no-browser"]
+    }
+
+    static func isAgy(_ executable: URL) -> Bool {
+        executable.lastPathComponent == "agy"
+    }
 
     public func makeProcess(arguments: [String], extraEnvironment: [String: String]) -> Process {
         let process = Process()
