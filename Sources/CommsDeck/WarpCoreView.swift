@@ -27,9 +27,9 @@ struct WarpCoreStrip: View {
 
             if !isCollapsed {
                 WarpCoreReactor(model: model, picker: picker)
-                WarpSelectionBar(model: model, picker: picker)
-                    .padding(.top, 6)
-                    .padding(.bottom, 8)
+                if model.warpSelectedNodeID != nil {
+                    WarpSelectionBar(model: model, picker: picker)
+                }
                 WarpAgentInspector(model: model, picker: picker)
                     .padding(.bottom, 8)
             }
@@ -355,6 +355,7 @@ private struct WarpGraphKeys: ViewModifier {
 
 /// What the selected node is and what can be done with it: status, task, elapsed time,
 /// its link, and Open Task / Stop buttons. Unknown values are shown as unknown.
+/// Nothing is drawn, and no padding is taken, while no node is selected.
 private struct WarpSelectionBar: View {
     @ObservedObject var model: DeckViewModel
     @ObservedObject var picker: PilotPickerPresentation
@@ -362,15 +363,8 @@ private struct WarpSelectionBar: View {
     var body: some View {
         TimelineView(.periodic(from: .now, by: 1)) { timeline in
             let graph = model.warpOrbitGraph(now: timeline.date)
-            let node = graph.node(graph.resolve(model.warpSelectedNodeID))
-            HStack(alignment: .top, spacing: 8) {
-                Button { send(.previous, graph) } label: { Image(systemName: "chevron.left") }
-                    .accessibilityLabel("Select previous node")
-                    .help("Previous node (Left Arrow)")
-                Button { send(.next, graph) } label: { Image(systemName: "chevron.right") }
-                    .accessibilityLabel("Select next node")
-                    .help("Next node (Right Arrow)")
-                if let node {
+            if let node = graph.node(graph.resolve(model.warpSelectedNodeID)) {
+                HStack(alignment: .top, spacing: 8) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("\(node.label) · \(node.role) · \(node.status)")
                             .font(.caption.weight(.semibold))
@@ -398,13 +392,11 @@ private struct WarpSelectionBar: View {
                     Button { send(.clear, graph) } label: { Image(systemName: "xmark") }
                         .buttonStyle(.borderless)
                         .accessibilityLabel("Clear selection")
-                } else {
-                    Text("Select a node to see its status, task and elapsed time. With the graph focused: arrows move, 0–9 pick, Return opens the task, ⌘. stops.")
-                        .font(.caption2).foregroundStyle(.secondary)
-                    Spacer(minLength: 0)
                 }
+                .controlSize(.small)
+                .padding(.top, 6)
+                .padding(.bottom, 8)
             }
-            .controlSize(.small)
         }
     }
 

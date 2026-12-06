@@ -21,6 +21,15 @@ struct CommsFeedView: View {
     /// Height of the open Warp Core, including its title row. Remembered across launches.
     @AppStorage("warpCoreHeight") private var warpCoreHeight = WarpCoreSplit.standard
     @GestureState private var warpResizeOffset: CGFloat = 0
+    /// Composer's "what leaves this Mac" disclosure. Collapsed by default. (An object rather
+    /// than `@State`, which needs the SwiftUI macro plugin this package does not build with.)
+    @StateObject private var draftDisclosure = DraftDisclosureState()
+
+    private final class DraftDisclosureState: ObservableObject {
+        @Published var isExpanded = false
+    }
+
+    private var isDraftDisclosureExpanded: Bool { draftDisclosure.isExpanded }
 
     /// A marker after the last note, so the feed can open at the bottom.
     static let feedEndID = "comms-feed-end"
@@ -62,7 +71,7 @@ struct CommsFeedView: View {
         }
     }
 
-    // MARK: - Top Filter Bar
+    // MARK: - Header
 
     private var feedHeader: some View {
         HStack(spacing: 10) {
@@ -96,26 +105,6 @@ struct CommsFeedView: View {
 
             Spacer(minLength: 8)
 
-            HStack(spacing: 4) {
-                ForEach(CommsFilter.allCases) { filter in
-                    let active = (model.commsFilter == filter)
-                    Button {
-                        model.commsFilter = filter
-                    } label: {
-                        Text(filter.rawValue)
-                            .font(.caption.weight(active ? .semibold : .regular))
-                            .padding(.horizontal, 9)
-                            .padding(.vertical, 4)
-                            .background(
-                                Capsule()
-                                    .fill(active ? DeckTheme.brandPurple : DeckTheme.cardBackground)
-                            )
-                            .foregroundStyle(active ? Color.white : Color.secondary)
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-
             Button {
                 model.isInspectorVisible.toggle()
             } label: {
@@ -135,14 +124,7 @@ struct CommsFeedView: View {
     // MARK: - Chronological Message Feed
 
     private func showsProgress(for seat: String) -> Bool {
-        switch model.commsFilter {
-        case .pilot:
-            return seat == model.activePilotSeat
-        case .all:
-            return model.focusedSeatID == nil || model.focusedSeatID == seat
-        case .waiting, .quiet, .localOnly:
-            return false
-        }
+        model.focusedSeatID == nil || model.focusedSeatID == seat
     }
 
     @ViewBuilder
@@ -636,8 +618,31 @@ struct CommsFeedView: View {
             }
 
             // SEC-12: what leaves this Mac, shown before the owner presses Send.
+            // Collapsed by default; expanding shows every line, still above Send.
             if let disclosure = model.draftDisclosure {
-                OutboundDisclosureView(disclosure: disclosure)
+                VStack(alignment: .leading, spacing: 6) {
+                    Button {
+                        withAnimation(.easeOut(duration: 0.15)) { draftDisclosure.isExpanded.toggle() }
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: isDraftDisclosureExpanded ? "chevron.down" : "chevron.right")
+                                .font(.system(size: 9, weight: .semibold))
+                                .frame(width: 10)
+                            Label(disclosure.headline, systemImage: disclosure.lines(.cloudInference).isEmpty ? "lock.fill" : "icloud.and.arrow.up")
+                                .font(.caption.weight(.semibold))
+                        }
+                        .foregroundStyle(disclosure.lines(.cloudInference).isEmpty ? Color.secondary : Color.orange)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help(isDraftDisclosureExpanded ? "Hide what leaves this Mac" : "Show what leaves this Mac")
+                    .accessibilityLabel("What leaves this Mac")
+                    .accessibilityValue(isDraftDisclosureExpanded ? "Expanded" : "Collapsed")
+
+                    if isDraftDisclosureExpanded {
+                        OutboundDisclosureView(disclosure: disclosure)
+                    }
+                }
             }
 
             // Message input + send button

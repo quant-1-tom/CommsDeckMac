@@ -222,13 +222,14 @@ let accountUsageChecks: [Check] = [
         try expectEqual(card.blockedPermission, nil as String?, "no blocked permission on the stored usage")
     },
 
-    Check(name: "usage console: the view is read-only and wired into the inspector") {
+    Check(name: "usage console: the view is read-only; the inspector shows Account Usage, not the console") {
         let root = URL(fileURLWithPath: FileManager.default.currentDirectoryPath, isDirectory: true)
         let view = try String(
             contentsOf: root.appendingPathComponent("Sources/CommsDeck/CapabilityConsoleView.swift"), encoding: .utf8)
         let inspector = try String(
             contentsOf: root.appendingPathComponent("Sources/CommsDeck/DeliveryInspectorView.swift"), encoding: .utf8)
-        try expect(inspector.contains("CapabilityConsoleView(model: model)"), "the inspector shows the console")
+        try expect(inspector.contains("AccountUsagePanel(model: model)"), "the inspector shows Account Usage")
+        try expect(!inspector.contains("CapabilityConsoleView"), "the inspector no longer shows the capability console")
         // The console reads the stored usage; it must carry no control that changes a limit.
         for marker in ["refreshAccountUsage(force:", "setUsage", "raiseLimit", "Slider", "Stepper", "TextField", "Toggle"] {
             try expect(!view.contains(marker), "CapabilityConsoleView.swift must not contain \(marker)")

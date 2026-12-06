@@ -52,17 +52,6 @@ enum DeckSection: String, CaseIterable, Identifiable {
     }
 }
 
-/// Filter tabs atop the Comms chronological feed.
-enum CommsFilter: String, CaseIterable, Identifiable {
-    case pilot = "Pilot"
-    case all = "All"
-    case waiting = "Waiting"
-    case quiet = "Quiet"
-    case localOnly = "Local"
-
-    var id: String { rawValue }
-}
-
 /// One agent row following the pointer. The list stays in `originIDs` until the drag settles.
 struct AgentDrag: Equatable {
     let seatID: String
@@ -833,11 +822,7 @@ final class DeckViewModel: ObservableObject {
     }
 
     /// Optional seat filter when the owner clicks an agent in the left sidebar (`nil` shows all seats).
-    @Published var focusedSeatID: String? = nil {
-        didSet {
-            if focusedSeatID != nil, commsFilter == .pilot { commsFilter = .all }
-        }
-    }
+    @Published var focusedSeatID: String? = nil
 
     /// Planet under the pointer on the Warp Core, if any.
     @Published var hoveredWarpSeatID: String?
@@ -849,13 +834,6 @@ final class DeckViewModel: ObservableObject {
     }
 
     // MARK: - Comms Feed & Inspector State
-
-    /// Active filter pill in the Comms header.
-    @Published var commsFilter: CommsFilter = .pilot {
-        didSet {
-            if commsFilter == .pilot, focusedSeatID != nil { focusedSeatID = nil }
-        }
-    }
 
     /// Chronological entries loaded from `Mailbox`.
     @Published private(set) var entries: [TimelineEntry] = []
@@ -1107,27 +1085,11 @@ final class DeckViewModel: ObservableObject {
         seatSnapshots.filter { $0.state.presence == .active || $0.state.presence == .idle }.count
     }
 
-    /// Filtered chronological entries shown in the center Comms feed.
+    /// Chronological entries shown in the center Comms feed: every note, narrowed only by `focusedSeatID`.
     var filteredEntries: [TimelineEntry] {
-        entries.filter { entry in
-            if let seat = focusedSeatID {
-                let involvesSeat = (entry.note.from == seat) || entry.note.recipientSeats.contains(seat)
-                if !involvesSeat { return false }
-            }
-            switch commsFilter {
-            case .pilot:
-                let note = entry.note
-                if note.from == Seats.owner { return note.to == Seats.pilot }
-                return note.to == Seats.owner && note.via == Seats.pilot
-            case .all:
-                return true
-            case .waiting:
-                return !entry.report.isFullyDelivered
-            case .quiet:
-                return entry.note.quiet
-            case .localOnly:
-                return entry.note.isPrivate
-            }
+        guard let seat = focusedSeatID else { return entries }
+        return entries.filter { entry in
+            entry.note.from == seat || entry.note.recipientSeats.contains(seat)
         }
     }
 
