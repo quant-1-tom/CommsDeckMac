@@ -17,7 +17,6 @@ struct CommsFeedView: View {
 
     @ObservedObject var model: DeckViewModel
     @StateObject private var pilotPicker = PilotPickerPresentation()
-    @AppStorage("warpStripCollapsed") private var isWarpCoreCollapsed = false
     /// Height of the open Warp Core, including its title row. Remembered across launches.
     @AppStorage("warpCoreHeight") private var warpCoreHeight = WarpCoreSplit.standard
     @GestureState private var warpResizeOffset: CGFloat = 0
@@ -41,34 +40,74 @@ struct CommsFeedView: View {
             VStack(spacing: 0) {
                 feedHeader
                 Divider().overlay(DeckTheme.subtleBorder)
-                WarpCoreStrip(model: model, picker: pilotPicker, isCollapsed: $isWarpCoreCollapsed)
-                    .frame(maxWidth: .infinity, maxHeight: isWarpCoreCollapsed ? nil : shown, alignment: .top)
-                    .frame(height: isWarpCoreCollapsed ? nil : shown)
-                if isWarpCoreCollapsed {
-                    Divider().overlay(DeckTheme.subtleBorder)
-                } else {
-                    WarpCoreSplitter()
-                        .gesture(
-                            DragGesture(minimumDistance: 1, coordinateSpace: .global)
-                                .updating($warpResizeOffset) { value, offset, _ in
-                                    offset = value.translation.height
-                                }
-                                .onEnded { value in
-                                    warpCoreHeight = WarpCoreSplit.shownHeight(
-                                        stored: restingHeight + value.translation.height,
-                                        in: proxy.size.height
-                                    )
-                                }
-                        )
-                }
-                timelineBody
+                WarpCoreStrip(model: model, picker: pilotPicker)
+                    .frame(maxWidth: .infinity, maxHeight: shown, alignment: .top)
+                    .frame(height: shown)
+                WarpCoreSplitter()
+                    .gesture(
+                        DragGesture(minimumDistance: 1, coordinateSpace: .global)
+                            .updating($warpResizeOffset) { value, offset, _ in
+                                offset = value.translation.height
+                            }
+                            .onEnded { value in
+                                warpCoreHeight = WarpCoreSplit.shownHeight(
+                                    stored: restingHeight + value.translation.height,
+                                    in: proxy.size.height
+                                )
+                            }
+                    )
+                missionCenter(width: proxy.size.width)
                     .frame(minHeight: WarpCoreSplit.minimumFeed, maxHeight: .infinity)
-                Divider().overlay(DeckTheme.subtleBorder)
-                composerPanel
             }
             .frame(width: proxy.size.width, height: proxy.size.height, alignment: .top)
             .background(DeckTheme.canvasBackground)
         }
+    }
+
+    // MARK: - Mission Control center
+
+    /// Under the Warp Core: chat on the left, the task board on the right. Below
+    /// `MissionSplit.sideBySideWidth` of center width, chat stacks above the board.
+    @ViewBuilder
+    private func missionCenter(width: CGFloat) -> some View {
+        if width >= MissionSplit.sideBySideWidth {
+            HStack(spacing: 0) {
+                chatColumn
+                    .frame(minWidth: MissionSplit.minimumChat, maxWidth: .infinity)
+                Divider().overlay(DeckTheme.subtleBorder)
+                missionTaskBoard
+                    .frame(width: MissionSplit.boardWidth(for: width))
+            }
+        } else {
+            VStack(spacing: 0) {
+                chatColumn
+                    .frame(maxHeight: .infinity)
+                Divider().overlay(DeckTheme.subtleBorder)
+                missionTaskBoard
+                    .frame(maxHeight: .infinity)
+            }
+        }
+    }
+
+    /// The chat timeline with its composer under it.
+    private var chatColumn: some View {
+        VStack(spacing: 0) {
+            timelineBody
+                .frame(minHeight: WarpCoreSplit.minimumFeed, maxHeight: .infinity)
+            Divider().overlay(DeckTheme.subtleBorder)
+            composerPanel
+        }
+    }
+
+    /// The same task board the Tasks destination shows.
+    private var missionTaskBoard: some View {
+        ScrollView {
+            TaskBoardView(model: model)
+                .padding(16)
+        }
+        .background(DeckTheme.canvasBackground)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(Text("Task board"))
     }
 
     // MARK: - Header
@@ -592,7 +631,6 @@ struct CommsFeedView: View {
 
             if pilot == nil {
                 Button("Show Warp Core") {
-                    isWarpCoreCollapsed = false
                     pilotPicker.open(.core)
                 }
                 .buttonStyle(.link)
@@ -739,6 +777,17 @@ private enum WarpCoreSplit {
     static func shownHeight(stored: CGFloat, in available: CGFloat) -> CGFloat {
         let upper = max(minimum, available - reserved)
         return min(max(stored, minimum), upper)
+    }
+}
+
+/// Mission Control's center split under the Warp Core: chat beside the task board when wide enough.
+private enum MissionSplit {
+    /// Below this center width, chat stacks above the board.
+    static let sideBySideWidth: CGFloat = 720
+    static let minimumChat: CGFloat = 360
+
+    static func boardWidth(for width: CGFloat) -> CGFloat {
+        min(max(width * 0.42, 320), 520)
     }
 }
 

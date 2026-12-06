@@ -4,37 +4,61 @@ import SwiftUI
 struct WarpCoreStrip: View {
     @ObservedObject var model: DeckViewModel
     @ObservedObject var picker: PilotPickerPresentation
-    @Binding var isCollapsed: Bool
 
+    /// The title is a static label: the drawing always stays open.
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 8) {
-                Button {
-                    if picker.anchor == .core { picker.anchor = nil }
-                    isCollapsed.toggle()
-                } label: {
-                    Image(systemName: isCollapsed ? "chevron.right" : "chevron.down")
-                        .font(.caption.weight(.semibold))
-                        .frame(width: 24, height: 24)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(isCollapsed ? "Expand Warp Core" : "Collapse Warp Core")
-                Text("Warp Core").font(.caption.weight(.semibold))
+                Text("Warp Core")
+                    .font(.caption.weight(.semibold))
+                    .accessibilityAddTraits(.isHeader)
                 Spacer()
             }
             .frame(height: 28)
 
-            if !isCollapsed {
-                WarpCoreReactor(model: model, picker: picker)
-                if model.warpSelectedNodeID != nil {
-                    WarpSelectionBar(model: model, picker: picker)
+            HStack(alignment: .top, spacing: 12) {
+                WarpHyperdriveControl(model: model)
+                VStack(spacing: 0) {
+                    WarpCoreReactor(model: model, picker: picker)
+                    if model.warpSelectedNodeID != nil {
+                        WarpSelectionBar(model: model, picker: picker)
+                    }
+                    WarpAgentInspector(model: model, picker: picker)
+                        .padding(.bottom, 8)
                 }
-                WarpAgentInspector(model: model, picker: picker)
-                    .padding(.bottom, 8)
             }
         }
         .padding(.horizontal, 14)
+    }
+}
+
+/// The Hyperdrive button on the left of the Warp Core drawing, off by default, with
+/// the scheduler status beside it while it is on. It only flips the setting;
+/// sending goes through the same view model route as the Build button.
+private struct WarpHyperdriveControl: View {
+    @ObservedObject var model: DeckViewModel
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Toggle(isOn: $model.isSchedulerEnabled) {
+                Label("Hyperdrive", systemImage: "bolt.fill")
+                    .font(.caption.weight(.semibold))
+            }
+            .toggleStyle(.button)
+            .tint(DeckTheme.brandPurple)
+            .help("Automatically offer the next To do tasks to the pilot in one message whenever the deck has been idle for a few seconds")
+            .accessibilityLabel(Text("Hyperdrive: automatically offer the next To do tasks to the pilot when idle"))
+            .accessibilityValue(Text(model.isSchedulerEnabled ? "On" : "Off"))
+            if model.isSchedulerEnabled, !model.schedulerStatus.isEmpty {
+                Text(model.schedulerStatus)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .help("What Hyperdrive is doing right now")
+                    .accessibilityLabel(Text("Hyperdrive status: \(model.schedulerStatus)"))
+            }
+        }
+        .frame(width: 120, alignment: .leading)
     }
 }
 

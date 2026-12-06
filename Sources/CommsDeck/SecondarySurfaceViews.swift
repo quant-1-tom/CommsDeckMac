@@ -60,7 +60,7 @@ struct SecondarySurfaceCenterView: View {
                     VStack(alignment: .leading, spacing: 18) {
                         switch section {
                         case .tasks:
-                            tasksOverview
+                            TaskBoardView(model: model)
                         case .flightLog:
                             flightLogOverview
                         case .system:
@@ -98,6 +98,69 @@ struct SecondarySurfaceCenterView: View {
         .background(DeckTheme.canvasBackground)
     }
 
+
+    // MARK: - Flight Log
+
+    private var flightLogOverview: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                Text("Flight Log")
+                    .font(.title2.bold())
+                Spacer()
+                Text("STORED ON THIS MAC")
+                    .font(.caption2.weight(.bold))
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 4)
+                    .background(DeckTheme.brandPurple.opacity(0.22))
+                    .foregroundStyle(DeckTheme.brandPurple)
+                    .clipShape(Capsule())
+            }
+
+            Text("Recent requests")
+                .font(.headline)
+            TraceTimelineView(entries: model.flightLogEntries)
+
+            // SEC-12: storage is local; inference is not.
+            Text(OutboundDisclosure.localStorageSentence + " A note you send is given to the receiving agent, whose provider reads it in the cloud; private notes are not sent. Nothing is pushed to a remote repository or webhook unless you or an agent with GitHub access does so.")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+
+            VStack(alignment: .leading, spacing: 6) {
+                Text("LOCAL RELAY STORAGE")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                Text(model.mailboxPath)
+                    .font(.caption.monospaced())
+                    .textSelection(.enabled)
+                Text("\(model.entries.count) chronological message(s) persisted in log/messages.jsonl")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+            .padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .fill(DeckTheme.cardBackground)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .stroke(DeckTheme.subtleBorder, lineWidth: 1)
+            )
+        }
+        .onAppear { model.refreshFlightLog() }
+    }
+}
+
+/// The task board, shared by the Tasks destination and Mission Control. Hyperdrive
+/// lives beside the Warp Core, not here.
+struct TaskBoardView: View {
+
+    @ObservedObject var model: DeckViewModel
+
+    var body: some View {
+        tasksOverview
+    }
+
     // MARK: - Tasks Surface
 
     private var taskSubagents: [Subagent] {
@@ -110,25 +173,6 @@ struct SecondarySurfaceCenterView: View {
             }
     }
 
-    /// The Tasks panel header: the Hyperdrive toggle, off by default, with a small
-    /// status line under it while it is on. The toggle only flips the setting;
-    /// sending goes through the same view model route as the Build button.
-    private var schedulerHeader: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Toggle("Hyperdrive", isOn: $model.isSchedulerEnabled)
-                .toggleStyle(.switch)
-                .help("Automatically offer the next To do tasks to the pilot in one message whenever the deck has been idle for a few seconds")
-                .accessibilityLabel(Text("Hyperdrive: automatically offer the next To do tasks to the pilot when idle"))
-            if model.isSchedulerEnabled, !model.schedulerStatus.isEmpty {
-                Text(model.schedulerStatus)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .help("What Hyperdrive is doing right now")
-                    .accessibilityLabel(Text("Hyperdrive status: \(model.schedulerStatus)"))
-            }
-        }
-    }
-
     private var tasksOverview: some View {
         let subagents = taskSubagents
         let stages: [TaskStage] = model.showCompletedTasks ? [.done] : [.todo, .doing]
@@ -136,8 +180,6 @@ struct SecondarySurfaceCenterView: View {
         let visibleTasks = CommsTaskBoard.filtering(model.tasks, filter: model.taskFilter)
             .filter { stages.contains($0.status) }
         return VStack(alignment: .leading, spacing: 22) {
-            schedulerHeader
-
             Picker("Tasks view", selection: $model.showCompletedTasks) {
                 Text("Active").tag(false)
                 Text("Completed").tag(true)
@@ -562,56 +604,5 @@ struct SecondarySurfaceCenterView: View {
         let wanted = path.trimmingCharacters(in: .whitespaces).lowercased()
         guard !wanted.isEmpty else { return nil }
         return taskSubagents.first { $0.path.lowercased() == wanted }
-    }
-
-    // MARK: - Flight Log
-
-    private var flightLogOverview: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack {
-                Text("Flight Log")
-                    .font(.title2.bold())
-                Spacer()
-                Text("STORED ON THIS MAC")
-                    .font(.caption2.weight(.bold))
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 4)
-                    .background(DeckTheme.brandPurple.opacity(0.22))
-                    .foregroundStyle(DeckTheme.brandPurple)
-                    .clipShape(Capsule())
-            }
-
-            Text("Recent requests")
-                .font(.headline)
-            TraceTimelineView(entries: model.flightLogEntries)
-
-            // SEC-12: storage is local; inference is not.
-            Text(OutboundDisclosure.localStorageSentence + " A note you send is given to the receiving agent, whose provider reads it in the cloud; private notes are not sent. Nothing is pushed to a remote repository or webhook unless you or an agent with GitHub access does so.")
-                .font(.callout)
-                .foregroundStyle(.secondary)
-
-            VStack(alignment: .leading, spacing: 6) {
-                Text("LOCAL RELAY STORAGE")
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                Text(model.mailboxPath)
-                    .font(.caption.monospaced())
-                    .textSelection(.enabled)
-                Text("\(model.entries.count) chronological message(s) persisted in log/messages.jsonl")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-            }
-            .padding(12)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(
-                RoundedRectangle(cornerRadius: 9, style: .continuous)
-                    .fill(DeckTheme.cardBackground)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 9, style: .continuous)
-                    .stroke(DeckTheme.subtleBorder, lineWidth: 1)
-            )
-        }
-        .onAppear { model.refreshFlightLog() }
     }
 }
