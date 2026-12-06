@@ -12,6 +12,7 @@ struct MemoryView: View {
     private final class MemoryViewState: ObservableObject {
         @Published var snapshot = MemorySnapshot()
         @Published var loaded = false
+        @Published var query = ""
         @Published var orbital: String?
         @Published var taskID: String?
         @Published var showClosed = false
@@ -24,41 +25,48 @@ struct MemoryView: View {
         let line: Int?
     }
 
-    private var availableSteps: [OrbitalMemoryEntry] {
-        state.snapshot.steps.filter { state.showClosed || $0.run?.closed != true }
+    private var cardQuery: MemoryCardQuery {
+        MemoryCardQuery(text: state.query, orbital: state.orbital, taskID: state.taskID, showClosed: state.showClosed)
+    }
+
+    /// Filter choices follow closed runs, not the search box, so typing does not drop an orbital.
+    private var listedSteps: [MemoryCard] {
+        state.snapshot.stepCards(matching: MemoryCardQuery(showClosed: state.showClosed))
     }
 
     var body: some View {
-        let available = availableSteps
-        let orbitals = Set(available.map(\.orbital)).sorted()
-        let taskIDs = Set(available.compactMap(\.taskID)).sorted()
-        let visible = available.filter {
-            (state.orbital == nil || $0.orbital == state.orbital) && (state.taskID == nil || $0.taskID == state.taskID)
-        }
+        let listed = listedSteps
+        let orbitals = Set(listed.map(\.orbital)).sorted()
+        let taskIDs = Set(listed.compactMap(\.taskID)).sorted()
+        let visibleSteps = state.snapshot.stepCards(matching: cardQuery)
+        let visibleShared = state.snapshot.sharedCards(matching: MemoryCardQuery(text: state.query))
 
         VStack(alignment: .leading, spacing: 0) {
             filters(orbitals: orbitals, taskIDs: taskIDs)
             Divider().overlay(DeckTheme.subtleBorder)
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 0) {
+                LazyVStack(alignment: .leading, spacing: 8) {
                     heading("Orbital steps")
-                    if visible.isEmpty {
+                    if visibleSteps.isEmpty {
                         empty(state.loaded ? "No matching step notes." : "Loading step notes…")
                     }
-                    ForEach(visible) { entry in
-                        stepRow(entry)
-                        Divider().overlay(DeckTheme.subtleBorder)
+                    ForEach(visibleSteps) { card in
+                        memoryCard(card)
+                            .padding(.horizontal, 12)
                     }
 
                     heading("Shared memory")
                     if state.snapshot.shared.isEmpty {
                         empty(state.loaded ? "No shared memory files." : "Loading shared memory…")
+                    } else if visibleShared.isEmpty {
+                        empty("No matching shared memory.")
                     }
-                    ForEach(state.snapshot.shared) { document in
-                        sharedRow(document)
-                        Divider().overlay(DeckTheme.subtleBorder)
+                    ForEach(visibleShared) { card in
+                        memoryCard(card)
+                            .padding(.horizontal, 12)
                     }
                 }
+                .padding(.bottom, 12)
             }
         }
         .task(id: root) {
@@ -79,16 +87,21 @@ struct MemoryView: View {
     }
 
     private func filters(orbitals: [String], taskIDs: [String]) -> some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(spacing: 12) {
-                orbitalPicker(orbitals)
-                taskPicker(taskIDs)
-                Toggle("Show closed orbitals", isOn: $state.showClosed)
-            }
-            VStack(alignment: .leading, spacing: 6) {
-                orbitalPicker(orbitals)
-                taskPicker(taskIDs)
-                Toggle("Show closed orbitals", isOn: $state.showClosed)
+        VStack(alignment: .leading, spacing: 8) {
+            TextField("Search note text", text: $state.query)
+                .textFieldStyle(.roundedBorder)
+                .accessibilityLabel(Text("Search memory notes"))
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 12) {
+                    orbitalPicker(orbitals)
+                    taskPicker(taskIDs)
+                    Toggle("Show closed orbitals", isOn: $state.showClosed)
+                }
+                VStack(alignment: .leading, spacing: 6) {
+                    orbitalPicker(orbitals)
+                    taskPicker(taskIDs)
+                    Toggle("Show closed orbitals", isOn: $state.showClosed)
+                }
             }
         }
         .controlSize(.small)
@@ -116,70 +129,87 @@ struct MemoryView: View {
     }
 
     private func clearMissingFilters() {
-        let available = availableSteps
+        let available = listedSteps
         if let orbital = state.orbital, !available.contains(where: { $0.orbital == orbital }) { state.orbital = nil }
         if let taskID = state.taskID, !available.contains(where: { $0.taskID == taskID }) { state.taskID = nil }
     }
 
-    private func stepRow(_ entry: OrbitalMemoryEntry) -> some View {
-        let missingReport = entry.run?.endedWithoutReport == true
-        let selected = state.selection?.document == entry.document && state.selection?.line == entry.step.number
+    private func memoryCard(_ card: MemoryCard) -> some View {
+        let selected = state.selection?.document == card.document && state.selection?.line == card.line
+        let border = card.endedWithoutReport ? Color.red.opacity(selected ? 0.75 : 0.45)
+            : selected ? DeckTheme.accentBorder : DeckTheme.subtleBorder
+        let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
         return Button {
-            state.selection = Selection(document: entry.document, line: entry.step.number)
+            state.selection = Selection(document: card.document, line: card.line)
         } label: {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(entry.step.text)
-                    .font(.subheadline)
+            VStack(alignment: .leading, spacing: 8) {
+                Text(card.note.isEmpty ? URL(fileURLWithPath: card.sourceFile).lastPathComponent : card.note)
+                    .font(.subheadline.weight(.medium))
+                    .lineLimit(4)
+                    .multilineTextAlignment(.leading)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                metadata(card)
+                Text(card.sourceFile)
+                    .font(.caption2.monospaced())
+                    .foregroundStyle(.secondary)
                     .lineLimit(1)
-                HStack(spacing: 6) {
-                    Text(entry.orbital)
-                    Text(entry.run.map { Seats.descriptor(for: $0.seat).displayName } ?? "Unknown kind")
-                    if let date = entry.date {
-                        Text("·")
-                        Text(date, style: .relative)
-                            .help(entry.step.timestamp == nil ? "File modification time" : "Step timestamp")
-                    }
-                    Spacer(minLength: 4)
-                    if let taskID = entry.taskID {
-                        Text(taskID).font(.caption2.monospaced())
-                    }
-                }
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-                if missingReport {
+                    .truncationMode(.middle)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                if card.endedWithoutReport {
                     Label("Ended without a final report", systemImage: "exclamationmark.triangle")
                         .font(.caption)
                         .foregroundStyle(.red)
                 }
             }
-            .modifier(HistoryRowStyle(isSelected: selected, isFlagged: missingReport))
+            .padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(shape.fill(selected ? DeckTheme.selectedCardBackground : DeckTheme.cardBackground))
+            .overlay(shape.strokeBorder(border, lineWidth: 1))
+            .contentShape(shape)
         }
         .buttonStyle(.plain)
-        .help(entry.document.file.path)
+        .help(card.sourceFile)
+        .accessibilityHint(Text("Shows the raw note"))
     }
 
-    private func sharedRow(_ document: MemoryDocument) -> some View {
-        Button {
-            state.selection = Selection(document: document, line: nil)
-        } label: {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(document.file.lastPathComponent)
-                    .font(.subheadline)
-                    .lineLimit(1)
-                HStack(spacing: 6) {
-                    Text(document.file.deletingLastPathComponent().deletingLastPathComponent().lastPathComponent)
-                    Spacer(minLength: 4)
-                    if let date = document.modified { Text(date, style: .relative) }
-                }
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-            }
-            .modifier(HistoryRowStyle(isSelected: state.selection?.document == document))
+    private func metadata(_ card: MemoryCard) -> some View {
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: 148), spacing: 8, alignment: .leading)],
+                  alignment: .leading, spacing: 4) {
+            meta("Orbital", card.orbital, mono: false)
+            meta("Task", card.task, mono: false)
+            timeMeta(card)
+            meta("File", URL(fileURLWithPath: card.sourceFile).lastPathComponent, mono: true)
+            meta("Line", card.sourceLineLabel, mono: true)
+            meta("Type", card.type, mono: false)
+            meta("Confidence", card.confidence, mono: false)
+            meta("Revision", card.revision, mono: false)
         }
-        .buttonStyle(.plain)
-        .help(document.file.path)
+        .font(.caption)
+        .foregroundStyle(.secondary)
+    }
+
+    private func meta(_ title: String, _ value: String, mono: Bool) -> some View {
+        HStack(spacing: 4) {
+            Text(title).fontWeight(.semibold)
+            Text(value)
+                .font(mono ? .caption.monospaced() : .caption)
+                .lineLimit(1)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func timeMeta(_ card: MemoryCard) -> some View {
+        HStack(spacing: 4) {
+            Text("Time").fontWeight(.semibold)
+            if let date = card.timestamp {
+                Text(date, style: .relative)
+                    .help(card.timestampIsStepTime ? "Step timestamp" : "File modification time")
+            } else {
+                Text(MemoryCard.unknown)
+            }
+        }
+        .lineLimit(1)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func heading(_ title: String) -> some View {

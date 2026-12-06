@@ -2,8 +2,10 @@
 //  SettingsScreen.swift
 //  CommsDeck
 //
-//  The Settings source: check for an update, restart Comms Deck, start over, or use
-//  diagnostics and safe mode (OPS-02).
+//  The Settings source (UI-10): operations settings in labelled groups, each showing its
+//  current status and what pressing it does. Updates and update recovery, backup and
+//  restore (OPS-01), diagnostics and safe mode (OPS-02), retention (OPS-03) and the reply
+//  time limit, then destructive actions last. Every destructive button asks first.
 //
 
 import CommsDeckCore
@@ -29,6 +31,12 @@ struct SettingsView: View {
     let replyTimeLimit: Int?
     /// Saves a new reply time limit.
     let onSetReplyTimeLimit: (Int?) -> Void
+    /// Saves a verified backup of Comms Deck's own state (OPS-01).
+    var onBackUp: (() -> Void)? = nil
+    /// Checks a backup, previews it, and restores after the owner confirms (OPS-01).
+    var onRestoreBackup: (() -> Void)? = nil
+    /// Comms Deck's data folder, measured for the reset preview.
+    var dataRoot: URL? = nil
 
     var body: some View {
         ScrollView {
@@ -36,31 +44,147 @@ struct SettingsView: View {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("Settings")
                         .font(.title2.bold())
-                    Text("Update Comms Deck, restart it, or clear this Mac\u{2019}s messages and start over.")
+                        .accessibilityAddTraits(.isHeader)
+                    Text("Operations settings, grouped. Each shows its current status and what it does. Destructive actions are last and always ask first.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
 
+                SettingsGroupHeader(title: "Updates and recovery")
                 UpdateAndRestartCard(
                     updates: updates,
                     onRestart: onRestart,
                     canRebuild: rebuildsFromSource,
                     isRebuilding: isRebuilding,
                     onRebuildAndRestart: onRebuildAndRestart,
-                    loginItem: loginItem
+                    loginItem: loginItem,
+                    onRestoreBackup: onRestoreBackup
                 )
 
-                ReplyTimeLimitCard(minutes: replyTimeLimit, setMinutes: onSetReplyTimeLimit)
+                SettingsGroupHeader(title: "Backup and restore")
+                if let deck = DeckViewModel.current {
+                    BackupRestoreCard(model: deck, onBackUp: onBackUp, onRestoreBackup: onRestoreBackup)
+                } else {
+                    BackupRestoreCard(model: nil, onBackUp: onBackUp, onRestoreBackup: onRestoreBackup)
+                }
 
-                StartOverCard(onReset: onReset, rebuildsFromSource: rebuildsFromSource, isRebuilding: isRebuilding)
+                SettingsGroupHeader(title: "Diagnostics and safe mode")
+                if let deck = DeckViewModel.current {
+                    DiagnosticsCard(model: deck)
+                }
 
+                SettingsGroupHeader(title: "Retention and time limits")
                 if let deck = DeckViewModel.current {
                     RetentionCard(model: deck)
-                    DiagnosticsCard(model: deck)
+                }
+                ReplyTimeLimitCard(minutes: replyTimeLimit, setMinutes: onSetReplyTimeLimit)
+
+                SettingsGroupHeader(title: "Destructive actions")
+                StartOverCard(onReset: onReset, rebuildsFromSource: rebuildsFromSource, isRebuilding: isRebuilding,
+                              root: dataRoot, onBackUp: onBackUp)
+                if let deck = DeckViewModel.current {
+                    SignOutCard(model: deck)
                 }
             }
             .padding(.bottom, 16)
         }
+    }
+}
+
+/// A group title on the Settings screen, read by VoiceOver as a heading.
+struct SettingsGroupHeader: View {
+    let title: String
+
+    var body: some View {
+        Text(title.uppercased())
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(.secondary)
+            .padding(.top, 6)
+            .accessibilityLabel(title)
+            .accessibilityAddTraits(.isHeader)
+    }
+}
+
+/// OPS-01 / UI-10: verified backup and restore. Backup writes nothing live; restore verifies,
+/// previews, asks, saves a safety backup, writes only changed files, and restarts.
+struct BackupRestoreCard: View {
+
+    /// Supplies the session status. Nil outside a running deck.
+    let model: DeckViewModel?
+    let onBackUp: (() -> Void)?
+    let onRestoreBackup: (() -> Void)?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Backup and restore")
+                .font(.headline)
+                .accessibilityAddTraits(.isHeader)
+            if let model {
+                BackupStatusLine(model: model)
+            }
+            Text("A backup holds messages, tasks, logs, reasoning, attachments, settings and orbital memory, each file checksummed and read back before it counts. Sign-ins, installed tools and agent workspaces are never included. A passphrase seals it with AES-256-GCM.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Text("Restore checks every checksum first, then lists each file it would add or replace and asks. Before writing it saves a safety backup of the current state; files the backup does not hold are kept. Comms Deck restarts afterward.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            HStack(spacing: 10) {
+                Button("Back Up Now\u{2026}") { onBackUp?() }
+                    .buttonStyle(.bordered)
+                    .disabled(onBackUp == nil || model?.isBackupBusy == true)
+                    .accessibilityHint("Chooses a folder and saves a verified backup. Nothing live changes.")
+                Button("Restore from Backup\u{2026}") { onRestoreBackup?() }
+                    .buttonStyle(.bordered)
+                    .disabled(onRestoreBackup == nil || model?.isBackupBusy == true)
+                    .accessibilityHint("Checks a backup and shows what would change. Nothing is written until you confirm.")
+            }
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 10).fill(Color.primary.opacity(0.04)))
+    }
+}
+
+/// The backup card's live status, observed separately so the card works without a deck.
+private struct BackupStatusLine: View {
+    @ObservedObject var model: DeckViewModel
+
+    var body: some View {
+        HStack(spacing: 6) {
+            if model.isBackupBusy { ProgressView().controlSize(.small) }
+            Text(model.backupStatus)
+                .font(.callout)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("Backup status: \(model.backupStatus)")
+    }
+}
+
+/// OPS-02's explicit sign-out, shown with the other destructive actions. It still asks first.
+struct SignOutCard: View {
+
+    @ObservedObject var model: DeckViewModel
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Sign out everywhere")
+                .font(.headline)
+                .accessibilityAddTraits(.isHeader)
+            Text("Signs Grok, Codex, Claude, Vibe, Gravity, Devin and GitHub out through their own tools and revokes credentials handed to agents. Messages, settings and project folders are kept. You will need to sign in again.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Button("Sign Out Everywhere\u{2026}", role: .destructive) { model.confirmAndClearCredentials() }
+                .buttonStyle(.bordered)
+                .help("Signs every agent and GitHub out, after you confirm.")
+                .accessibilityHint("Asks before signing anything out.")
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 10).fill(Color.primary.opacity(0.04)))
     }
 }
 
@@ -72,8 +196,15 @@ struct DiagnosticsCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("Diagnostics and safe mode")
-                .font(.headline)
+            HStack {
+                Text("Diagnostics and safe mode")
+                    .font(.headline)
+                    .accessibilityAddTraits(.isHeader)
+                Spacer()
+                Text(model.workerGate.safeMode ? "Safe mode: on now" : (model.safeModeSetting ? "Safe mode: next launch" : "Safe mode: off"))
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(model.workerGate.safeMode ? .orange : .secondary)
+            }
             Text(model.workerGate.safeMode
                  ? "This launch is in safe mode: no agent, pilot or sub-agent will start. Jobs left running were marked interrupted."
                  : "Safe mode starts Comms Deck without any agents, so you can look around or export logs. You can also launch with --safe-mode.")
@@ -95,8 +226,6 @@ struct DiagnosticsCard: View {
                 Button("Export Logs\u{2026}") { model.exportDiagnostics() }
                     .help("Saves redacted logs and a health snapshot to a folder you choose. Message text is not included.")
                 Spacer()
-                Button("Sign Out Everywhere\u{2026}", role: .destructive) { model.confirmAndClearCredentials() }
-                    .help("Signs every agent and GitHub out, after you confirm.")
             }
             if let snapshot = model.shownHealthSnapshot {
                 ScrollView {
@@ -122,8 +251,15 @@ struct RetentionCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("Record retention")
-                .font(.headline)
+            HStack {
+                Text("Record retention")
+                    .font(.headline)
+                    .accessibilityAddTraits(.isHeader)
+                Spacer()
+                Text("Now: \(RetentionPolicy.label(for: model.retentionDays))")
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
             Text("Older flight-log, pilot-log and delivery records, and copies of notes already delivered, are removed when Comms Deck starts. Messages in the feed, tasks, memory and settings are kept. Removal is an ordinary delete: macOS cannot securely erase a single file on APFS, so rely on FileVault.")
                 .font(.caption)
                 .foregroundStyle(.secondary)

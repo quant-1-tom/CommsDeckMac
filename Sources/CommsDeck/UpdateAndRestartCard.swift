@@ -21,11 +21,17 @@ struct UpdateAndRestartCard: View {
     /// Rebuilds from source, then restarts. Keeps everything.
     let onRebuildAndRestart: () -> Void
     @ObservedObject var loginItem: LoginItemModel
+    /// Opens the verified restore flow, for recovering data after a bad update.
+    var onRestoreBackup: (() -> Void)? = nil
+
+    /// Where every release, including earlier versions, can be downloaded by hand.
+    static let releasesPage = URL(string: "https://github.com/quant-1-tom/CommsDeckMac/releases")!
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("Updates and restart")
                 .font(.headline)
+                .accessibilityAddTraits(.isHeader)
             Text(AppVersion.label)
                 .font(.callout.monospacedDigit())
             statusLine
@@ -88,6 +94,9 @@ struct UpdateAndRestartCard: View {
             Text("Updates come from the newest release on GitHub. Installing keeps your messages, sign-ins and settings. Restart reopens Comms Deck and keeps everything.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
+
+            Divider()
+            recovery
         }
         .padding(18)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -105,7 +114,9 @@ struct UpdateAndRestartCard: View {
     private var statusLine: some View {
         switch updates.state {
         case .idle:
-            EmptyView()
+            Text("Not checked since Comms Deck opened.")
+                .font(.callout)
+                .foregroundStyle(.secondary)
         case .checking:
             HStack(spacing: 6) {
                 ProgressView().controlSize(.small)
@@ -128,10 +139,45 @@ struct UpdateAndRestartCard: View {
                     .foregroundStyle(.secondary)
             }
         case .failed(let message):
-            Text(message)
-                .font(.callout)
-                .foregroundStyle(.red)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(message)
+                    .font(.callout)
+                    .foregroundStyle(.red)
+                    .fixedSize(horizontal: false, vertical: true)
+                Text("This copy of Comms Deck was not changed.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            .accessibilityElement(children: .combine)
+        }
+    }
+
+    /// Update recovery: what to do when an update fails or a new version misbehaves.
+    private var recovery: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Update recovery")
+                .font(.subheadline.weight(.semibold))
+                .accessibilityAddTraits(.isHeader)
+            Text("An update replaces this app only after its checksum and version match; if a step fails, the current copy stays. If a new version misbehaves, start it in safe mode (Diagnostics below), download an earlier release by hand, or restore your data from a backup.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
+            HStack(spacing: 10) {
+                if case .failed = updates.state {
+                    Button("Try Again") { updates.checkForUpdates() }
+                        .buttonStyle(.bordered)
+                        .accessibilityHint("Checks GitHub again. Nothing is installed without asking.")
+                }
+                Button("Open Releases Page") { NSWorkspace.shared.open(Self.releasesPage) }
+                    .buttonStyle(.bordered)
+                    .accessibilityHint("Opens every Comms Deck release in your browser, including earlier versions.")
+                if let onRestoreBackup {
+                    Button("Restore from Backup\u{2026}", action: onRestoreBackup)
+                        .buttonStyle(.bordered)
+                        .disabled(updates.isBusy || isRebuilding)
+                        .accessibilityHint("Checks a backup and shows what would change before asking to restore.")
+                }
+            }
         }
     }
 }

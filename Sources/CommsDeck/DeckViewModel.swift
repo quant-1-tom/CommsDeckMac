@@ -128,13 +128,34 @@ final class DeckViewModel: ObservableObject {
 
     // MARK: - Navigation & Split-Pane Layout State
 
-    /// User-adjustable width of the left navigation sidebar (clamped during drag).
-    @Published var sidebarWidth: CGFloat = 215
+    /// UserDefaults keys for the pane widths, so a dragged layout survives relaunch (UI-11).
+    nonisolated static let sidebarWidthKey = "CommsDeck.sidebarWidth"
+    nonisolated static let inspectorWidthKey = "CommsDeck.inspectorWidth"
+    nonisolated static let sidebarWidthRange: ClosedRange<CGFloat> = 175...300
+    nonisolated static let inspectorWidthRange: ClosedRange<CGFloat> = 240...420
+
+    /// Saved width for `key`, clamped to `range`; `fallback` when nothing valid is stored.
+    nonisolated static func storedWidth(_ key: String, fallback: CGFloat, range: ClosedRange<CGFloat>,
+                                        defaults: UserDefaults = .standard) -> CGFloat {
+        guard let value = defaults.object(forKey: key) as? Double, value.isFinite else { return fallback }
+        return min(max(CGFloat(value), range.lowerBound), range.upperBound)
+    }
+
+    /// User-adjustable width of the left navigation sidebar (clamped during drag, restored on launch).
+    @Published var sidebarWidth: CGFloat = DeckViewModel.storedWidth(
+        DeckViewModel.sidebarWidthKey, fallback: 215, range: DeckViewModel.sidebarWidthRange)
     private var sidebarDragStartWidth: CGFloat?
 
-    /// User-adjustable width of the right Delivery Inspector (clamped during drag).
-    @Published var inspectorWidth: CGFloat = 300
+    /// User-adjustable width of the right Delivery Inspector (clamped during drag, restored on launch).
+    @Published var inspectorWidth: CGFloat = DeckViewModel.storedWidth(
+        DeckViewModel.inspectorWidthKey, fallback: 300, range: DeckViewModel.inspectorWidthRange)
     private var inspectorDragStartWidth: CGFloat?
+
+    /// Whether the command palette sheet is open (⌘K).
+    @Published var isCommandPaletteVisible = false
+
+    /// Bumped to move keyboard focus to the sidebar (⌥⌘1, or when the palette closes).
+    @Published var sidebarFocusRequest = 0
 
     /// Whether the left sidebar is visible.
     @Published var isSidebarVisible: Bool = true
@@ -146,12 +167,13 @@ final class DeckViewModel: ObservableObject {
     func dragSidebarSplitter(translationX: CGFloat) {
         let base = sidebarDragStartWidth ?? sidebarWidth
         sidebarDragStartWidth = base
-        sidebarWidth = min(max(base + translationX, 175), 300)
+        sidebarWidth = min(max(base + translationX, Self.sidebarWidthRange.lowerBound), Self.sidebarWidthRange.upperBound)
     }
 
-    /// Commits the completed sidebar splitter drag.
+    /// Commits the completed sidebar splitter drag and saves the width for the next launch.
     func endSidebarSplitterDrag() {
         sidebarDragStartWidth = nil
+        UserDefaults.standard.set(Double(sidebarWidth), forKey: Self.sidebarWidthKey)
     }
 
     /// True while Reset is rebuilding the copy in the project folder.
@@ -638,16 +660,161 @@ final class DeckViewModel: ObservableObject {
         }
     }
 
+    // MARK: - Backup and restore (OPS-01, UI-10)
+
+    /// What the last backup or restore in this session did, for the Settings card.
+    @Published private(set) var backupStatus = "No backup or restore in this session."
+    /// True while a backup, verify or restore runs.
+    @Published private(set) var isBackupBusy = false
+
+    /// Asks where to save, and for an optional passphrase, then writes a verified snapshot of
+    /// Comms Deck's own state. Sign-ins and agent workspaces are not included. Writes nothing live.
+    func backUpNow() {
+        guard !isBackupBusy else { return }
+        let panel = NSOpenPanel()
+        panel.message = "Choose a folder outside Comms Deck\u{2019}s data folder for the backup. Sign-ins and agent workspaces are not included."
+        panel.prompt = "Back Up Here"
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.canCreateDirectories = true
+        panel.allowsMultipleSelection = false
+        guard panel.runModal() == .OK, let parent = panel.url else { return }
+        guard let passphrase = askBackupPassphrase(
+            title: "Encrypt this backup?",
+            detail: "Enter a passphrase to seal every file with AES-256-GCM, or leave it blank for an unencrypted backup readable only by your macOS account. A lost passphrase cannot be recovered.",
+            confirm: "Back Up") else { return }
+        let stamp = Mailbox.timestamp(for: Date()).replacingOccurrences(of: ":", with: "-")
+        let destination = parent.appendingPathComponent("CommsDeck-backup-\(stamp)", isDirectory: true)
+        let root = mailbox.root
+        isBackupBusy = true
+        backupStatus = "Backing up\u{2026}"
+        Task {
+            do {
+                let manifest = try await Task.detached {
+                    try BackupSnapshot.create(root: root, at: destination,
+                                              passphrase: passphrase.isEmpty ? nil : passphrase)
+                }.value
+                // Prove the snapshot reads back before calling it a backup.
+                _ = try await Task.detached {
+                    try BackupRestore.verify(snapshot: destination, passphrase: passphrase.isEmpty ? nil : passphrase)
+                }.value
+                backupStatus = "Backed up and verified \(manifest.entries.count) files\(passphrase.isEmpty ? "" : ", encrypted") to \(destination.lastPathComponent)."
+                statusBanner = backupStatus
+                statusIsError = false
+                NSWorkspace.shared.activateFileViewerSelecting([destination])
+            } catch {
+                backupStatus = "Backup failed: \(error). Nothing live was changed."
+                statusBanner = backupStatus
+                statusIsError = true
+            }
+            isBackupBusy = false
+        }
+    }
+
+    /// Verifies a chosen snapshot, shows exactly what would be added or replaced, and asks.
+    /// Only after the owner confirms does it save a safety backup of the current state beside
+    /// the chosen one, write the changed files, and restart. Files the snapshot does not hold
+    /// are kept; nothing is deleted.
+    func restoreFromBackup() {
+        guard !isBackupBusy else { return }
+        let panel = NSOpenPanel()
+        panel.message = "Choose a Comms Deck backup folder (it holds manifest.json). It is checked before anything is shown or written."
+        panel.prompt = "Check Backup"
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = false
+        guard panel.runModal() == .OK, let snapshot = panel.url else { return }
+        let root = mailbox.root
+        isBackupBusy = true
+        backupStatus = "Checking the backup\u{2026}"
+        Task {
+            defer { isBackupBusy = false }
+            var passphrase: String?
+            let backup: VerifiedBackup
+            do {
+                do {
+                    backup = try await Task.detached { try BackupRestore.verify(snapshot: snapshot) }.value
+                } catch BackupError.passphraseRequired {
+                    guard let entered = askBackupPassphrase(
+                        title: "This backup is encrypted",
+                        detail: "Enter the passphrase it was made with.",
+                        confirm: "Check Backup"), !entered.isEmpty else {
+                        backupStatus = "Restore cancelled. Nothing was changed."
+                        return
+                    }
+                    passphrase = entered
+                    backup = try await Task.detached { try BackupRestore.verify(snapshot: snapshot, passphrase: entered) }.value
+                }
+            } catch {
+                backupStatus = "The backup did not pass its checks: \(error). Nothing was changed."
+                statusBanner = backupStatus
+                statusIsError = true
+                return
+            }
+
+            let preview = BackupRestore.preview(backup, root: root)
+            guard !preview.willWrite.isEmpty else {
+                backupStatus = "This backup already matches the current state. Nothing to restore."
+                return
+            }
+            let stamp = Mailbox.timestamp(for: Date()).replacingOccurrences(of: ":", with: "-")
+            let safety = snapshot.deletingLastPathComponent()
+                .appendingPathComponent("CommsDeck-before-restore-\(stamp)", isDirectory: true)
+            let lines = preview.summary.components(separatedBy: "\n")
+            let shown = lines.count > 13 ? Array(lines.prefix(12)) + ["\u{2026} and \(lines.count - 13) more", lines.last ?? ""] : lines
+
+            let question = NSAlert()
+            question.messageText = "Restore \(preview.willWrite.count) item(s) from the backup made \(Mailbox.timestamp(for: backup.manifest.createdAt))?"
+            question.informativeText = shown.joined(separator: "\n")
+                + "\n\nFiles the backup does not hold are kept; nothing is deleted. A safety backup of the current state is saved first to \(safety.lastPathComponent), beside the chosen backup\(passphrase == nil ? "" : ", sealed with the same passphrase"). Sign-ins, installed tools and agent workspaces are not touched. Comms Deck restarts afterward."
+            question.alertStyle = .warning
+            question.addButton(withTitle: "Restore and Restart")
+            question.addButton(withTitle: "Cancel")
+            guard question.runModal() == .alertFirstButtonReturn else {
+                backupStatus = "Restore cancelled. Nothing was changed."
+                return
+            }
+            do {
+                let report = try BackupRestore.apply(preview, from: backup, safetySnapshotAt: safety,
+                                                     safetyPassphrase: passphrase)
+                backupStatus = "Restored \(report.written.count) item(s). Safety backup: \(report.safetySnapshot?.lastPathComponent ?? "none")."
+                statusBanner = backupStatus
+                statusIsError = false
+                restartComms()
+            } catch {
+                backupStatus = "Restore stopped: \(error). Check \(safety.lastPathComponent) if it was written."
+                statusBanner = backupStatus
+                statusIsError = true
+            }
+        }
+    }
+
+    /// An alert with a secure text field. Returns nil when cancelled, "" when left blank.
+    private func askBackupPassphrase(title: String, detail: String, confirm: String) -> String? {
+        let alert = NSAlert()
+        alert.messageText = title
+        alert.informativeText = detail
+        let field = NSSecureTextField(frame: NSRect(x: 0, y: 0, width: 280, height: 24))
+        field.setAccessibilityLabel("Backup passphrase")
+        alert.accessoryView = field
+        alert.addButton(withTitle: confirm)
+        alert.addButton(withTitle: "Cancel")
+        alert.window.initialFirstResponder = field
+        guard alert.runModal() == .alertFirstButtonReturn else { return nil }
+        return field.stringValue
+    }
+
     /// Updates `inspectorWidth` smoothly while dragging the right splitter, clamped to `240...420`.
     func dragInspectorSplitter(translationX: CGFloat) {
         let base = inspectorDragStartWidth ?? inspectorWidth
         inspectorDragStartWidth = base
-        inspectorWidth = min(max(base - translationX, 240), 420)
+        inspectorWidth = min(max(base - translationX, Self.inspectorWidthRange.lowerBound), Self.inspectorWidthRange.upperBound)
     }
 
-    /// Commits the completed inspector splitter drag.
+    /// Commits the completed inspector splitter drag and saves the width for the next launch.
     func endInspectorSplitterDrag() {
         inspectorDragStartWidth = nil
+        UserDefaults.standard.set(Double(inspectorWidth), forKey: Self.inspectorWidthKey)
     }
 
     /// Currently active top-level section in the left sidebar. Defaults to `.comms` for Milestone 1.

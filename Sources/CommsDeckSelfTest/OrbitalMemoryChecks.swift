@@ -59,4 +59,93 @@ let orbitalMemoryChecks: [Check] = [
         try expectEqual(snapshot.shared.map { $0.file.lastPathComponent }, ["MEMORY.md"], "shared files listed separately")
         try expectEqual(snapshot.shared.first?.read(), "Shared context.", "read full shared file")
     },
+
+    Check(name: "memory cards: provenance from loaded notes, Unknown for unstored fields, search over note text") {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("commsdeck-memory-cards-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let repo = root.appendingPathComponent("repo", isDirectory: true)
+        let notes = repo.appendingPathComponent(AgentBriefing.orbitalNotesFolder)
+        let shared = root.appendingPathComponent("config/claude/projects/example/memory", isDirectory: true)
+        let closed = root.appendingPathComponent("subagents/closed-memory", isDirectory: true)
+        try FileManager.default.createDirectory(at: notes, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: shared, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: closed, withIntermediateDirectories: true)
+        RepositoryStore(root: root).save(RepositoryList(paths: [repo.path]))
+        try CommsTaskStore(root: root).save([
+            CommsTask(id: "build-check", title: "Verify build", detail: "", holder: Seats.pilot, status: .doing, updated: "")
+        ])
+        let run = OrbitalMemoryRun(path: "Audit", seat: "codex", started: 0, ended: 2, closed: true, report: nil, taskID: nil)
+        try JSONEncoder().encode([run]).write(to: closed.appendingPathComponent("audit.json"))
+        let audit = notes.appendingPathComponent("Audit.md")
+        let open = notes.appendingPathComponent("Open.md")
+        try "- [2026-01-15T13:45:00Z] Older step.\n- [2026-01-15T13:46:00Z] [task: build-check] Newer step.\n"
+            .write(to: audit, atomically: true, encoding: .utf8)
+        try "- [2026-01-15T13:40:00Z] Plain open step.\n"
+            .write(to: open, atomically: true, encoding: .utf8)
+        try "Shared context.".write(to: shared.appendingPathComponent("MEMORY.md"), atomically: true, encoding: .utf8)
+
+        let snapshot = MemorySnapshot.load(root: root)
+        let steps = snapshot.stepCards
+        let sharedCards = snapshot.sharedCards
+        try expectEqual(steps.map(\.note), snapshot.steps.map(\.step.text), "step cards are the loaded notes")
+        try expectEqual(steps.map(\.note), ["Newer step.", "Older step.", "Plain open step."], "newest note first")
+        try expectEqual(sharedCards.map(\.sourceFile), snapshot.shared.map(\.file.path), "shared cards are the loaded files")
+
+        let newer = steps[0]
+        let older = steps[1]
+        let plain = steps[2]
+        let memory = sharedCards[0]
+        let iso = ISO8601DateFormatter()
+        try expectEqual(newer.orbital, "Audit", "orbital from the closed run")
+        try expectEqual(newer.task, "Verify build (build-check)", "task title and id")
+        try expectEqual(newer.taskID, "build-check", "task id for the filter")
+        try expectEqual(newer.timestamp, iso.date(from: "2026-01-15T13:46:00Z"), "step timestamp")
+        try expect(newer.timestampIsStepTime, "explicit step time")
+        try expectEqual(URL(fileURLWithPath: newer.sourceFile).resolvingSymlinksInPath().path,
+                        audit.resolvingSymlinksInPath().path, "source file")
+        try expectEqual(newer.sourceLine, 2, "source line")
+        try expectEqual(newer.sourceLineLabel, "2", "line label")
+        try expect(newer.closed && newer.endedWithoutReport, "closed run without a result stays flagged")
+        try expectEqual(older.task, MemoryCard.unknown, "a note with no task")
+        try expectEqual(older.sourceLine, 1, "older source line")
+        try expectEqual(plain.orbital, "Open", "orbital from the note file when no run matches")
+        try expect(!plain.closed && !plain.endedWithoutReport, "an open note is not a closed run")
+        try expectEqual(plain.timestamp, iso.date(from: "2026-01-15T13:40:00Z"), "open step timestamp")
+
+        try expectEqual(memory.orbital, MemoryCard.unknown, "shared file has no orbital")
+        try expectEqual(memory.task, MemoryCard.unknown, "shared file has no task")
+        try expectEqual(memory.note, "Shared context.", "shared card text is the loaded file")
+        try expectEqual(memory.sourceFile, snapshot.shared[0].file.path, "shared source file")
+        try expect(memory.sourceLine == nil, "a whole file has no line")
+        try expectEqual(memory.sourceLineLabel, MemoryCard.unknown, "missing line is Unknown")
+        try expect(memory.timestamp != nil && !memory.timestampIsStepTime, "shared time is the file modification time")
+        for card in steps + sharedCards {
+            try expectEqual(card.confidence, MemoryCard.unknown, "confidence is not stored")
+            try expectEqual(card.type, MemoryCard.unknown, "type is not stored")
+            try expectEqual(card.revision, MemoryCard.unknown, "revision is not stored")
+        }
+
+        let hidden = MemoryCardQuery(text: "Newer")
+        try expectEqual(snapshot.stepCards(matching: hidden).map(\.note), [], "closed notes stay hidden")
+        let shown = MemoryCardQuery(text: "  Newer  ", showClosed: true)
+        try expectEqual(snapshot.stepCards(matching: shown).map(\.note), ["Newer step."], "search uses the note text")
+        let anyCase = MemoryCardQuery(text: "STEP", showClosed: true)
+        try expectEqual(snapshot.stepCards(matching: anyCase).map(\.note),
+                        ["Newer step.", "Older step.", "Plain open step."], "search ignores case")
+        try expectEqual(snapshot.sharedCards(matching: anyCase).map(\.note), [], "step words do not match a shared file")
+        try expectEqual(snapshot.stepCards(matching: MemoryCardQuery(text: "Audit", showClosed: true)).map(\.note), [],
+                        "search does not match the orbital name")
+        try expectEqual(snapshot.sharedCards(matching: MemoryCardQuery(text: "MEMORY")).map(\.note), [],
+                        "search does not match the file name")
+        try expectEqual(snapshot.sharedCards(matching: MemoryCardQuery(text: "CONTEXT", orbital: "Audit")).map(\.note),
+                        ["Shared context."], "shared search ignores the orbital filter")
+        let auditOnly = MemoryCardQuery(orbital: "Audit", showClosed: true)
+        try expectEqual(snapshot.stepCards(matching: auditOnly).map(\.note), ["Newer step.", "Older step."], "orbital filter")
+        let taskOnly = MemoryCardQuery(taskID: "build-check", showClosed: true)
+        try expectEqual(snapshot.stepCards(matching: taskOnly).map(\.note), ["Newer step."], "task filter")
+        try expectEqual(snapshot.stepCards(matching: MemoryCardQuery(orbital: "Open")).map(\.note), ["Plain open step."],
+                        "open orbital stays without showing closed runs")
+        try expectEqual(snapshot.sharedCards(matching: MemoryCardQuery(taskID: "build-check")).map(\.note),
+                        ["Shared context."], "task filter does not drop shared files")
+    },
 ]

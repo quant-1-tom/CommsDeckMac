@@ -27,6 +27,26 @@ struct ContentView: View {
 
     @ObservedObject var model: DeckViewModel
 
+    /// UI-11: keyboard focus path. ⌥⌘1 (and closing the palette) moves focus to the sidebar;
+    /// with the sidebar focused, Up/Down step through its sources.
+    @FocusState private var isSidebarFocused: Bool
+
+    /// Sources in sidebar order, for Up/Down when the sidebar has keyboard focus.
+    private var sidebarSections: [DeckSection] { DeckSection.allCases.filter { $0 != .system } }
+
+    private func stepSidebarSection(_ direction: MoveCommandDirection) {
+        let sections = sidebarSections
+        guard let index = sections.firstIndex(of: model.selectedSection) else {
+            if let first = sections.first { model.selectSection(first) }
+            return
+        }
+        switch direction {
+        case .up where index > 0: model.selectSection(sections[index - 1])
+        case .down where index < sections.count - 1: model.selectSection(sections[index + 1])
+        default: break
+        }
+    }
+
     var body: some View {
         GeometryReader { proxy in
             // Automatically collapse side panes if the user shrinks the window very narrow,
@@ -40,6 +60,12 @@ struct ContentView: View {
                     SidebarView(model: model)
                         .frame(width: model.sidebarWidth)
                         .frame(maxHeight: .infinity)
+                        .focusable()
+                        .focused($isSidebarFocused)
+                        .focusSection()
+                        .onMoveCommand(perform: stepSidebarSection)
+                        .accessibilityElement(children: .contain)
+                        .accessibilityLabel("Sidebar")
 
                     VerticalSplitter(
                         onDrag: { deltaX in model.dragSidebarSplitter(translationX: deltaX) },
@@ -75,6 +101,13 @@ struct ContentView: View {
                 }
             }
             .frame(width: proxy.size.width, height: proxy.size.height)
+            .sheet(isPresented: $model.isCommandPaletteVisible) {
+                CommandPaletteView(model: model)
+            }
+        }
+        .onChange(of: model.sidebarFocusRequest) { _ in
+            if !model.isSidebarVisible { model.isSidebarVisible = true }
+            DispatchQueue.main.async { isSidebarFocused = true }
         }
         .frame(minWidth: 520, idealWidth: 1040, minHeight: 380, idealHeight: 660)
         .background(DeckTheme.canvasBackground)

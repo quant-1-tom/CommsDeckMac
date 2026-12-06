@@ -37,6 +37,8 @@ struct AccountsView: View {
                         .foregroundStyle(.secondary)
                 }
 
+                QuotaSelectorExplanationView()
+
                 ForEach(runtimes, id: \.seat) { runtime in
                     let name = Seats.descriptor(for: runtime.seat).displayName
                     AgentAccountCard(

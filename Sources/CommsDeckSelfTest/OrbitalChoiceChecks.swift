@@ -191,4 +191,140 @@ let orbitalChoiceChecks: [Check] = [
         let empty = OrbitalChoiceCommand.run(["--root", root.path, "--kinds", "devin"], now: choiceNow)
         try expect(!empty.choiceRecommended, "devin alone has its switch off")
     },
+
+    Check(name: "quota explanation: a stored snapshot keeps the selector's eligible, excluded, and reason text") {
+        let claude = AccountUsage(
+            seat: "claude", state: .ok, plan: "Max",
+            windows: [UsageWindow(label: "Weekly", usedPercent: 20, resetsAt: nil)],
+            fetched: choiceNow.addingTimeInterval(-3_600))
+        let codex = AccountUsage(
+            seat: "codex", state: .ok, plan: "Pro",
+            windows: [UsageWindow(label: "5 hours", usedPercent: 55, resetsAt: nil)],
+            fetched: choiceNow.addingTimeInterval(-3_600))
+        let snapshot = [claude, codex]
+        let candidates = [
+            OrbitalChoiceCandidate(seat: "codex", registered: true, policy: onPolicy, usage: nil),
+            OrbitalChoiceCandidate(seat: "claude", registered: true, policy: onPolicy, usage: nil),
+            OrbitalChoiceCandidate(seat: "devin", registered: true, policy: AgentToolPolicy.allOff, usage: nil),
+        ]
+        let explanation = QuotaSelectorExplanation.make(
+            snapshot: snapshot, candidates: candidates, ownerOrder: ["codex", "claude"], now: choiceNow)
+        let bound = candidates.map { candidate in
+            OrbitalChoiceCandidate(
+                seat: candidate.seat, registered: candidate.registered, policy: candidate.policy,
+                usage: snapshot.first { $0.seat == candidate.seat })
+        }
+        let choice = OrbitalChoiceSelector.choose(
+            candidates: bound, ownerOrder: ["codex", "claude"], now: choiceNow)
+        try expectEqual(explanation.recommendation?.reason, choice.reason, "reason is the selector's own sentence")
+        try expectEqual(explanation.reasonText, choice.reason, "reason text matches")
+        try expectEqual(explanation.recommendation?.eligible.map(\.seat), choice.ranking.map(\.seat), "eligible order is the selector ranking")
+        try expectEqual(explanation.recommendation?.eligible.map(\.note), choice.ranking.map(\.note), "eligible notes are the selector's own")
+        try expectEqual(explanation.eligibleText, choice.ranking.map { "\($0.seat) — \($0.note)" }.joined(separator: "\n"), "eligible text keeps the selector lines")
+        try expectEqual(explanation.recommendation?.excluded.map(\.note), choice.excluded.map(\.note), "excluded notes are the selector's own")
+        try expect(explanation.excludedText.contains("Sub-agents switch is off"), "devin keeps the selector's exclusion: \(explanation.excludedText)")
+        try expectEqual(explanation.quotaWindowText, choice.ranking.first?.note ?? "", "quota window is the recommended seat's selector note")
+        try expect(explanation.quotaWindowText.contains("Weekly"), "window name comes from the selector note")
+        try expectEqual(explanation.liveDispatch, QuotaSelectorExplanation.unknownWord, "a computed seat is not the live dispatch")
+        try expectEqual(explanation.reservedCapacity, QuotaSelectorExplanation.unknownWord, "no reserved capacity is stored")
+        try expectEqual(explanation.policyOverride, QuotaSelectorExplanation.unknownWord, "no policy override is stored")
+        try expect(explanation.liveDispatch != (choice.recommended ?? ""), "the recommended seat is not labeled as live dispatch")
+    },
+
+    Check(name: "quota explanation: stored decision, reserved capacity, and override stay separate from the selector") {
+        let claude = AccountUsage(
+            seat: "claude", state: .ok, plan: "Max",
+            windows: [UsageWindow(label: "Weekly", usedPercent: 20, resetsAt: nil)],
+            fetched: choiceNow.addingTimeInterval(-600))
+        let candidates = [
+            OrbitalChoiceCandidate(seat: "claude", registered: true, policy: onPolicy, usage: claude),
+            OrbitalChoiceCandidate(seat: "codex", registered: true, policy: onPolicy, usage: nil),
+        ]
+        let plain = QuotaSelectorExplanation.make(snapshot: [claude], candidates: candidates, now: choiceNow)
+        let stored = QuotaSelectorExplanation.make(
+            snapshot: [claude], candidates: candidates, now: choiceNow,
+            storedLiveDecision: "codex",
+            storedReservedCapacity: "1 orbital held for the pilot",
+            storedPolicyOverride: "prefer codex")
+        try expectEqual(stored.liveDispatch, "codex", "stored decision is shown as stored")
+        try expectEqual(stored.reservedCapacity, "1 orbital held for the pilot", "stored reserved capacity is shown")
+        try expectEqual(stored.policyOverride, "prefer codex", "stored override is shown and not applied")
+        try expectEqual(stored.recommendation?.eligible.map(\.seat), plain.recommendation?.eligible.map(\.seat), "override does not change the selector ranking")
+        try expectEqual(stored.reasonText, plain.reasonText, "override does not rewrite the selector reason")
+        try expectEqual(stored.recommendation?.recommended, "claude", "selector still recommends the quota seat")
+        try expect(stored.liveDispatch != (stored.recommendation?.recommended ?? ""), "stored decision stays off the recommendation")
+        try expectEqual(
+            QuotaSelectorExplanation.make(snapshot: [claude], candidates: candidates, now: choiceNow, storedLiveDecision: "  ").liveDispatch,
+            QuotaSelectorExplanation.unknownWord,
+            "blank stored decision is Unknown")
+    },
+
+    Check(name: "quota explanation: no stored snapshot stays Unknown and is not a fresh choice") {
+        let claude = AccountUsage(
+            seat: "claude", state: .ok, plan: "Max",
+            windows: [UsageWindow(label: "Weekly", usedPercent: 20, resetsAt: nil)],
+            fetched: choiceNow.addingTimeInterval(-600))
+        let explanation = QuotaSelectorExplanation.make(
+            snapshot: [],
+            candidates: [OrbitalChoiceCandidate(seat: "claude", registered: true, policy: onPolicy, usage: claude)],
+            now: choiceNow)
+        try expectEqual(explanation.recommendation?.recommended, nil as String?, "no recommendation without a snapshot")
+        try expectEqual(explanation.reasonText, QuotaSelectorExplanation.unknownWord, "reason stays Unknown")
+        try expectEqual(explanation.eligibleText, QuotaSelectorExplanation.unknownWord, "eligible stays Unknown")
+        try expectEqual(explanation.excludedText, QuotaSelectorExplanation.unknownWord, "excluded stays Unknown")
+        try expectEqual(explanation.quotaWindowText, QuotaSelectorExplanation.unknownWord, "quota window stays Unknown")
+        try expectEqual(explanation.liveDispatch, QuotaSelectorExplanation.unknownWord, "live dispatch stays Unknown")
+        try expect(!explanation.reasonText.localizedCaseInsensitiveContains("claude"), "the in-memory seat is not presented")
+    },
+
+    Check(name: "quota explanation: exclusion text and the Accounts view stay read-only") {
+        let codex = AccountUsage(
+            seat: "codex", state: .ok, plan: "Pro",
+            windows: [UsageWindow(label: "Weekly", usedPercent: 10, resetsAt: nil)],
+            fetched: choiceNow.addingTimeInterval(-30 * 3_600))
+        let explanation = QuotaSelectorExplanation.make(
+            snapshot: [codex],
+            candidates: [OrbitalChoiceCandidate(seat: "codex", registered: false, policy: onPolicy, usage: nil)],
+            now: choiceNow)
+        try expect(explanation.excludedText.contains("no executor registered"), "excluded text is the selector's: \(explanation.excludedText)")
+        try expect(explanation.reasonText.contains("No seat is available"), "reason is the selector's: \(explanation.reasonText)")
+        try expectEqual(explanation.quotaWindowText, QuotaSelectorExplanation.unknownWord, "a stale excluded seat names no window")
+        try expectEqual(explanation.eligibleText, "", "the selector ranked nobody")
+        try expectEqual(explanation.liveDispatch, QuotaSelectorExplanation.unknownWord, "still not live dispatch")
+
+        let root = fixtureRoot()
+        try writePolicy(root, seat: "claude", subagents: true)
+        try writePolicy(root, seat: "codex", subagents: true)
+        try writeOwnerOrder(root, ["codex", "claude"])
+        writeUsage(root, AccountUsage(
+            seat: "claude", state: .ok, plan: "Max",
+            windows: [UsageWindow(label: "Weekly", usedPercent: 20, resetsAt: nil)],
+            fetched: choiceNow.addingTimeInterval(-3_600)))
+        writeUsage(root, AccountUsage(
+            seat: "codex", state: .ok, plan: "Pro",
+            windows: [UsageWindow(label: "5 hours", usedPercent: 55, resetsAt: nil)],
+            fetched: choiceNow.addingTimeInterval(-3_600)))
+        let loaded = QuotaSelectorExplanation.load(
+            root: root, now: choiceNow, kinds: ["codex", "claude", "devin"])
+        try expectEqual(loaded.recommendation?.recommended, "claude", "load uses the stored snapshot")
+        try expect(loaded.quotaWindowText.contains("tightest window (Weekly)"), "loaded window is the selector note")
+        try expect(loaded.excludedText.contains("devin — Sub-agents switch is off"), "loaded exclusion is the selector note")
+        try expectEqual(loaded.liveDispatch, QuotaSelectorExplanation.unknownWord, "load does not invent a live dispatch")
+
+        let repo = URL(fileURLWithPath: FileManager.default.currentDirectoryPath, isDirectory: true)
+        let view = try String(
+            contentsOf: repo.appendingPathComponent("Sources/CommsDeck/QuotaSelectorExplanationView.swift"), encoding: .utf8)
+        let accounts = try String(
+            contentsOf: repo.appendingPathComponent("Sources/CommsDeck/AccountsScreen.swift"), encoding: .utf8)
+        try expect(accounts.contains("QuotaSelectorExplanationView("), "Accounts includes the explanation")
+        try expect(view.contains("recommendationLabel"), "the recommendation has its own label")
+        try expect(view.contains("liveDispatchLabel"), "live dispatch is labeled separately")
+        try expect(view.contains("explanation.liveDispatch"), "the decision row reads the stored dispatch")
+        try expect(view.contains("line.note"), "eligible and excluded rows keep the selector note")
+        try expect(view.contains("unknownWord"), "missing values use the shared Unknown word")
+        try expect(!view.contains("explanation.recommendation?.recommended"), "the decision row does not show the selector seat")
+        for marker in ["Toggle", "Slider", "Stepper", "TextField", "Button", "Picker", "save(", "setUsage", "raiseLimit"] {
+            try expect(!view.contains(marker), "QuotaSelectorExplanationView.swift must not contain \(marker)")
+        }
+    },
 ]

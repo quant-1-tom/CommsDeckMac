@@ -18,8 +18,15 @@ struct ReplyTimeLimitCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("Reply time limit")
-                .font(.headline)
+            HStack {
+                Text("Reply time limit")
+                    .font(.headline)
+                    .accessibilityAddTraits(.isHeader)
+                Spacer()
+                Text("Now: \(ReplyTimeLimit.label(for: minutes))")
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
             Text("The longest one reply may take before the app stops the agent. Large edits, builds and long reviews can take longer than a few minutes. A change applies to the next reply, not one already running.")
                 .font(.caption)
                 .foregroundStyle(.secondary)

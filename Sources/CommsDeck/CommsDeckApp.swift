@@ -33,6 +33,20 @@ struct CommsDeckApp: App {
             ContentView(model: model)
         }
         .defaultSize(width: 1040, height: 660)
+        .commands {
+            // UI-11: ⌘K and ⌥⌘1 were not bound anywhere in the app.
+            CommandGroup(after: .toolbar) {
+                Button("Command Palette\u{2026}") {
+                    model.isCommandPaletteVisible = true
+                }
+                .keyboardShortcut("k", modifiers: [.command])
+
+                Button("Move Focus to Sidebar") {
+                    model.sidebarFocusRequest += 1
+                }
+                .keyboardShortcut("1", modifiers: [.command, .option])
+            }
+        }
 
         // Slide 05 & Slide 10: "The menu bar surfaces decisions and stalled deliveries.
         // Open the full timeline when needed."

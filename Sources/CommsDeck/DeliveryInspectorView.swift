@@ -41,6 +41,10 @@ struct DeliveryInspectorView: View {
                         }
                     }
 
+                // UI-09: the capability and usage console, over the same stored usage.
+                Divider().overlay(DeckTheme.subtleBorder)
+                CapabilityConsoleView(model: model)
+
                 if panels.contains(.noteReceipts), let entry = model.selectedEntry {
                     Divider().overlay(DeckTheme.subtleBorder)
                     noteInspectorHeader(entry)

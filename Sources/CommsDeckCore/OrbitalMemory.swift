@@ -171,15 +171,122 @@ public struct OrbitalMemoryEntry: Identifiable, Sendable {
     public var date: Date? { step.timestamp ?? document.modified }
 }
 
+/// What the memory browser is asking to see. Search compares note text only.
+public struct MemoryCardQuery: Equatable, Sendable {
+    public var text: String
+    public var orbital: String?
+    public var taskID: String?
+    public var showClosed: Bool
+
+    public init(text: String = "", orbital: String? = nil, taskID: String? = nil, showClosed: Bool = false) {
+        self.text = text
+        self.orbital = orbital
+        self.taskID = taskID
+        self.showClosed = showClosed
+    }
+}
+
+/// One card built from a step note or a shared file `MemorySnapshot` already loaded.
+/// Confidence, type, and revision are not stored on those files, so each is the word Unknown.
+public struct MemoryCard: Equatable, Identifiable, Sendable {
+    public static let unknown = "Unknown"
+
+    public let id: String
+    public let orbital: String
+    public let task: String
+    public let taskID: String?
+    public let timestamp: Date?
+    /// True when `timestamp` is the step's own prefix. False when it is the file's modification time.
+    public let timestampIsStepTime: Bool
+    public let sourceFile: String
+    public let sourceLine: Int?
+    /// The loaded note, or the shared file body. Search reads this and nothing else.
+    public let note: String
+    public let confidence: String
+    public let type: String
+    public let revision: String
+    public let closed: Bool
+    public let endedWithoutReport: Bool
+    public let document: MemoryDocument
+    public let line: Int?
+
+    /// The source line, or Unknown when the card is a whole file with no line.
+    public var sourceLineLabel: String { sourceLine.map(String.init) ?? Self.unknown }
+
+    init(step entry: OrbitalMemoryEntry, tasks: [CommsTask]) {
+        self.init(id: "step:\(entry.document.file.path):\(entry.step.number)", orbital: entry.orbital,
+                  taskID: entry.taskID, tasks: tasks, timestamp: entry.date,
+                  timestampIsStepTime: entry.step.timestamp != nil, sourceFile: entry.document.file.path,
+                  sourceLine: entry.step.number, note: entry.step.text, closed: entry.run?.closed == true,
+                  endedWithoutReport: entry.run?.endedWithoutReport == true, document: entry.document,
+                  line: entry.step.number)
+    }
+
+    init(shared document: MemoryDocument, note: String) {
+        self.init(id: "shared:\(document.file.path)", orbital: "", taskID: nil, tasks: [],
+                  timestamp: document.modified, timestampIsStepTime: false, sourceFile: document.file.path,
+                  sourceLine: nil, note: note, closed: false, endedWithoutReport: false, document: document,
+                  line: nil)
+    }
+
+    private init(id: String, orbital: String, taskID: String?, tasks: [CommsTask], timestamp: Date?,
+                 timestampIsStepTime: Bool, sourceFile: String, sourceLine: Int?, note: String,
+                 closed: Bool, endedWithoutReport: Bool, document: MemoryDocument, line: Int?) {
+        self.id = id
+        self.orbital = orbital.isEmpty ? Self.unknown : orbital
+        self.taskID = taskID
+        self.task = Self.taskLabel(id: taskID, tasks: tasks)
+        self.timestamp = timestamp
+        self.timestampIsStepTime = timestampIsStepTime
+        self.sourceFile = sourceFile
+        self.sourceLine = sourceLine
+        self.note = note
+        self.confidence = Self.unknown
+        self.type = Self.unknown
+        self.revision = Self.unknown
+        self.closed = closed
+        self.endedWithoutReport = endedWithoutReport
+        self.document = document
+        self.line = line
+    }
+
+    /// Board title when the note names a task, otherwise the id, otherwise Unknown.
+    private static func taskLabel(id: String?, tasks: [CommsTask]) -> String {
+        guard let id, !id.isEmpty else { return unknown }
+        let title = tasks.first { $0.id == id }?.title.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !title.isEmpty else { return id }
+        return title == id ? id : "\(title) (\(id))"
+    }
+
+    /// Orbital, task, and closed apply to step cards. Shared files have none of those, so they
+    /// only honor the note-text search. The scan is the loaded string, not a full-text index.
+    func included(in query: MemoryCardQuery, noteSearchOnly: Bool) -> Bool {
+        if !noteSearchOnly {
+            if !query.showClosed && closed { return false }
+            if let orbital = query.orbital, self.orbital != orbital { return false }
+            if let taskID = query.taskID, self.taskID != taskID { return false }
+        }
+        let needle = query.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !needle.isEmpty else { return true }
+        return note.localizedStandardContains(needle)
+    }
+}
+
 public struct MemorySnapshot: Sendable {
     public let steps: [OrbitalMemoryEntry]
     public let shared: [MemoryDocument]
     public let tasks: [CommsTask]
+    /// Step notes as cards, in the same order as `steps`.
+    public let stepCards: [MemoryCard]
+    /// Shared files as cards, in the same order as `shared`.
+    public let sharedCards: [MemoryCard]
 
     public init(steps: [OrbitalMemoryEntry] = [], shared: [MemoryDocument] = [], tasks: [CommsTask] = []) {
         self.steps = steps
         self.shared = shared
         self.tasks = tasks
+        stepCards = steps.map { MemoryCard(step: $0, tasks: tasks) }
+        sharedCards = shared.map { MemoryCard(shared: $0, note: $0.read() ?? "") }
     }
 
     public static func load(root: URL) -> Self {
@@ -229,5 +336,15 @@ public struct MemorySnapshot: Sendable {
                 return lhs == rhs ? $0.file.path < $1.file.path : lhs > rhs
             }
         return Self(steps: steps, shared: shared, tasks: tasks)
+    }
+
+    /// Step cards narrowed by orbital, task, closed runs, and the loaded note text.
+    public func stepCards(matching query: MemoryCardQuery) -> [MemoryCard] {
+        stepCards.filter { $0.included(in: query, noteSearchOnly: false) }
+    }
+
+    /// Shared files stay listed under an orbital or task filter. Search still uses their text.
+    public func sharedCards(matching query: MemoryCardQuery) -> [MemoryCard] {
+        sharedCards.filter { $0.included(in: query, noteSearchOnly: true) }
     }
 }

@@ -179,4 +179,60 @@ let accountUsageChecks: [Check] = [
         try expectEqual(signedIn.plan, "Pro", "plan")
         try expectEqual(signedIn.windows.first?.usedPercent, 37.5, "used percent from vibe-acp")
     },
+
+    Check(name: "usage console: one card per provider with auth state and read time") {
+        let grok = GrokUsageSource.parse(data: Data(#"{"status":"ok","plan":"Premium","period":"weekly","usedPercent":91.41,"resetsAt":"2026-12-05T16:13:06Z"}"#.utf8), now: usageNow)
+        let codex = CodexUsageSource.parse(rpcResult: Data(#"{"id":1,"error":{"code":-32000,"message":"Login required"}}"#.utf8), now: usageNow)
+        let vibe = AccountUsage(seat: "vibe", state: .notInstalled, fetched: usageNow)
+        let console = CapabilityConsole.make(from: [grok, codex, vibe], now: usageNow)
+        try expectEqual(console.cards.map(\.seat), ["grok", "codex", "vibe"], "one card per provider, in seat order")
+        try expectEqual(console.cards.map(\.authState), ["Signed in", "Signed out", "Not installed"], "auth state per card")
+        try expect(console.cards.allSatisfy { $0.readAt == usageNow }, "each card keeps when its reading was taken")
+        try expectEqual(console.cards[0].plan, "Premium", "plan name carried over")
+        try expectEqual(console.cards[0].quotas.map(\.label), ["Weekly"], "the reported window keeps its label")
+        try expectEqual(console.cards[0].quotas.map(\.remainingText), ["9% left"], "remaining clamped from the stored percent")
+    },
+
+    Check(name: "usage console: missing or unknown quota is Unknown, never zero") {
+        // No windows at all: one Unknown quota row, never a zero.
+        let signedOut = AccountUsage(seat: "grok", state: .signedOut, fetched: usageNow)
+        let console = CapabilityConsole.make(from: [signedOut], now: usageNow)
+        try expectEqual(console.cards[0].quotas.count, 1, "one quota row")
+        try expectEqual(console.cards[0].quotas[0].remaining, nil as String?, "no remaining is stored")
+        try expectEqual(console.cards[0].quotas[0].remainingText, CapabilityConsole.unknownWord, "shown as Unknown")
+        try expectEqual(console.cards[0].quotas[0].resetsAt, nil as Date?, "no reset is stored")
+        try expect(!console.cards[0].quotas[0].remainingText.contains("0"), "the word Unknown never hides a zero")
+
+        // A window without a reset time shows an Unknown reset, and the known quota still shows.
+        let claude = ClaudeUsageSource.parse(usageText: "Current session: 13% used\nCurrent week (all models): 10% used", now: usageNow)
+        let withWindows = CapabilityConsole.make(from: [claude], now: usageNow)
+        try expectEqual(withWindows.cards[0].quotas.map(\.remainingText), ["87% left", "90% left"], "known quotas still show")
+        try expect(withWindows.cards[0].quotas.allSatisfy { $0.resetsAt == nil }, "no reset given")
+        // A percent the account should not have reported counts as Unknown too.
+        let wild = AccountUsage(seat: "claude", state: .ok, windows: [UsageWindow(label: "Daily", usedPercent: -5, resetsAt: nil)], fetched: usageNow)
+        try expectEqual(CapabilityConsole.make(from: [wild], now: usageNow).cards[0].quotas[0].remainingText, CapabilityConsole.unknownWord, "out-of-range percent is Unknown")
+    },
+
+    Check(name: "usage console: role, scope, inherited limit and blocked permission stay Unknown") {
+        let usage = GrokUsageSource.parse(data: Data(#"{"status":"ok","plan":"Premium","period":"weekly","usedPercent":91.41,"resetsAt":"2026-12-05T16:13:06Z"}"#.utf8), now: usageNow)
+        let card = CapabilityConsole.make(from: [usage], now: usageNow).cards[0]
+        try expectEqual(card.role, nil as String?, "no role on the stored usage")
+        try expectEqual(card.scope, nil as String?, "no scope on the stored usage")
+        try expectEqual(card.inheritedLimit, nil as String?, "no inherited limit on the stored usage")
+        try expectEqual(card.blockedPermission, nil as String?, "no blocked permission on the stored usage")
+    },
+
+    Check(name: "usage console: the view is read-only and wired into the inspector") {
+        let root = URL(fileURLWithPath: FileManager.default.currentDirectoryPath, isDirectory: true)
+        let view = try String(
+            contentsOf: root.appendingPathComponent("Sources/CommsDeck/CapabilityConsoleView.swift"), encoding: .utf8)
+        let inspector = try String(
+            contentsOf: root.appendingPathComponent("Sources/CommsDeck/DeliveryInspectorView.swift"), encoding: .utf8)
+        try expect(inspector.contains("CapabilityConsoleView(model: model)"), "the inspector shows the console")
+        // The console reads the stored usage; it must carry no control that changes a limit.
+        for marker in ["refreshAccountUsage(force:", "setUsage", "raiseLimit", "Slider", "Stepper", "TextField", "Toggle"] {
+            try expect(!view.contains(marker), "CapabilityConsoleView.swift must not contain \(marker)")
+        }
+        try expect(view.contains("unknownWord"), "the view shows the shared Unknown word")
+    },
 ]
