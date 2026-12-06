@@ -151,7 +151,7 @@ struct SecondarySurfaceCenterView: View {
     }
 }
 
-/// The task board, shared by the Tasks destination and Mission Control. Hyperdrive
+/// The task board, shown by the Tasks destination. Hyperdrive
 /// lives beside the Warp Core, not here.
 struct TaskBoardView: View {
 
@@ -246,7 +246,9 @@ struct TaskBoardView: View {
                 ForEach(stages) { stage in
                     let items = visibleTasks.filter { $0.status == stage }.sorted { $0.updated > $1.updated }
                     if !items.isEmpty {
-                        VStack(alignment: .leading, spacing: 8) {
+                        // Lazy: the board re-evaluates on every model publish (each 1.5 s
+                        // refresh); build only visible rows.
+                        LazyVStack(alignment: .leading, spacing: 8) {
                             taskStageHeading(stage, count: items.count)
                             ForEach(items) { task in
                                 taskRow(task)
