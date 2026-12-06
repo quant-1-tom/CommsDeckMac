@@ -112,13 +112,16 @@ public final class GrokDispatcher: SubagentExecutor, @unchecked Sendable {
         return briefing.rules() + "\n\n" + briefing.statusBlock()
     }
 
-    private func makeBriefing() -> AgentBriefing {
+    /// `policy` overrides the seat's saved switches (a delegated turn's narrower policy);
+    /// the briefing's `git status` is gated as `git.status` on that policy's grant.
+    private func makeBriefing(policy override: AgentToolPolicy? = nil) -> AgentBriefing {
+        let policy = override ?? tools.load(seat: Self.seat)
         var briefing = AgentBriefing(
             seat: Self.seat,
             otherAgents: mailbox.configuredSeatIDs().filter { $0 != Self.seat },
-            policy: tools.load(seat: Self.seat),
+            policy: policy,
             workspacePath: workspace.path,
-            repositories: RepositoryContext.load(root: mailbox.root),
+            repositories: RepositoryContext.load(root: mailbox.root, actor: Self.seat, grant: policy.brokerGrant),
             nextVersionChange: VersionChangeStore(root: mailbox.root).load(),
             attachmentRoot: mailbox.root,
             subagentKinds: subagentHub?.registeredSeats ?? Subagents.kinds,
@@ -195,7 +198,9 @@ public final class GrokDispatcher: SubagentExecutor, @unchecked Sendable {
             try? sessions.save(sessionID: sessionID, seat: Self.seat)
             let finalText = SubagentHub.reply(rawText, hub: subagentHub, caller: Self.seat, callerPolicy: briefing.policy, replyTo: target, hops: turn.hops)
             let extracted = VersionChange.extractTag(from: finalText)
-            if let suggested = extracted.change { try? VersionChangeStore(root: mailbox.root).save(suggested) }
+            if let suggested = extracted.change {
+            VersionChangeStore(root: mailbox.root).save(suggested, actor: Self.seat, grant: briefing.policy.brokerGrant)
+        }
             trace.seconds = Date().timeIntervalSince(turnStarted)
             let plan = AgentNotes.plan(
                 text: extracted.text,
@@ -210,7 +215,8 @@ public final class GrokDispatcher: SubagentExecutor, @unchecked Sendable {
                 return .replied(recipient: target)
             }
             do {
-                let posted = try AgentReplyPoster.post(plan, from: Self.seat, replyTarget: target, mailbox: mailbox)
+                let posted = try AgentReplyPoster.post(plan, from: Self.seat, replyTarget: target, mailbox: mailbox,
+                                                    grant: briefing.policy.brokerGrant)
                 // Keep how it got there, so the reply can be opened to show it.
                 if let traceID = posted.traceNoteID {
                     try? TurnTraceStore(root: mailbox.root).save(trace, noteID: traceID)
@@ -249,8 +255,7 @@ public final class GrokDispatcher: SubagentExecutor, @unchecked Sendable {
         task: String, caller: String, policy: AgentToolPolicy, workspace scratch: URL, sessionID: String?,
         roleRequest: SubagentTurnRequest? = nil
     ) -> Result<SubagentTurnOutput, SubagentFailure> {
-        var briefing = makeBriefing()
-        briefing.policy = policy
+        var briefing = makeBriefing(policy: policy)
         briefing.workspacePath = scratch.path
         let prompt = roleRequest.map { briefing.subagentPrompt(for: $0) }
             ?? briefing.subagentPrompt(task: task, caller: caller)

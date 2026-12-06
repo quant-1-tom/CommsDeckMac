@@ -60,15 +60,8 @@ public extension AgentCLI {
 
     /// Runs a short command to completion and returns what it printed.
     ///
-    /// Output goes to temporary files rather than pipes. The CLI can leave a
-    /// background helper running that inherits its output, and with a pipe
-    /// that helper would keep this call waiting for output that never ends.
-    ///
-    /// `overPipes` is for a server that talks JSON-RPC over stdio, such as an ACP agent:
-    /// it may refuse to write to a file, and it quits at end of input before answering.
-    /// Its stdin and stdout are then pipes, the input stays open until the command is
-    /// stopped, and a background reader copies stdout into the same temporary file, so
-    /// nothing here ever waits for a pipe to close.
+    /// Both output streams use bounded, nonblocking pipes. When `overPipes` is set,
+    /// the stdin writer starts after spawn and keeps stdin open until shutdown.
     ///
     /// Blocks the calling thread, so call it off the main thread.
     /// - Parameter onStdoutLines: When given, it is called on the calling thread with each
@@ -85,28 +78,36 @@ public extension AgentCLI {
         stopWhenStdoutContains marker: String? = nil,
         overPipes: Bool = false
     ) -> CommandOutput {
+        run(
+            arguments, timeout: timeout, environment: extraEnvironment, input: input,
+            workingDirectory: workingDirectory, cancellation: cancellation, onStdoutLines: onStdoutLines,
+            stopWhenStdoutContains: marker, overPipes: overPipes, forceStartTimeSignals: false
+        )
+    }
+
+    // The self-check can exercise the fallback without changing host-wide behavior.
+    package func run(
+        _ arguments: [String],
+        timeout: TimeInterval = 30,
+        environment extraEnvironment: [String: String] = [:],
+        input: String? = nil,
+        workingDirectory: URL? = nil,
+        cancellation: TurnCancellation? = nil,
+        onStdoutLines: (([String]) -> Void)? = nil,
+        stopWhenStdoutContains marker: String? = nil,
+        overPipes: Bool = false,
+        forceStartTimeSignals: Bool
+    ) -> CommandOutput {
         if cancellation?.isCancelled == true {
             return CommandOutput(status: -1, stdout: "", stderr: "", cancelled: true)
         }
 
-        let temp = FileManager.default.temporaryDirectory
-        let stamp = UUID().uuidString
-        let outURL = temp.appendingPathComponent("commsdeck-cli-\(stamp).out")
-        let errURL = temp.appendingPathComponent("commsdeck-cli-\(stamp).err")
-        let inputURL = input.map { _ in temp.appendingPathComponent("commsdeck-cli-\(stamp).in") }
-        guard let outHandle = openAgentTempFile(outURL) else {
-            return CommandOutput(status: -1, stdout: "", stderr: "Could not create temporary command output.")
-        }
-        defer {
-            try? outHandle.close()
-            try? FileManager.default.removeItem(at: outURL)
-        }
-        guard let errHandle = openAgentTempFile(errURL) else {
-            return CommandOutput(status: -1, stdout: "", stderr: "Could not create temporary command error output.")
-        }
-        defer {
-            try? errHandle.close()
-            try? FileManager.default.removeItem(at: errURL)
+        let duration = Self.supervisedDuration(timeout)
+        let deadline = ProcessInfo.processInfo.systemUptime + duration
+        let stdout = AgentOutputStream()
+        let stderr = AgentOutputStream()
+        guard stdout.configure(), stderr.configure() else {
+            return CommandOutput(status: -1, stdout: "", stderr: "Could not configure command output pipes.")
         }
 
         let process = makeProcess(arguments: arguments, extraEnvironment: extraEnvironment)
@@ -115,6 +116,9 @@ public extension AgentCLI {
                 at: workingDirectory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700]
             )
             process.currentDirectoryURL = workingDirectory
+        }
+        let inputURL = input.map { _ in
+            FileManager.default.temporaryDirectory.appendingPathComponent("commsdeck-cli-\(UUID()).in")
         }
         var inputHandle: FileHandle?
         defer {
@@ -125,14 +129,17 @@ public extension AgentCLI {
         }
         var inputPipe: Pipe?
         defer { try? inputPipe?.fileHandleForWriting.close() }
+        var stdinWriter: AgentStdinPipeWriter?
+        defer { stdinWriter?.stop() }
         if overPipes, let input {
             let pipe = Pipe()
             inputPipe = pipe
-            do {
-                try pipe.fileHandleForWriting.write(contentsOf: Data(input.utf8))
-            } catch {
-                return CommandOutput(status: -1, stdout: "", stderr: "Could not write the command input.")
+            let fd = pipe.fileHandleForWriting.fileDescriptor
+            guard fcntl(fd, F_SETNOSIGPIPE, 1) != -1,
+                  fcntl(fd, F_SETFL, O_NONBLOCK) != -1 else {
+                return CommandOutput(status: -1, stdout: "", stderr: "Could not configure the command input pipe.")
             }
+            stdinWriter = AgentStdinPipeWriter(payload: Data(input.utf8), descriptor: fd)
         } else if let input, let inputURL {
             guard let handle = openAgentTempFile(inputURL) else {
                 return CommandOutput(status: -1, stdout: "", stderr: "Could not create the command input.")
@@ -145,81 +152,93 @@ public extension AgentCLI {
                 return CommandOutput(status: -1, stdout: "", stderr: "Could not write the command input.")
             }
         }
-        var outputPipe: Pipe?
-        if overPipes {
-            let pipe = Pipe()
-            outputPipe = pipe
-            pipe.fileHandleForReading.readabilityHandler = { handle in
-                let data = handle.availableData
-                if data.isEmpty {
-                    handle.readabilityHandler = nil
-                } else {
-                    try? outHandle.write(contentsOf: data)
-                }
-            }
+        // An inherited pipe endpoint identifies this turn even after reparenting.
+        let lineage = Pipe()
+        try? lineage.fileHandleForWriting.close()
+        let lineageFD = lineage.fileHandleForReading.fileDescriptor
+        guard let lineageHandle = AgentProcessTree.pipeHandle(getpid(), lineageFD) else {
+            return CommandOutput(status: -1, stdout: "", stderr: "Could not arm command process tracking.")
         }
-        let pid: pid_t
+        let spawn: (pid: pid_t, tracksResponsibility: Bool)
         do {
-            pid = try spawnAgent(
+            spawn = try spawnAgent(
                 process, input: inputPipe?.fileHandleForReading ?? inputHandle ?? (process.standardInput as? FileHandle),
-                output: outputPipe?.fileHandleForWriting ?? outHandle, error: errHandle
+                output: stdout.pipe.fileHandleForWriting, error: stderr.pipe.fileHandleForWriting,
+                lineageFD: lineageFD
             )
         } catch {
-            outputPipe?.fileHandleForReading.readabilityHandler = nil
             return CommandOutput(status: -1, stdout: "", stderr: "Could not start the command-line agent: \(error.localizedDescription)")
         }
-        // Only the child keeps these ends now: its exit closes stdout, and its stdin
-        // stays open through the write end held above.
-        try? outputPipe?.fileHandleForWriting.close()
+        let pid = spawn.pid
+        try? stdout.pipe.fileHandleForWriting.close()
+        try? stderr.pipe.fileHandleForWriting.close()
         try? inputPipe?.fileHandleForReading.close()
-        defer {
-            if let outputPipe {
-                outputPipe.fileHandleForReading.readabilityHandler = nil
-                try? outputPipe.fileHandleForReading.close()
-            }
-        }
+        stdinWriter?.start()
 
-        var tailer = OutputLineTailer(url: outURL)
-        let deadline = ProcessInfo.processInfo.systemUptime + timeout
-        var timedOut = false
+        var streams = [pollfd(), pollfd()]
+        // Keep the endpoint alive until cleanup so its kernel identity cannot be recycled.
+        defer { try? lineage.fileHandleForReading.close() }
+        var tree = AgentProcessTree(
+            root: pid, lineageHandle: lineageHandle, tracksResponsibility: spawn.tracksResponsibility,
+            forceStartTimeSignals: forceStartTimeSignals
+        )
         var cancelled = false
-        var status: Int32?
-        while status == nil {
-            if let onStdoutLines {
-                let lines = tailer.newLines()
-                if !lines.isEmpty { onStdoutLines(lines) }
-            }
-            if let marker, let sofar = try? String(contentsOf: outURL, encoding: .utf8), sofar.contains(marker) {
-                status = stopAgent(pid)
-                break
-            }
+        var timedOut = false
+        while true {
+            tree.refresh()
+            stdout.drain(onLines: onStdoutLines)
+            stderr.drain()
             cancelled = cancellation?.isCancelled == true
             timedOut = !cancelled && ProcessInfo.processInfo.systemUptime >= deadline
-            if cancelled || timedOut {
-                status = stopAgent(pid)
-                break
-            }
-            status = agentStatus(pid)
-            if status == nil { Thread.sleep(forTimeInterval: 0.1) }
-        }
-        if outputPipe != nil {
-            // Let the reader copy what was written just before the command ended.
-            Thread.sleep(forTimeInterval: 0.15)
-        }
-        if let onStdoutLines {
-            let rest = tailer.newLines(final: true)
-            if !rest.isEmpty { onStdoutLines(rest) }
+            if cancelled || timedOut || stdout.failure != nil || stderr.failure != nil { break }
+            if agentExited(pid) || (marker.map { stdout.contains($0) } ?? false) { break }
+            streams[0] = stdout.pollDescriptor
+            streams[1] = stderr.pollDescriptor
+            _ = poll(&streams, nfds_t(streams.count), 20)
         }
 
-        let stdout = (try? String(contentsOf: outURL, encoding: .utf8)) ?? ""
-        let stderr = (try? String(contentsOf: errURL, encoding: .utf8)) ?? ""
+        // Hold the leader PID until after the final group signal.
+        tree.discoverOrphans()
+        tree.signal(SIGTERM)
+        let graceDeadline = ProcessInfo.processInfo.systemUptime + 0.25
+        while tree.hasLiveMembers && ProcessInfo.processInfo.systemUptime < graceDeadline {
+            stdout.drain(onLines: onStdoutLines)
+            stderr.drain()
+            Thread.sleep(forTimeInterval: 0.01)
+            tree.refresh()
+        }
+        tree.discoverOrphans()
+        tree.signal(SIGKILL)
+        let drainDeadline = ProcessInfo.processInfo.systemUptime + 0.25
+        while true {
+            stdout.drain(onLines: onStdoutLines)
+            stderr.drain()
+            if agentExited(pid) && !tree.hasLiveMembers && stdout.done && stderr.done { break }
+            if ProcessInfo.processInfo.systemUptime >= drainDeadline { break }
+            Thread.sleep(forTimeInterval: 0.01)
+        }
+        let descendantsStillRunning = tree.hasLiveMembers
+        let status = agentStatus(pid)
+        if status == nil {
+            DispatchQueue.global().async { _ = agentStatus(pid, options: 0) }
+        }
+        stdout.finish(onLines: onStdoutLines)
+        stderr.finish()
+        let failure = stdout.failure ?? stderr.failure
+            ?? (status == nil || descendantsStillRunning || !stdout.done || !stderr.done
+                ? "Command shutdown did not finish." : nil)
         return CommandOutput(
-            status: status ?? -1,
-            stdout: stdout,
-            stderr: stderr,
+            status: failure == nil ? (status ?? -1) : -1,
+            stdout: failure == nil ? stdout.text : "",
+            stderr: failure ?? stderr.text,
             timedOut: timedOut,
             cancelled: cancelled
         )
+    }
+
+    // The Settings value labelled "No limit" is also subject to this safety ceiling.
+    package static func supervisedDuration(_ timeout: TimeInterval) -> TimeInterval {
+        timeout.isNaN ? 0 : min(max(0, timeout), 60 * 60)
     }
 
     /// Removes regular CLI temp files left behind for more than an hour.
@@ -271,8 +290,53 @@ private func openAgentTempFile(_ url: URL) -> FileHandle? {
     return FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
 }
 
+/// Sends input after spawn while the caller supervises the command.
+private final class AgentStdinPipeWriter {
+    private static let chunkBytes = 16 * 1024
+    private let payload: Data
+    private let descriptor: Int32
+    private let stopping = DispatchSemaphore(value: 0)
+    private let finished = DispatchGroup()
+
+    init(payload: Data, descriptor: Int32) {
+        self.payload = payload
+        self.descriptor = descriptor
+    }
+
+    func start() {
+        DispatchQueue.global(qos: .userInitiated).async(group: finished) { [self] in
+            payload.withUnsafeBytes { bytes in
+                guard let base = bytes.baseAddress else { return }
+                var offset = 0
+                while offset < bytes.count && stopping.wait(timeout: .now()) == .timedOut {
+                    let count = min(Self.chunkBytes, bytes.count - offset)
+                    let written = Darwin.write(descriptor, base.advanced(by: offset), count)
+                    if written > 0 {
+                        offset += written
+                    } else if written == -1 && errno == EINTR {
+                        continue
+                    } else if written == -1 && errno == EAGAIN {
+                        // Allow the reader to make room, or wake early when the command stops.
+                        if stopping.wait(timeout: .now() + .milliseconds(10)) == .success { return }
+                    } else {
+                        // A closed reader returns EPIPE because this descriptor suppresses SIGPIPE.
+                        return
+                    }
+                }
+            }
+        }
+    }
+
+    func stop() {
+        stopping.signal()
+        finished.wait()
+    }
+}
+
 /// Starts the configured CLI in a new process group before it can run any code.
-private func spawnAgent(_ process: Process, input: FileHandle?, output: FileHandle, error: FileHandle) throws -> pid_t {
+private func spawnAgent(
+    _ process: Process, input: FileHandle?, output: FileHandle, error: FileHandle, lineageFD: Int32
+) throws -> (pid: pid_t, tracksResponsibility: Bool) {
     guard let executable = process.executableURL else { throw POSIXError(.ENOENT) }
 
     func check(_ code: Int32) throws {
@@ -285,6 +349,7 @@ private func spawnAgent(_ process: Process, input: FileHandle?, output: FileHand
     let flags = POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_CLOEXEC_DEFAULT
     try check(posix_spawnattr_setflags(&attributes, Int16(flags)))
     try check(posix_spawnattr_setpgroup(&attributes, 0))
+    let tracksResponsibility = AgentProcessTree.armResponsibility(&attributes)
 
     var signals = sigset_t()
     sigemptyset(&signals)
@@ -308,6 +373,13 @@ private func spawnAgent(_ process: Process, input: FileHandle?, output: FileHand
     try check(posix_spawn_file_actions_adddup2(&actions, output.fileDescriptor, STDOUT_FILENO))
     try check(posix_spawn_file_actions_adddup2(&actions, error.fileDescriptor, STDERR_FILENO))
 
+    let inheritedFD = AgentProcessTree.lineageFD
+    if lineageFD == inheritedFD {
+        try check(posix_spawn_file_actions_addinherit_np(&actions, inheritedFD))
+    } else {
+        try check(posix_spawn_file_actions_adddup2(&actions, lineageFD, inheritedFD))
+    }
+
     let environment = process.environment ?? ProcessInfo.processInfo.environment
     var argv = ([executable.path] + (process.arguments ?? [])).map { strdup($0) }
     var envp = environment.map { strdup("\($0.key)=\($0.value)") }
@@ -321,7 +393,7 @@ private func spawnAgent(_ process: Process, input: FileHandle?, output: FileHand
 
     var pid: pid_t = 0
     try check(posix_spawn(&pid, executable.path, &actions, &attributes, &argv, &envp))
-    return pid
+    return (pid, tracksResponsibility)
 }
 
 /// Reaps the CLI when it exits and returns its exit code or signal number.
@@ -337,20 +409,238 @@ private func agentStatus(_ pid: pid_t, options: Int32 = WNOHANG) -> Int32? {
     return signal == 0 ? (status >> 8) & 0xff : signal
 }
 
-/// Gives the whole group time to exit before sending SIGKILL.
-private func stopAgent(_ pid: pid_t) -> Int32 {
-    kill(-pid, SIGTERM)
-    let deadline = ProcessInfo.processInfo.systemUptime + 2
-    var status = agentStatus(pid)
-    while kill(-pid, 0) == 0 || errno == EPERM {
-        if ProcessInfo.processInfo.systemUptime >= deadline {
-            kill(-pid, SIGKILL)
-            break
-        }
-        Thread.sleep(forTimeInterval: 0.05)
-        if status == nil { status = agentStatus(pid) }
+private final class AgentOutputStream {
+    private static let limit = 16 * 1024 * 1024
+    let pipe = Pipe()
+    private var data = Data()
+    private var lineStart = 0
+    private var eof = false
+    private(set) var failure: String?
+    var done: Bool { eof || failure != nil }
+    var text: String { String(data: data, encoding: .utf8) ?? "" }
+    var pollDescriptor: pollfd {
+        pollfd(fd: done ? -1 : pipe.fileHandleForReading.fileDescriptor, events: Int16(POLLIN), revents: 0)
     }
-    return status ?? agentStatus(pid, options: 0) ?? -1
+
+    func configure() -> Bool {
+        fcntl(pipe.fileHandleForReading.fileDescriptor, F_SETFL, O_NONBLOCK) != -1
+    }
+
+    func contains(_ marker: String) -> Bool {
+        marker.isEmpty || data.range(of: Data(marker.utf8)) != nil
+    }
+
+    func drain(onLines: (([String]) -> Void)? = nil) {
+        guard !done else { return }
+        var buffer = [UInt8](repeating: 0, count: 32 * 1024)
+        var lines: [String] = []
+        // Give the other stream and the supervisor a turn during a flood.
+        for _ in 0..<8 {
+            let count = read(pipe.fileHandleForReading.fileDescriptor, &buffer, buffer.count)
+            if count == 0 { eof = true; break }
+            if count < 0 {
+                if errno == EINTR { continue }
+                if errno != EAGAIN && errno != EWOULDBLOCK {
+                    failure = "Could not read command output."
+                }
+                break
+            }
+            guard count <= Self.limit - data.count else {
+                failure = "Command output exceeded the 16 MiB stream limit."
+                break
+            }
+            let start = data.count
+            data.append(contentsOf: buffer.prefix(count))
+            guard onLines != nil else { continue }
+            for index in 0..<count where buffer[index] == 0x0A {
+                let end = start + index
+                guard let line = String(data: data[lineStart..<end], encoding: .utf8) else {
+                    failure = "Command output was not valid UTF-8."
+                    break
+                }
+                lines.append(line)
+                lineStart = end + 1
+            }
+            if failure != nil { break }
+        }
+        if !lines.isEmpty { onLines?(lines) }
+    }
+
+    func finish(onLines: (([String]) -> Void)? = nil) {
+        guard failure == nil else { return }
+        guard String(data: data, encoding: .utf8) != nil else {
+            failure = "Command output was not valid UTF-8."
+            return
+        }
+        if let onLines, lineStart < data.count,
+           let line = String(data: data[lineStart...], encoding: .utf8) {
+            onLines([line])
+        }
+    }
+}
+
+private func agentExited(_ pid: pid_t) -> Bool {
+    var info = siginfo_t()
+    let result = waitid(P_PID, id_t(pid), &info, WEXITED | WNOHANG | WNOWAIT)
+    return result == 0 ? info.si_pid == pid : errno == ECHILD
+}
+
+/// Keeps observed descendants after they change process group or session.
+private struct AgentProcessTree {
+    static let lineageFD: Int32 = 3
+
+    // Layout of XNU's proc_uniqidentifierinfo.
+    private struct ProcessUniqueIdentifier {
+        var executableUUID = uuid_t(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+        var uniqueID: UInt64 = 0
+        var parentUniqueID: UInt64 = 0
+        var pidVersion: Int32 = 0
+        var originalParentPIDVersion: Int32 = 0
+        var reserved1: UInt64 = 0
+        var reserved2: UInt64 = 0
+    }
+
+    private typealias SignalWithAuditToken = @convention(c) (UnsafeMutablePointer<audit_token_t>, Int32) -> Int32
+    private typealias SetDisclaim = @convention(c) (UnsafeMutablePointer<posix_spawnattr_t?>, Int32) -> Int32
+    private typealias ResponsiblePID = @convention(c) (pid_t) -> pid_t
+
+    private static func resolve<T>(_ name: String, as type: T.Type) -> T? {
+        guard let handle = dlopen(nil, RTLD_LAZY) else { return nil }
+        defer { dlclose(handle) }
+        guard let symbol = dlsym(handle, name) else { return nil }
+        return unsafeBitCast(symbol, to: type)
+    }
+
+    // macOS 13 can track responsibility without the audit-token signal API.
+    private static let signalWithAuditToken = resolve("proc_signal_with_audittoken", as: SignalWithAuditToken.self)
+    private static let setDisclaim = resolve("responsibility_spawnattrs_setdisclaim", as: SetDisclaim.self)
+    private static let responsiblePID = resolve("responsibility_get_pid_responsible_for_pid", as: ResponsiblePID.self)
+
+    static func armResponsibility(_ attributes: inout posix_spawnattr_t?) -> Bool {
+        guard responsiblePID != nil, let setDisclaim else { return false }
+        // Make the CLI its own responsible process at spawn. Forks inherit that
+        // association even after setsid, reparenting, and closing all descriptors.
+        return setDisclaim(&attributes, 1) == 0
+    }
+
+    let root: pid_t
+    let lineageHandle: UInt64
+    let tracksResponsibility: Bool
+    private var descendants: [pid_t: proc_bsdinfo] = [:]
+    private let forceStartTimeSignals: Bool
+    private var pipeOnlyOrphanIDs = Set<pid_t>()
+
+    init(root: pid_t, lineageHandle: UInt64, tracksResponsibility: Bool, forceStartTimeSignals: Bool) {
+        self.root = root
+        self.lineageHandle = lineageHandle
+        self.tracksResponsibility = tracksResponsibility
+        self.forceStartTimeSignals = forceStartTimeSignals
+    }
+
+    mutating func refresh() {
+        descendants = descendants.filter { Self.matches($0.key, $0.value) }
+        pipeOnlyOrphanIDs.formIntersection(descendants.keys)
+        var parents = [root] + Array(descendants.keys)
+        var visited = Set<pid_t>()
+        while let parent = parents.popLast() {
+            guard visited.insert(parent).inserted else { continue }
+            for pid in Self.processes({ proc_listpids(UInt32(PROC_PPID_ONLY), UInt32(parent), $0, $1) }) {
+                guard descendants[pid] == nil,
+                      let member = Self.info(pid), member.pbi_ppid == UInt32(parent),
+                      parent == root || descendants[parent].map({ Self.matches(parent, $0) }) == true
+                else { continue }
+                descendants[pid] = member
+                parents.append(pid)
+            }
+        }
+    }
+
+    mutating func discoverOrphans() {
+        refresh()
+        for pid in Self.processes({ proc_listpids(UInt32(PROC_ALL_PIDS), 0, $0, $1) })
+        where pid != root && pid != getpid() && descendants[pid] == nil {
+            guard let member = Self.info(pid) else { continue }
+            let matchesResponsibility = tracksResponsibility && Self.responsiblePID?(pid) == root
+            if matchesResponsibility || Self.pipeHandle(pid, Self.lineageFD) == lineageHandle,
+               Self.matches(pid, member) {
+                descendants[pid] = member
+                if !matchesResponsibility { pipeOnlyOrphanIDs.insert(pid) }
+            }
+        }
+        refresh()
+    }
+
+    static func pipeHandle(_ pid: pid_t, _ fd: Int32) -> UInt64? {
+        var info = pipe_fdinfo()
+        let size = Int32(MemoryLayout<pipe_fdinfo>.size)
+        guard proc_pidfdinfo(pid, fd, PROC_PIDFDPIPEINFO, &info, size) == size,
+              info.pipeinfo.pipe_handle != 0 else { return nil }
+        return info.pipeinfo.pipe_handle
+    }
+
+    private static func auditToken(_ pid: pid_t, matching identity: proc_bsdinfo) -> audit_token_t? {
+        guard matches(pid, identity) else { return nil }
+        // XNU's PROC_PIDUNIQIDENTIFIERINFO includes the PID version used by audit tokens.
+        // Query libproc directly so no Mach task-port access is needed.
+        let uniqueIdentifierFlavor: Int32 = 17
+        var identifier = ProcessUniqueIdentifier()
+        let size = Int32(MemoryLayout<ProcessUniqueIdentifier>.size)
+        guard proc_pidinfo(pid, uniqueIdentifierFlavor, 0, &identifier, size) == size,
+              matches(pid, identity) else { return nil }
+        var token = audit_token_t()
+        token.val.5 = UInt32(pid)
+        token.val.7 = UInt32(bitPattern: identifier.pidVersion)
+        return token
+    }
+
+    var hasLiveMembers: Bool {
+        if Self.processes({ proc_listpids(UInt32(PROC_PGRP_ONLY), UInt32(root), $0, $1) })
+            .contains(where: { Self.info($0).map { $0.pbi_status != UInt32(SZOMB) } ?? false }) {
+            return true
+        }
+        return descendants.contains { Self.matches($0.key, $0.value) }
+    }
+
+    func signal(_ signal: Int32) {
+        kill(-root, signal)
+        if getpgid(root) != root { kill(root, signal) }
+        for (pid, identity) in descendants where getpgid(pid) != root {
+            if !forceStartTimeSignals, let send = Self.signalWithAuditToken {
+                // Exec can change the PID version. Capture it at delivery time and let
+                // the kernel reject it if the process identity changes before delivery.
+                if var token = Self.auditToken(pid, matching: identity) { _ = send(&token, signal) }
+            } else if !pipeOnlyOrphanIDs.contains(pid), Self.matches(pid, identity) {
+                // The start-time check and kill are separate operations on macOS 13.
+                kill(pid, signal)
+            }
+        }
+    }
+
+    private static func processes(_ list: (UnsafeMutableRawPointer?, Int32) -> Int32) -> [pid_t] {
+        let stride = MemoryLayout<pid_t>.stride
+        var pids = [pid_t](repeating: 0, count: max(32, Int(list(nil, 0)) / stride + 32))
+        while true {
+            let bytes = pids.withUnsafeMutableBytes { list($0.baseAddress, Int32($0.count)) }
+            guard bytes > 0 else { return [] }
+            if Int(bytes) < pids.count * stride {
+                return pids.prefix(Int(bytes) / stride).filter { $0 > 0 }
+            }
+            pids.append(contentsOf: [pid_t](repeating: 0, count: pids.count))
+        }
+    }
+
+    private static func info(_ pid: pid_t) -> proc_bsdinfo? {
+        var info = proc_bsdinfo()
+        let size = Int32(MemoryLayout<proc_bsdinfo>.size)
+        return proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size) == size ? info : nil
+    }
+
+    private static func matches(_ pid: pid_t, _ identity: proc_bsdinfo) -> Bool {
+        guard let current = info(pid) else { return false }
+        return current.pbi_status != UInt32(SZOMB)
+            && current.pbi_start_tvsec == identity.pbi_start_tvsec
+            && current.pbi_start_tvusec == identity.pbi_start_tvusec
+    }
 }
 
 /// Text helpers for output from command-line tools.

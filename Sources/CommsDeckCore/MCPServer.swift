@@ -36,10 +36,39 @@ public final class MCPServer {
     /// Diagnostic logger writing strictly outside `stdout` (so JSON-RPC framing stays pure).
     private let log: (String) -> Void
 
-    public init(mailbox: Mailbox, seat: String, log: @escaping (String) -> Void = { _ in }) {
+    /// Gates every tool (SEC-07): `send_message` is `message.send`, `read_messages`
+    /// is `message.read`, `set_status` is `seat.status.write` and `team_status` is
+    /// `seat.status.read`, all on the messaging scope.
+    public let actionBroker: ActionPolicyBroker
+
+    /// This seat's own grant (its `AgentToolPolicy.brokerGrant` unless injected),
+    /// checked by `actionBroker` before every tool runs.
+    private let messagingGrant: (grant: PolicyGrant, inheritance: PolicyInheritanceResult)
+
+    public init(mailbox: Mailbox, seat: String,
+                actionBroker: ActionPolicyBroker = .shared,
+                messagingGrant: (grant: PolicyGrant, inheritance: PolicyInheritanceResult)? = nil,
+                log: @escaping (String) -> Void = { _ in }) {
         self.mailbox = mailbox
         self.seat = seat.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        self.actionBroker = actionBroker
+        self.messagingGrant = messagingGrant ?? ActionPolicyBroker.seatGrant(root: mailbox.root, seat: self.seat)
         self.log = log
+    }
+
+    /// Runs `body` only under a permit for `action`; a deny returns the logged deny as a tool error.
+    private func gated(_ action: PolicyAction,
+                       _ body: () throws -> (text: String, isError: Bool)) -> (text: String, isError: Bool) {
+        do {
+            switch try actionBroker.run(actor: seat, rawAction: action.rawValue,
+                                        grant: messagingGrant.grant, inheritance: messagingGrant.inheritance,
+                                        { _ in try body() }) {
+            case .ran(let outcome, _): return outcome
+            case .denied(let decision): return (ActionGateDenied(decision: decision).localizedDescription, true)
+            }
+        } catch {
+            return (error.localizedDescription, true)
+        }
     }
 
     // MARK: - Stdio Loop
@@ -110,11 +139,11 @@ public final class MCPServer {
         case "send_message":
             outcome = sendMessage(arguments: arguments)
         case "read_messages":
-            outcome = readMessages()
+            outcome = gated(.readMessages) { readMessages() }
         case "set_status":
-            outcome = setStatus(arguments: arguments)
+            outcome = gated(.writeSeatStatus) { setStatus(arguments: arguments) }
         case "team_status":
-            outcome = teamStatus()
+            outcome = gated(.readSeatStatus) { teamStatus() }
         default:
             outcome = ("Unknown tool: \(name)", true)
         }
@@ -138,8 +167,14 @@ public final class MCPServer {
         let isPrivate = arguments["private"] as? Bool ?? false
 
         do {
-            let note = try mailbox.send(from: seat, to: to, text: text, quiet: quiet, isPrivate: isPrivate)
-            return ("Sent to \(note.to) (id \(note.id)).", false)
+            let outcome = try actionBroker.run(actor: seat, rawAction: PolicyAction.sendMessage.rawValue,
+                                               grant: messagingGrant.grant, inheritance: messagingGrant.inheritance) { _ in
+                try mailbox.send(from: seat, to: to, text: text, quiet: quiet, isPrivate: isPrivate)
+            }
+            switch outcome {
+            case .ran(let note, _): return ("Sent to \(note.to) (id \(note.id)).", false)
+            case .denied(let decision): return (ActionGateDenied(decision: decision).localizedDescription, true)
+            }
         } catch {
             return (error.localizedDescription, true)
         }

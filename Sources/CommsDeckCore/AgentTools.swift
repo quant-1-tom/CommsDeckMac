@@ -61,7 +61,7 @@ public enum AgentCapability: String, CaseIterable, Codable, Identifiable, Sendab
         case .runCommands:
             return "Run commands without asking. They can change files only in its workspace folder, but they can reach the internet."
         case .githubAccess:
-            return "Let it use git and gh as you, with your GitHub sign-in: read and change any repository your account can reach, push, open and merge pull requests, delete branches, and change settings. It also turns on shell commands and internet access. Nothing asks first."
+            return "Let it use git and gh as you, with a GitHub credential the app brokers for it: read and change any repository your account can reach, push, open and merge pull requests, delete branches, and change settings. Your token and keychain are never put in its prompts, logs or environment. It also turns on shell commands and internet access. Nothing asks first."
         case .useWeb:
             return "Look things up online. What it searches for leaves this Mac."
         case .remember:
@@ -150,7 +150,7 @@ public enum AgentSwitch: String, CaseIterable, Identifiable, Sendable {
     public var detail: String {
         switch self {
         case .administrator:
-            return "Read, create and change files in its workspace folder and on your Desktop, run shell commands, reach the internet, and use git and gh as you with your GitHub sign-in: push, open and merge pull requests, delete branches. Nothing asks first. It cannot use sudo or your password. Still blocked: this app\u{2019}s own messages, SSH keys, keychains, browser data, Documents and Downloads."
+            return "Read, create and change files in its workspace folder and on your Desktop, run shell commands, reach the internet, and use git and gh as you with an app-brokered GitHub credential: push, open and merge pull requests, delete branches. Nothing asks first. It cannot use sudo or your password. Still blocked: this app\u{2019}s own messages, SSH keys, keychains, browser data, Documents and Downloads."
         case .web:
             return "Look things up online. What it searches for leaves this Mac."
         case .memory:
@@ -250,8 +250,12 @@ public struct AgentToolPolicy: Codable, Equatable, Sendable {
         "CreateGoal", "UpdateGoal", "SwitchMode", "AskQuestion", "SendFeedback", "send_feedback",
     ]
 
-    /// Permission rules that are always denied, whatever is switched on.
-    private static let alwaysDeniedRules = ["MCPTool"]
+    /// Permission rules that are always denied, whatever is switched on. `MCPTool` has
+    /// no switch. The `Bash(…:*)` rules keep the privileged commands denied even when
+    /// the shell is on (SEC-03); the names come from the shared list so Devin and Grok
+    /// deny the same set.
+    private static let alwaysDeniedRules =
+        ["MCPTool"] + AgentSandbox.privilegedDenyRules(tool: "Bash")
 
     // MARK: CLI arguments
 
@@ -285,6 +289,12 @@ public struct AgentToolPolicy: Codable, Equatable, Sendable {
 
     /// Environment variables for one turn. Memory and workflows are off unless allowed.
     /// With GitHub access on, `gitHubBin` (the folder holding `gh`) goes first on `PATH`.
+    ///
+    /// The values go through `CredentialBroker` (SEC-04): no GitHub token variable and
+    /// no gh keyring redirection survives, whatever a caller merged in first. This
+    /// function never adds a credential: the only path that puts a scoped token under
+    /// `GH_TOKEN` is `CredentialBroker.workerEnvironment`, which throws for a grant
+    /// that is unknown, issued to another worker, revoked, rotated or expired.
     public func environment(gitHubBin: String? = nil) -> [String: String] {
         var values = [
             "GROK_MEMORY": isEnabled(.remember) ? "1" : "0",
@@ -294,7 +304,7 @@ public struct AgentToolPolicy: Codable, Equatable, Sendable {
             let base = ProcessInfo.processInfo.environment["PATH"] ?? "/usr/bin:/bin:/usr/sbin:/sbin"
             values["PATH"] = gitHubBin + ":" + base
         }
-        return values
+        return CredentialBroker.scrubbed(values)
     }
 
     /// Plain-language list for the agent's briefing and for the app's preview.

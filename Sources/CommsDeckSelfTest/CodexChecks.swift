@@ -386,6 +386,61 @@ let codexChecks: [Check] = [
         try expect(workspace.contains("*"), "glob denies sit under the workspace table")
     },
 
+    Check(name: "codex sandbox: the other CLI homes, the other seats' work folders and credential globs are denied") {
+        let text = CodexSandbox.configFile(appRoot: codexAppRoot, home: URL(fileURLWithPath: codexHomePath))
+        let exact = tomlSection(
+            text,
+            from: "[permissions.commsdeck-read.filesystem]",
+            to: "[permissions.commsdeck-read.filesystem.\":workspace_roots\"]"
+        )
+        for cli in ["claude", "devin", "github", "grok", "vibe"] {
+            try expect(
+                exact.contains("\"~/Library/Application Support/CommsDeck/\(cli)\" = \"deny\""),
+                "\(cli)'s home is denied"
+            )
+        }
+        for seat in ["claude", "devin", "grok", "vibe"] {
+            try expect(
+                exact.contains("\"~/Library/Application Support/CommsDeck/agents/\(seat)\" = \"deny\""),
+                "seat \(seat)'s work folder is denied"
+            )
+        }
+        try expect(
+            !exact.contains("\"~/Library/Application Support/CommsDeck/agents\" = \"deny\""),
+            "agents/ itself is not denied: Codex's workspace lives under it"
+        )
+        try expect(
+            !exact.contains("\"~/Library/Application Support/CommsDeck/agents/codex\" = \"deny\""),
+            "Codex's own work folder is not denied"
+        )
+        let workspace = tomlSection(
+            text,
+            from: "[permissions.commsdeck-read.filesystem.\":workspace_roots\"]",
+            to: "[permissions.commsdeck-read.network]"
+        )
+        for glob in ["**/auth.json", "**/.credentials.json"] {
+            try expect(workspace.contains("\"\(glob)\" = \"deny\""), "\(glob) is denied in the workspace")
+        }
+        let github = tomlSection(
+            text,
+            from: "[permissions.\(CodexSandbox.githubProfile).filesystem]",
+            to: "[permissions.\(CodexSandbox.githubProfile).filesystem.\":workspace_roots\"]"
+        )
+        try expect(
+            !github.contains("\"~/Library/Application Support/CommsDeck/github\" = \"deny\""),
+            "the github profile keeps the gh home readable, because gh runs from there"
+        )
+        let shell = tomlSection(
+            text,
+            from: "[permissions.\(CodexSandbox.networkWriteProfile).filesystem]",
+            to: "[permissions.\(CodexSandbox.networkWriteProfile).filesystem.\":workspace_roots\"]"
+        )
+        try expect(
+            shell.contains("\"~/Library/Application Support/CommsDeck/github\" = \"deny\""),
+            "the shell profile still denies the gh home"
+        )
+    },
+
     Check(name: "codex sandbox: install writes the profiles once and rewrites them when they change") {
         let home = FileManager.default.temporaryDirectory
             .appendingPathComponent("comms-deck-codexsbx-\(UUID().uuidString)", isDirectory: true)

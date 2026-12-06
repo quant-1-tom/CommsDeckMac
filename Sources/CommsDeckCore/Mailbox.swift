@@ -16,8 +16,8 @@
 //  Design invariants (Slide 08 — "System Design"):
 //    1. Queue first: `send` persists the note and its `queued` transition events
 //       locally before any wake or delivery step.
-//    2. Exactly-once take: `take` uses POSIX `rename(2)` from `inbox/` to `delivered/`,
-//       so concurrent readers can never both claim the same inbox copy.
+//    2. Exactly-once take: a SQLite transaction or legacy atomic rename moves each inbox copy.
+//       The root lock coordinates these operations with migration.
 //    3. Stateless handle: `Mailbox` holds no mutable in-memory cache, allowing the
 //       macOS UI and multiple stdio MCP child processes to share the same folder safely.
 //
@@ -50,7 +50,7 @@ public enum MailboxError: Error, LocalizedError, Equatable {
     }
 }
 
-/// File-backed local relay shared by the macOS app and stdio MCP servers.
+/// Local relay shared by the macOS app and stdio MCP servers.
 public final class Mailbox {
 
     /// Monotonic counter within this process so two notes sent within the same
@@ -68,6 +68,18 @@ public final class Mailbox {
     public init(root: URL, fileManager: FileManager = .default) {
         self.root = root
         self.fileManager = fileManager
+    }
+
+    /// Opens the production mailbox after attempting to commit the legacy import.
+    public static func open(root: URL = defaultRoot()) -> Mailbox {
+        do {
+            try MailboxMigration.migrate(root: root)
+        } catch {
+            // The import transaction rolls back on failure. Mailbox operations still
+            // select their backend under the root lock using the committed marker.
+            NSLog("Mailbox migration failed (%@)", error.localizedDescription)
+        }
+        return Mailbox(root: root)
     }
 
     /// Default storage location: `~/Library/Application Support/CommsDeck`,
@@ -134,26 +146,29 @@ public final class Mailbox {
             attachments: attached
         )
 
-        // 1. Queue first: write each recipient's atomic inbox file.
-        for seat in targets {
-            try write(note, toInboxOf: seat)
-        }
-
-        // 2. Append the canonical note record to the chronological message log.
-        try JsonLinesStore.append(note, to: messagesLogFile, fileManager: fileManager)
-
-        // 3. Record a `.queued` state transition per recipient with its initial wait reason.
         let pilotSeat = targets.contains(Seats.pilot) ? PilotStore(root: root).currentSeat() : nil
-        for seat in targets {
-            let reason = waitReason(for: seat, quiet: quiet, pilotSeat: pilotSeat)
-            let event = DeliveryEvent(
-                noteID: note.id,
-                recipient: seat,
-                stage: .queued,
-                waitReason: reason,
-                time: timeString
-            )
-            try JsonLinesStore.append(event, to: eventsLogFile, fileManager: fileManager)
+        try MailboxMigration.withStorage(root: root, write: true) { store in
+            let states = try readSeatStates(targets + [pilotSeat].compactMap { $0 }, store: store)
+            // 1. Queue first: write each recipient's atomic inbox file.
+            for seat in targets {
+                try write(note, toInboxOf: seat, store: store)
+            }
+
+            // 2. Append the canonical note record to the chronological message log.
+            try JsonLinesStore.append(note, to: messagesLogFile, fileManager: fileManager, store: store)
+
+            // 3. Record a `.queued` state transition per recipient with its initial wait reason.
+            for seat in targets {
+                let reason = waitReason(for: seat, quiet: quiet, pilotSeat: pilotSeat, cachedStates: states)
+                let event = DeliveryEvent(
+                    noteID: note.id,
+                    recipient: seat,
+                    stage: .queued,
+                    waitReason: reason,
+                    time: timeString
+                )
+                try JsonLinesStore.append(event, to: eventsLogFile, fileManager: fileManager, store: store)
+            }
         }
 
         return note
@@ -163,12 +178,16 @@ public final class Mailbox {
 
     /// Returns the number of notes currently waiting in `seat`'s inbox without consuming them.
     public func pendingCount(for seat: String) -> Int {
-        inboxFiles(for: seat).count
+        (try? MailboxMigration.withStorage(root: root, write: false) {
+            try inboxFiles(for: seat, store: $0).count
+        }) ?? 0
     }
 
     /// Returns the notes waiting in `seat`'s inbox, oldest first, without consuming them.
     public func pending(for seat: String) -> [Note] {
-        inboxFiles(for: seat).compactMap { readNote(at: $0) }
+        (try? MailboxMigration.withStorage(root: root, write: false) { store in
+            try inboxFiles(for: seat, store: store).compactMap { try readNote(at: $0, store: store) }
+        }) ?? []
     }
 
     /// Atomically takes every waiting note from `seat`'s inbox, moves it to `delivered/<seat>`,
@@ -200,31 +219,57 @@ public final class Mailbox {
         where include: (Note) -> Bool
     ) throws -> [Note] {
         let normalizedSeat = seat.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let done = deliveredFolder(for: normalizedSeat)
+        let waiting = try MailboxMigration.withStorage(root: root, write: false) { store in
+            try inboxFiles(for: normalizedSeat, store: store).compactMap { file -> (URL, Note)? in
+                guard let note = try readNote(at: file, store: store),
+                      normalizedSeat != Seats.pilot || !note.isPrivate else { return nil }
+                return (file, note)
+            }
+        }
+        // The caller's filter can use the mailbox. Run it outside the lock and recheck
+        // each selected record when committing the move.
+        let selected = waiting.filter { include($0.1) }
+        guard !selected.isEmpty else { return [] }
+        return try MailboxMigration.withStorage(root: root, write: true) { store in
+            try deliver(selected, seat: normalizedSeat, takenBy: takenBy, now: now, store: store)
+        }
+    }
+
+    private func deliver(
+        _ selected: [(URL, Note)], seat: String, takenBy: String?, now: Date, store: EventStore?
+    ) throws -> [Note] {
+        let done = deliveredFolder(for: seat)
         let timeString = Mailbox.timestamp(for: now)
         var taken: [Note] = []
 
-        for file in inboxFiles(for: normalizedSeat) {
-            guard let note = readNote(at: file),
-                  normalizedSeat != Seats.pilot || !note.isPrivate,
-                  include(note) else { continue }
-            try fileManager.createDirectory(at: done, withIntermediateDirectories: true)
+        for (file, note) in selected {
+            guard try readNote(at: file, store: store) == note else { continue }
             let target = done.appendingPathComponent(file.lastPathComponent)
-
-            // `rename(2)` is atomic on APFS/POSIX: if two processes race, only one succeeds.
-            guard Darwin.rename(file.path, target.path) == 0 else {
-                if errno == ENOENT { continue }
-                throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+            if let store {
+                let source = relativePath(file)
+                guard let data = try store.mailboxRecords(source).first?.payload else { continue }
+                try store.putMailboxFile(relativePath(target), data)
+                try store.removeMailboxRecords(source)
+            } else {
+                try fileManager.createDirectory(at: done, withIntermediateDirectories: true)
+                guard Darwin.rename(file.path, target.path) == 0 else {
+                    if errno == ENOENT { continue }
+                    throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+                }
             }
             taken.append(note)
             let deliveredEvent = DeliveryEvent(
                 noteID: note.id,
-                recipient: normalizedSeat,
+                recipient: seat,
                 stage: .delivered,
                 time: timeString,
                 takenBy: takenBy
             )
-            try? JsonLinesStore.append(deliveredEvent, to: eventsLogFile, fileManager: fileManager)
+            if let store {
+                try JsonLinesStore.append(deliveredEvent, to: eventsLogFile, fileManager: fileManager, store: store)
+            } else {
+                try? JsonLinesStore.append(deliveredEvent, to: eventsLogFile, fileManager: fileManager, store: nil)
+            }
         }
 
         return taken
@@ -237,10 +282,14 @@ public final class Mailbox {
     /// Reads `log/messages.jsonl` as the primary source of truth and merges any
     /// pre-existing `inbox/` or `delivered/` JSON files that predate the log.
     public func timeline() -> [Note] {
+        (try? MailboxMigration.withStorage(root: root, write: false) { try timeline(store: $0) }) ?? []
+    }
+
+    private func timeline(store: EventStore?) throws -> [Note] {
         var byID: [String: Note] = [:]
         var orderedIDs: [String] = []
 
-        for note in JsonLinesStore.readAll(Note.self, from: messagesLogFile) {
+        for note in try JsonLinesStore.readAll(Note.self, from: messagesLogFile, store: store) {
             if byID[note.id] == nil {
                 orderedIDs.append(note.id)
             }
@@ -249,8 +298,8 @@ public final class Mailbox {
 
         // Discover any notes written before `messages.jsonl` existed.
         for seat in Seats.known {
-            for file in inboxFiles(for: seat) + deliveredFiles(for: seat) {
-                if let note = readNote(at: file), byID[note.id] == nil {
+            for file in try inboxFiles(for: seat, store: store) + sortedJSONFiles(in: deliveredFolder(for: seat), store: store) {
+                if let note = try readNote(at: file, store: store), byID[note.id] == nil {
                     byID[note.id] = note
                     orderedIDs.append(note.id)
                 }
@@ -265,30 +314,28 @@ public final class Mailbox {
     /// Builds a complete `NoteDeliveryReport` for a single note, combining recorded
     /// `DeliveryEvent` transitions with live inbox presence and seat availability.
     public func deliveryReport(for note: Note) -> NoteDeliveryReport {
-        let allEvents = JsonLinesStore.readAll(DeliveryEvent.self, from: eventsLogFile)
-            .filter { $0.noteID == note.id }
-        let pilotSeat = PilotStore(root: root).currentSeat()
-        return buildReport(for: note, noteEvents: allEvents, pilotSeat: pilotSeat)
+        if let report = deliveryReports(for: [note])[note.id] { return report }
+        return buildReport(for: note, noteEvents: [], pilotSeat: nil, cachedStates: [:], cachedWaitingIDs: [:])
     }
 
-    /// Efficiently builds delivery reports for a batch of notes using a single pass over `events.jsonl`.
+    /// Builds delivery reports using a single pass over recorded transitions and mailbox state.
     public func deliveryReports(for notes: [Note]) -> [String: NoteDeliveryReport] {
         guard !notes.isEmpty else { return [:] }
-        let allEvents = JsonLinesStore.readAll(DeliveryEvent.self, from: eventsLogFile)
-        let eventsByNote = Dictionary(grouping: allEvents, by: \.noteID)
-
-        // Cache seat states and waiting note IDs per seat so we don't hit disk repeatedly.
-        var statesBySeat: [String: SeatState] = [:]
-        var waitingIDsBySeat: [String: Set<String>] = [:]
         let pilotSeat = PilotStore(root: root).currentSeat()
-        for seat in Seats.known {
-            statesBySeat[seat] = seatState(for: seat)
-            let ids = inboxFiles(for: seat).map { $0.deletingPathExtension().lastPathComponent }
-            waitingIDsBySeat[seat] = Set(ids)
-        }
+        return (try? MailboxMigration.withStorage(root: root, write: false) {
+            try deliveryReports(for: notes, pilotSeat: pilotSeat, store: $0)
+        }) ?? [:]
+    }
 
-        if let pilotSeat, statesBySeat[pilotSeat] == nil {
-            statesBySeat[pilotSeat] = seatState(for: pilotSeat)
+    private func deliveryReports(for notes: [Note], pilotSeat: String?, store: EventStore?) throws -> [String: NoteDeliveryReport] {
+        let allEvents = try JsonLinesStore.readAll(DeliveryEvent.self, from: eventsLogFile, store: store)
+        let eventsByNote = Dictionary(grouping: allEvents, by: \.noteID)
+        let recipients = Set(notes.flatMap(\.recipientSeats))
+        let statesBySeat = try readSeatStates(Array(recipients) + [pilotSeat].compactMap { $0 }, store: store)
+        var waitingIDsBySeat: [String: Set<String>] = [:]
+        for seat in recipients {
+            let ids = try inboxFiles(for: seat, store: store).map { $0.deletingPathExtension().lastPathComponent }
+            waitingIDsBySeat[seat] = Set(ids)
         }
 
         var reports: [String: NoteDeliveryReport] = [:]
@@ -318,14 +365,28 @@ public final class Mailbox {
         guard TurnTraceStore.isSafeNoteID(id) else {
             throw CocoaError(.fileWriteInvalidFileName)
         }
+        var removed = try MailboxMigration.withStorage(root: root, write: true) { try deleteRecords(id: id, store: $0) }
+        if try AttachmentStore(root: root, fileManager: fileManager).remove(noteID: id) {
+            removed += 1
+        }
+        return removed > 0
+    }
+
+    private func deleteRecords(id: String, store: EventStore?) throws -> Int {
         let decoder = JSONDecoder()
-        var removed = try JsonLinesStore.removeLines(from: messagesLogFile, fileManager: fileManager) { line in
+        var removed = try JsonLinesStore.removeLines(from: messagesLogFile, fileManager: fileManager, store: store) { line in
             (try? decoder.decode(Note.self, from: line))?.id == id
         }
-        try JsonLinesStore.removeLines(from: eventsLogFile, fileManager: fileManager) { line in
+        try JsonLinesStore.removeLines(from: eventsLogFile, fileManager: fileManager, store: store) { line in
             (try? decoder.decode(DeliveryEvent.self, from: line))?.noteID == id
         }
         for base in ["inbox", "delivered"] {
+            if let store {
+                for path in try store.mailboxPaths(prefix: base + "/") where path.hasSuffix("/\(id).json") {
+                    removed += try store.removeMailboxRecords(path)
+                }
+                continue
+            }
             let folders = (try? fileManager.contentsOfDirectory(
                 at: root.appendingPathComponent(base, isDirectory: true),
                 includingPropertiesForKeys: nil
@@ -338,10 +399,7 @@ public final class Mailbox {
                 }
             }
         }
-        if try AttachmentStore(root: root, fileManager: fileManager).remove(noteID: id) {
-            removed += 1
-        }
-        return removed > 0
+        return removed
     }
 
     // MARK: - Seat State Management
@@ -349,10 +407,15 @@ public final class Mailbox {
     /// Reads the current `SeatState` for `seat`, or returns `SeatState.initial(for:)` if none is saved yet.
     public func seatState(for seat: String) -> SeatState {
         let normalized = seat.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let file = seatStateFile(for: normalized)
-        guard let data = try? Data(contentsOf: file),
+        return (try? MailboxMigration.withStorage(root: root, write: false) {
+            try readSeatState(normalized, store: $0)
+        }) ?? SeatState.initial(for: normalized)
+    }
+
+    private func readSeatState(_ seat: String, store: EventStore?) throws -> SeatState {
+        guard let data = try readFile(seatStateFile(for: seat), store: store),
               let decoded = try? JSONDecoder().decode(SeatState.self, from: data) else {
-            return SeatState.initial(for: normalized)
+            return SeatState.initial(for: seat)
         }
         return decoded
     }
@@ -369,7 +432,17 @@ public final class Mailbox {
         now: Date = Date()
     ) throws -> SeatState {
         let normalized = seat.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        var state = seatState(for: normalized)
+        return try MailboxMigration.withStorage(root: root, write: true) { store in
+            try updateSeatState(normalized, presence: presence, statusText: statusText,
+                                hasUnsentDraft: hasUnsentDraft, now: now, store: store)
+        }
+    }
+
+    private func updateSeatState(
+        _ seat: String, presence: SeatPresence?, statusText: String??,
+        hasUnsentDraft: Bool?, now: Date, store: EventStore?
+    ) throws -> SeatState {
+        var state = try readSeatState(seat, store: store)
         if let presence {
             state.presence = presence
         }
@@ -383,12 +456,10 @@ public final class Mailbox {
         state.updatedAt = Mailbox.timestamp(for: now)
         state.lastSeenEpoch = now.timeIntervalSince1970
 
-        let folder = seatsFolder
-        try fileManager.createDirectory(at: folder, withIntermediateDirectories: true)
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         let data = try encoder.encode(state)
-        try data.write(to: seatStateFile(for: normalized), options: .atomic)
+        try writeFile(data, to: seatStateFile(for: seat), store: store)
         return state
     }
 
@@ -402,7 +473,9 @@ public final class Mailbox {
     /// Seats in the built-in catalog that have no record are simply not set up yet, so
     /// the UI leaves them out. The owner and pilot role are excluded.
     public func configuredSeatIDs() -> [String] {
-        let files = (try? fileManager.contentsOfDirectory(at: seatsFolder, includingPropertiesForKeys: nil)) ?? []
+        let files = (try? MailboxMigration.withStorage(root: root, write: false) {
+            try sortedJSONFiles(in: seatsFolder, store: $0)
+        }) ?? []
         let ids = files
             .filter { $0.pathExtension == "json" }
             .map { $0.deletingPathExtension().lastPathComponent }
@@ -414,7 +487,9 @@ public final class Mailbox {
     public func isConfigured(_ seat: String) -> Bool {
         let normalized = seat.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard normalized != Seats.pilot else { return false }
-        return fileManager.fileExists(atPath: seatStateFile(for: normalized).path)
+        return (try? MailboxMigration.withStorage(root: root, write: false) {
+            try readFile(seatStateFile(for: normalized), store: $0) != nil
+        }) ?? false
     }
 
     /// Forgets a seat's state record, returning it to "not set up".
@@ -424,9 +499,12 @@ public final class Mailbox {
     public func removeSeatState(for seat: String) throws -> Bool {
         let normalized = seat.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let file = seatStateFile(for: normalized)
-        guard fileManager.fileExists(atPath: file.path) else { return false }
-        try fileManager.removeItem(at: file)
-        return true
+        return try MailboxMigration.withStorage(root: root, write: true) { store in
+            if let store { return try store.removeMailboxRecords(relativePath(file)) > 0 }
+            guard fileManager.fileExists(atPath: file.path) else { return false }
+            try fileManager.removeItem(at: file)
+            return true
+        }
     }
 
     // MARK: - Internal Helpers
@@ -459,15 +537,22 @@ public final class Mailbox {
             .appendingPathComponent(seat, isDirectory: true)
     }
 
-    private func inboxFiles(for seat: String) -> [URL] {
-        sortedJSONFiles(in: inboxFolder(for: seat))
+    private func relativePath(_ file: URL) -> String {
+        file.pathComponents.dropFirst(root.pathComponents.count).joined(separator: "/")
     }
 
-    private func deliveredFiles(for seat: String) -> [URL] {
-        sortedJSONFiles(in: deliveredFolder(for: seat))
+    private func inboxFiles(for seat: String, store: EventStore?) throws -> [URL] {
+        try sortedJSONFiles(in: inboxFolder(for: seat), store: store)
     }
 
-    private func sortedJSONFiles(in folder: URL) -> [URL] {
+    private func sortedJSONFiles(in folder: URL, store: EventStore?) throws -> [URL] {
+        if let store {
+            let prefix = relativePath(folder) + "/"
+            return try store.mailboxPaths(prefix: prefix).compactMap { path in
+                guard !path.dropFirst(prefix.count).contains("/") else { return nil }
+                return root.appendingPathComponent(path)
+            }
+        }
         guard let files = try? fileManager.contentsOfDirectory(
             at: folder,
             includingPropertiesForKeys: nil,
@@ -480,21 +565,36 @@ public final class Mailbox {
             .sorted { $0.lastPathComponent < $1.lastPathComponent }
     }
 
-    private func write(_ note: Note, toInboxOf seat: String) throws {
-        let folder = inboxFolder(for: seat)
-        try fileManager.createDirectory(at: folder, withIntermediateDirectories: true)
-
+    private func write(_ note: Note, toInboxOf seat: String, store: EventStore?) throws {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        let data = try encoder.encode(note)
-
-        let destination = folder.appendingPathComponent("\(note.id).json")
-        try data.write(to: destination, options: .atomic)
+        let destination = inboxFolder(for: seat).appendingPathComponent("\(note.id).json")
+        try writeFile(encoder.encode(note), to: destination, store: store)
     }
 
-    private func readNote(at file: URL) -> Note? {
-        guard let data = try? Data(contentsOf: file) else { return nil }
+    private func writeFile(_ data: Data, to file: URL, store: EventStore?) throws {
+        if let store {
+            try store.putMailboxFile(relativePath(file), data)
+        } else {
+            try fileManager.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try data.write(to: file, options: .atomic)
+        }
+    }
+
+    private func readFile(_ file: URL, store: EventStore?) throws -> Data? {
+        if let store { return try store.mailboxRecords(relativePath(file)).first?.payload }
+        return try? Data(contentsOf: file)
+    }
+
+    private func readNote(at file: URL, store: EventStore?) throws -> Note? {
+        guard let data = try readFile(file, store: store) else { return nil }
         return try? JSONDecoder().decode(Note.self, from: data)
+    }
+
+    private func readSeatStates(_ seats: [String], store: EventStore?) throws -> [String: SeatState] {
+        var states: [String: SeatState] = [:]
+        for seat in Set(seats) { states[seat] = try readSeatState(seat, store: store) }
+        return states
     }
 
     private func touchSeatSeen(_ seat: String, now: Date) {
@@ -508,7 +608,7 @@ public final class Mailbox {
         for recipient: String,
         quiet: Bool,
         pilotSeat: String?,
-        cachedStates: [String: SeatState]? = nil
+        cachedStates: [String: SeatState]
     ) -> WaitReason {
         let seat: String
         if recipient == Seats.pilot {
@@ -517,7 +617,7 @@ public final class Mailbox {
         } else {
             seat = recipient
         }
-        let state = cachedStates?[seat] ?? seatState(for: seat)
+        let state = cachedStates[seat] ?? SeatState.initial(for: seat)
         return WaitReason.evaluate(for: seat, quiet: quiet, state: state)
     }
 
@@ -525,19 +625,13 @@ public final class Mailbox {
         for note: Note,
         noteEvents: [DeliveryEvent],
         pilotSeat: String?,
-        cachedStates: [String: SeatState]? = nil,
-        cachedWaitingIDs: [String: Set<String>]? = nil
+        cachedStates: [String: SeatState],
+        cachedWaitingIDs: [String: Set<String>]
     ) -> NoteDeliveryReport {
         let eventsByRecipient = Dictionary(grouping: noteEvents, by: \.recipient)
 
         let receipts: [RecipientReceipt] = note.recipientSeats.map { recipient in
-            let isStillInInbox: Bool = {
-                if let waitingSet = cachedWaitingIDs?[recipient] {
-                    return waitingSet.contains(note.id)
-                }
-                let inboxFile = inboxFolder(for: recipient).appendingPathComponent("\(note.id).json")
-                return fileManager.fileExists(atPath: inboxFile.path)
-            }()
+            let isStillInInbox = cachedWaitingIDs[recipient]?.contains(note.id) ?? false
 
             var events = eventsByRecipient[recipient] ?? []
             if events.isEmpty {

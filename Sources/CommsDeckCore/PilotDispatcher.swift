@@ -16,6 +16,8 @@ struct PilotDispatcher {
     let mailbox: Mailbox
     let seat: String
     let hub: SubagentHub?
+    /// Gates the Pilot's model-directed Tasks and version writes and its reply (SEC-07).
+    var broker: ActionPolicyBroker = .shared
 
     private var pilot: PilotStore { PilotStore(root: mailbox.root) }
     private var store: SubagentStore { hub?.store ?? SubagentStore(root: mailbox.root) }
@@ -129,10 +131,12 @@ struct PilotDispatcher {
                 let taskReply = PilotTaskUpdate.extract(from: output.text)
                 var invalidTasks = taskReply.invalid
                 var taskNotice = ""
+                var tasksDenied = false
                 do {
                     let current = try pilot.whileCurrent(seat: seat, epoch: state.epoch) {
                         guard !taskReply.updates.isEmpty else { return }
-                        try CommsTaskStore(root: mailbox.root).update { current in
+                        let outcome = try CommsTaskStore(root: mailbox.root).update(
+                            actor: seat, grant: policy.brokerGrant, broker: broker) { current in
                             var tasks = current
                             let timestamp = Mailbox.timestamp(for: Date())
                             for update in taskReply.updates {
@@ -140,21 +144,29 @@ struct PilotDispatcher {
                             }
                             return tasks
                         }
+                        if !outcome.didRun { tasksDenied = true }
                     }
                     guard current else { return .nothingToDo(heldPrivate: 0) }
-                    if invalidTasks > 0 { taskNotice = "Could not apply \(invalidTasks) invalid Tasks update(s)." }
+                    if tasksDenied {
+                        taskNotice = "Tasks were not updated: editing files is off for this seat."
+                    } else if invalidTasks > 0 {
+                        taskNotice = "Could not apply \(invalidTasks) invalid Tasks update(s)."
+                    }
                 } catch {
                     taskNotice = "Could not save Pilot updates to Tasks."
                 }
                 let reply = SubagentHub.reply(taskReply.text, hub: hub,
                                               caller: .pilot(seat: seat), callerPolicy: policy)
                 let extracted = VersionChange.extractTag(from: AgentNotes.removingAddressedNotes(reply))
-                if let change = extracted.change { try? VersionChangeStore(root: mailbox.root).save(change) }
+                if let change = extracted.change {
+                    VersionChangeStore(root: mailbox.root).save(change, actor: seat, grant: policy.brokerGrant, broker: broker)
+                }
                 let text = String(extracted.text.prefix(CodexDispatcher.maxReplyCharacters))
                 let fallback = handoverPending ? "\(name) has taken over as Pilot." : "I’ll continue coordinating the work."
-                let note = try mailbox.send(from: seat, to: Seats.owner, via: Seats.pilot,
-                                            text: [text.isEmpty && taskNotice.isEmpty ? fallback : text, taskNotice]
-                                                .filter { !$0.isEmpty }.joined(separator: "\n\n"))
+                let (note, _) = try AgentReplyPoster.postPilotReply(
+                    [text.isEmpty && taskNotice.isEmpty ? fallback : text, taskNotice]
+                        .filter { !$0.isEmpty }.joined(separator: "\n\n"),
+                    from: seat, mailbox: mailbox, broker: broker)
                 if let trace = output.trace { try? TurnTraceStore(root: mailbox.root).save(trace, noteID: note.id) }
                 store.acknowledge(batch)
                 _ = try mailbox.take(for: Seats.pilot, takenBy: seat, where: { noteIDs.contains($0.id) })

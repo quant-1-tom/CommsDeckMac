@@ -77,7 +77,8 @@ let devinChecks: [Check] = [
         let some = DevinCLI.permissions(for: AgentToolPolicy(enabled: [.readFiles, .githubAccess, .remember, .desktop]),
                                         desktop: desktop)
         try expectEqual(some.allow, ["read", "grep", "glob", "exec"], "read tools and the shell for GitHub")
-        try expectEqual(some.deny, ["edit", "Fetch(*)", "mcp__*"], "the rest stays denied; Desktop allowed")
+        try expectEqual(some.deny, ["edit"] + AgentSandbox.privilegedDenyRules(tool: "exec") + ["Fetch(*)", "mcp__*"],
+                        "the rest stays denied; Desktop allowed; privileged commands denied with the shell on")
         try expect(!DevinCLI.supportedCapabilities.contains(.remember), "no long-term memory switch")
 
         let args = DevinCLI.turnArguments(configFile: URL(fileURLWithPath: "/tmp/c.json"),

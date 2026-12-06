@@ -30,8 +30,10 @@ let package = Package(
     targets: [
         // The mailbox and the MCP server. Kept free of any UI code so it can be
         // tested without a window and reused by other front ends later.
+        // DATA-02: `EventStore` links the system libsqlite3 (no package dependency).
         .target(
-            name: "CommsDeckCore"
+            name: "CommsDeckCore",
+            linkerSettings: [.linkedLibrary("sqlite3")]
         ),
 
         // The macOS app. Run with no arguments for the window, or with `--mcp`

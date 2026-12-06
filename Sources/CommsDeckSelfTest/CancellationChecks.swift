@@ -41,6 +41,105 @@ let cancellationChecks = [
             try expect(output.status != 0, "The timed-out command failed")
         }
     },
+    Check(name: "Timeout and cancellation terminate a setsid descendant and drains both streams") {
+        try withCancellationCLI(script: """
+            /usr/bin/perl -MPOSIX -e '
+                POSIX::setsid() >= 0 or die "setsid failed";
+                $SIG{TERM} = "IGNORE";
+                syswrite STDERR, "detached stderr";
+                syswrite STDOUT, "$$\\n";
+                sleep 30;
+            ' &
+            wait
+            """) { cli in
+            let registry = TurnCancellationRegistry()
+            let token = registry.begin("detached")
+            defer { registry.end("detached") }
+            for cancel in [false, true] {
+                let output = cli.run([], timeout: 1, cancellation: token, onStdoutLines: { _ in
+                    if cancel { registry.cancel("detached") }
+                }, overPipes: true)
+                try expectEqual(output.timedOut, !cancel, "Only the deadline reports a timeout")
+                try expectEqual(output.cancelled, cancel, "Only cancellation reports a cancellation")
+                try expectEqual(output.stderr, "detached stderr", "The stderr tail was drained")
+                guard let pid = pid_t(output.stdout.trimmingCharacters(in: .whitespacesAndNewlines)), pid > 1 else {
+                    throw CheckFailure(message: "The setsid child did not report its PID.")
+                }
+                let deadline = ProcessInfo.processInfo.systemUptime + 0.5
+                while isCancellationTestProcessAlive(pid), ProcessInfo.processInfo.systemUptime < deadline {
+                    Thread.sleep(forTimeInterval: 0.01)
+                }
+                try expect(!isCancellationTestProcessAlive(pid), "The setsid child exited")
+            }
+        }
+    },
+    Check(name: "Timeout kills a reparented double-fork descendant with fd 3 closed") {
+        try checkClosedLineageOrphan(cancel: false, forceStartTimeSignals: false)
+    },
+    Check(name: "Cancellation kills a reparented double-fork descendant with fd 3 closed") {
+        try checkClosedLineageOrphan(cancel: true, forceStartTimeSignals: false)
+    },
+    Check(name: "Timeout kills the close-fd orphan with macOS 13 signaling") {
+        try checkClosedLineageOrphan(cancel: false, forceStartTimeSignals: true)
+    },
+    Check(name: "Cancellation kills the close-fd orphan with macOS 13 signaling") {
+        try checkClosedLineageOrphan(cancel: true, forceStartTimeSignals: true)
+    },
+    Check(name: "The No limit setting has a hard CLI deadline") {
+        try withCancellationCLI(script: "exec /bin/sleep 30") { cli in
+            let setting = ReplyTimeLimit.settingFile(root: cli.home)
+            try FileManager.default.createDirectory(at: setting.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try "none".write(to: setting, atomically: false, encoding: .utf8)
+            let configured = ReplyTimeLimit.seconds(root: cli.home)
+            let duration = GrokCLI.supervisedDuration(configured)
+            try expectEqual(duration, 3600, "No limit is bounded by the one-hour ceiling")
+            try expectEqual(GrokCLI.supervisedDuration(.infinity), duration, "Infinity uses the same ceiling")
+            let registry = TurnCancellationRegistry()
+            let token = registry.begin("unlimited")
+            defer { registry.end("unlimited") }
+            DispatchQueue.global().asyncAfter(deadline: .now() + .milliseconds(150)) {
+                registry.cancel("unlimited")
+            }
+            let output = cli.run([], timeout: configured, cancellation: token)
+            try expect(output.cancelled && !output.timedOut, "The No limit setting remains cancellable")
+        }
+    },
+    Check(name: "Both CLI output streams have a byte cap") {
+        try withCancellationCLI(script: """
+            if [ "$1" = stderr ]; then exec 1>&2; fi
+            exec /usr/bin/yes
+            """) { cli in
+            for stream in ["stdout", "stderr"] {
+                let output = cli.run([stream], timeout: 10, overPipes: stream == "stdout")
+                try expect(output.status != 0 && !output.timedOut, "The \(stream) flood fails before the deadline")
+                try expect(output.stderr.contains("16 MiB stream limit"), "The failure identifies the output cap")
+                try expect(output.stdout.utf8.count <= 16 * 1024 * 1024, "Captured stdout stays within the cap")
+            }
+        }
+    },
+    Check(name: "Malformed CLI output fails and temporary input is removed") {
+        let files = FileManager.default
+        func tempFiles() throws -> Set<String> {
+            Set(try files.contentsOfDirectory(atPath: files.temporaryDirectory.path)
+                .filter { $0.hasPrefix("commsdeck-cli-") })
+        }
+        let before = try tempFiles()
+        try withCancellationCLI(script: """
+            IFS= read -r line
+            if [ "$1" = stderr ]; then exec 1>&2; fi
+            printf '\\377\\n'
+            """) { cli in
+            for stream in ["stdout", "stderr"] {
+                var lines: [String] = []
+                let output = cli.run([stream], input: "input\n") { lines.append(contentsOf: $0) }
+                try expect(output.status != 0, "Invalid UTF-8 on \(stream) fails the command")
+                try expect(output.stderr.contains("valid UTF-8"), "The failure identifies the encoding")
+                try expect(output.stdout.isEmpty, "Malformed output invalidates the response")
+                try expect(lines.isEmpty, "Malformed lines never reach the callback")
+                try expectEqual(try tempFiles(), before, "The CLI left no temporary files")
+            }
+        }
+    },
     Check(name: "A CLI command still passes input, output, arguments and status") {
         try withCancellationCLI(script: """
             IFS= read -r line
@@ -85,6 +184,77 @@ let cancellationChecks = [
         }
     },
 ]
+
+private func checkClosedLineageOrphan(cancel: Bool, forceStartTimeSignals: Bool) throws {
+    try withCancellationCLI(script: """
+        exec /usr/bin/perl -MPOSIX -e '
+            my $root = $$;
+            syswrite STDOUT, "ready\\n";
+            while (!-e "fork-go") { select undef, undef, undef, 0.001; }
+            my $parent = fork() // die "first fork failed";
+            if ($parent) {
+                waitpid $parent, 0;
+                sleep 30;
+                exit;
+            }
+            my $orphan = fork() // die "second fork failed";
+            POSIX::_exit(0) if $orphan;
+            POSIX::setsid() >= 0 or die "setsid failed";
+            $SIG{TERM} = "IGNORE";
+            POSIX::close(3) == 0 or die "could not close lineage descriptor";
+            while (getppid() != 1) { select undef, undef, undef, 0.001; }
+            syswrite STDOUT, "$root $$\\n";
+            close STDOUT;
+            close STDERR;
+            open my $ack, ">", "fork-done" or die "could not acknowledge reparenting";
+            close $ack;
+            sleep 30;
+        '
+        """) { cli in
+        let registry = TurnCancellationRegistry()
+        let trigger = cli.home.appendingPathComponent("fork-go")
+        let reparented = cli.home.appendingPathComponent("fork-done")
+        defer {
+            try? FileManager.default.removeItem(at: trigger)
+            try? FileManager.default.removeItem(at: reparented)
+        }
+        let token = registry.begin("orphan")
+        defer { registry.end("orphan") }
+        var pids: [pid_t] = []
+        var bothAlive = false
+        var reparentedBetweenPolls = false
+        let output = cli.run([], timeout: 2, workingDirectory: cli.home, cancellation: token, onStdoutLines: { lines in
+            guard let line = lines.first else { return }
+            if line == "ready" {
+                // Pause supervision across both forks and the intermediate exit.
+                guard (try? Data().write(to: trigger)) != nil else { return }
+                let deadline = ProcessInfo.processInfo.systemUptime + 1
+                while ProcessInfo.processInfo.systemUptime < deadline {
+                    if FileManager.default.fileExists(atPath: reparented.path) {
+                        reparentedBetweenPolls = true
+                        break
+                    }
+                    Thread.sleep(forTimeInterval: 0.001)
+                }
+                return
+            }
+            pids = line.split(separator: " ").compactMap { pid_t(String($0)) }
+            guard pids.count == 2, pids.allSatisfy({ $0 > 1 }) else { return }
+            bothAlive = pids.allSatisfy(isCancellationTestProcessAlive)
+            if cancel { registry.cancel("orphan") }
+        }, overPipes: true, forceStartTimeSignals: forceStartTimeSignals)
+        try expect(reparentedBetweenPolls, "The fixture closed fd 3 and reparented before the next process poll")
+        try expect(bothAlive, "The agent and the reparented descendant were alive before shutdown")
+        try expectEqual(output.timedOut, !cancel, "Only the deadline reports a timeout")
+        try expectEqual(output.cancelled, cancel, "Only cancellation reports a cancellation")
+        let deadline = ProcessInfo.processInfo.systemUptime + 0.5
+        while pids.contains(where: isCancellationTestProcessAlive),
+              ProcessInfo.processInfo.systemUptime < deadline {
+            Thread.sleep(forTimeInterval: 0.01)
+        }
+        try expect(!pids.contains(where: isCancellationTestProcessAlive), "The agent and reparented descendant are gone")
+    }
+}
 
 private func withCancellationCLI(script: String, _ body: (GrokCLI) throws -> Void) throws {
     let home = FileManager.default.temporaryDirectory.appendingPathComponent("commsdeck-cancel-test-\(UUID())")

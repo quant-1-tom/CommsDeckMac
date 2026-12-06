@@ -10,6 +10,11 @@
 //  shows what came back. Only the owner's clicks start an action, and nothing here is
 //  reachable from an agent. The GitHub sign-in stays with `gh` (see `GitRunner`).
 //
+//  SEC-08: push (with its version bump), pull-request merge, branch delete and fetch run
+//  through `ActionPolicyBroker.run` as the owner, under a human `ActionApproval` made at
+//  the click from what the screen showed. If the diff or destination changed since, the
+//  grant was revoked (switching or removing the repository) or it expired, git is not run.
+//
 
 import AppKit
 import CommsDeckCore
@@ -20,6 +25,23 @@ struct GitNotice: Equatable {
     let text: String
     let isError: Bool
     var url: URL? = nil
+}
+
+/// UX-03: an owner Git action that runs only after the approval inspector.
+enum OwnerGitAction: Equatable {
+    case push, fetch
+    case deleteBranch(String, force: Bool)
+    case merge(Int)
+}
+
+/// UX-03: the action waiting in the approval inspector. No `ActionApproval` exists while
+/// it waits; one is made only by `GitHubModel.approvePendingAction()`.
+struct PendingOwnerApproval: Identifiable {
+    let id = UUID()
+    let action: OwnerGitAction
+    var inspection: OwnerApprovalInspection
+    /// SEC-12: what leaves this Mac, shown in the inspector. Nil when nothing is sent.
+    let disclosure: OutboundDisclosure?
 }
 
 /// A sheet the screen can show.
@@ -91,8 +113,6 @@ final class GitHubModel: ObservableObject {
 
     // Branches
     @Published var selectedBranchID: String?
-    @Published var pendingDeleteBranch: GitBranch?
-    @Published var pendingForceDelete: String?
 
     // Pull requests
     @Published private(set) var pullRequests: [PullRequestReview] = []
@@ -100,7 +120,6 @@ final class GitHubModel: ObservableObject {
     @Published private(set) var pullRequestViewerError: String?
     @Published private(set) var isLoadingPullRequests = false
     @Published var selectedPullRequest: Int?
-    @Published var pendingMerge: PullRequestReview?
     private var pullRequestViewer: String?
     private var pullRequestsRemote: GitHubRemote?
     private var pullRequestsLoadID = UUID()
@@ -109,6 +128,9 @@ final class GitHubModel: ObservableObject {
     @Published private(set) var myRepositories: [RemoteRepository] = []
     @Published private(set) var myRepositoriesError: String?
     @Published private(set) var isLoadingMyRepositories = false
+
+    /// UX-03: the owner Git action shown in the approval inspector, if any.
+    @Published private(set) var pendingApproval: PendingOwnerApproval?
 
     // Feedback
     /// The running action's label (empty for quick ones), or `nil` when idle.
@@ -141,6 +163,10 @@ final class GitHubModel: ObservableObject {
     private var pollTask: Task<Void, Never>?
     private var lastHead: String?
     private var lastBranch: String?
+    /// The broker the owner's gated Git actions run through.
+    private let broker = ActionPolicyBroker.shared
+    /// Grant IDs of approvals made from clicks on the open repository, revoked when it changes.
+    private var ownerGrantIDs: [String] = []
 
     init(root: URL, runner: GitRunner = GitRunner()) {
         store = RepositoryStore(root: root)
@@ -166,6 +192,29 @@ final class GitHubModel: ObservableObject {
 
     var githubRemote: GitHubRemote? {
         remoteURL.flatMap(GitHubRemote.parse)
+    }
+
+    /// SEC-12: the configured remote as the disclosures name it (no credentials).
+    var disclosureRemote: String {
+        OutboundDisclosure.remoteLabel(remoteURL)
+    }
+
+    /// SEC-12: the release tag a push or publish will create, matching `sync()`'s `willRelease`.
+    var pendingReleaseTag: String? {
+        guard repositoryVersion != nil, githubRemote != nil, let next = nextVersion else { return nil }
+        return "v\(next)"
+    }
+
+    /// SEC-12: what the sync button sends off this Mac, or nil when it sends nothing (fetch, pull).
+    var syncOutbound: OutboundDisclosure? {
+        switch syncAction {
+        case .push(let count):
+            return .github(.push(commits: count), remote: disclosureRemote, releaseTag: pendingReleaseTag)
+        case .publish:
+            return .github(.publish(branch: currentBranchName), remote: disclosureRemote, releaseTag: pendingReleaseTag)
+        default:
+            return nil
+        }
     }
 
     var currentBranchName: String {
@@ -214,6 +263,7 @@ final class GitHubModel: ObservableObject {
         guard kind != releaseKind else { return }
         releaseKind = kind
         try? versionStore.save(kind)
+        revalidatePendingApproval()
     }
 
     var canCommit: Bool {
@@ -264,7 +314,111 @@ final class GitHubModel: ObservableObject {
     }
 
     private func describe(_ error: Error) -> String {
-        (error as? GitError)?.message ?? error.localizedDescription
+        if error is ActionGateDenied {
+            return "Not run: the repository changed since you clicked, or the approval ended. Review it and try again."
+        }
+        return (error as? GitError)?.message ?? error.localizedDescription
+    }
+
+    // MARK: - Approval inspector (UX-03)
+
+    /// The owner Git action as the screen's state stands now. Nil when it no longer applies.
+    func liveIntent(for action: OwnerGitAction) -> OwnerGitIntent? {
+        guard let repo = repository else { return nil }
+        switch action {
+        case .push:
+            guard let status, let branch = status.branch, !status.isDetached, !remotes.isEmpty else { return nil }
+            return .push(root: repo.root, branch: branch, headOID: status.headOID, upstream: status.upstream,
+                         remoteURL: remoteURL, version: repositoryVersion, kind: releaseKind)
+        case .fetch:
+            guard !remotes.isEmpty else { return nil }
+            return .fetch(root: repo.root, remotes: remotes, remoteURL: remoteURL)
+        case .deleteBranch(let name, let force):
+            guard let branch = localBranches.first(where: { $0.name == name }), !branch.isCurrent else { return nil }
+            return .deleteBranch(root: repo.root, name: name, tip: branch.shortHash, force: force)
+        case .merge(let number):
+            guard let remote = pullRequestsRemote, githubRemote == remote,
+                  let review = pullRequests.first(where: { $0.id == number }) else { return nil }
+            return .mergePullRequest(review, in: remote)
+        }
+    }
+
+    /// Opens the inspector for `action`. Nothing is approved and nothing runs here.
+    func requestApproval(_ action: OwnerGitAction) {
+        guard busy == nil, pendingApproval == nil, let intent = liveIntent(for: action) else { return }
+        let summary: String
+        var risk: OwnerApprovalInspection.Risk? = nil
+        var disclosure: OutboundDisclosure? = nil
+        switch action {
+        case .push:
+            let target = status?.upstream ?? "\(remotes.first ?? "origin")/\(currentBranchName)"
+            let bump = nextVersion.map { " and release version \($0)" } ?? ""
+            summary = status?.upstream == nil ? "Publish \(currentBranchName) to \(target)\(bump)"
+                                              : "Push \(currentBranchName) to \(target)\(bump)"
+            disclosure = syncOutbound
+        case .fetch:
+            summary = "Fetch from \(disclosureRemote)"
+        case .deleteBranch(let name, let force):
+            summary = force ? "Force-delete the branch \(name). It has commits that are not in any other branch."
+                            : "Delete the branch \(name) from this Mac"
+            if force { risk = .high }
+        case .merge(let number):
+            let review = pullRequests.first { $0.id == number }
+            summary = "Merge #\(number) “\(review?.request.title ?? "")” into \(review?.request.baseRef ?? "") on GitHub"
+            if let review {
+                disclosure = .github(.merge(number: review.request.number, base: review.request.baseRef), remote: disclosureRemote)
+            }
+        }
+        pendingApproval = PendingOwnerApproval(
+            action: action, inspection: OwnerApprovalInspection(intent: intent, summary: summary, risk: risk),
+            disclosure: disclosure)
+    }
+
+    /// Deny or Cancel: closes the inspector. No approval was made and nothing runs.
+    func denyPendingAction() {
+        guard var pending = pendingApproval else { return }
+        pending.inspection.deny()
+        pendingApproval = nil
+    }
+
+    /// Approve: makes the human approval for exactly the shown intent and runs it, but only
+    /// if the live intent still matches. A changed action is dropped and not run.
+    func approvePendingAction() {
+        guard var pending = pendingApproval else { return }
+        pendingApproval = nil
+        guard busy == nil, let approval = pending.inspection.approve(live: liveIntent(for: pending.action)) else {
+            if case .invalidated(let reason) = pending.inspection.state {
+                notice = GitNotice(text: "Not run: \(reason) Review it and try again.", isError: true)
+            }
+            return
+        }
+        ownerGrantIDs.append(approval.grantID)
+        switch pending.action {
+        case .push: runPush(approval: approval)
+        case .fetch: runFetch(approval: approval)
+        case .deleteBranch(let name, let force): runDeleteBranch(name, force: force, approval: approval)
+        case .merge(let number):
+            if let review = pullRequests.first(where: { $0.id == number }) {
+                performPullRequestAction(.merge, on: review, approval: approval)
+            }
+        }
+    }
+
+    /// Drops the pending inspection if the action it shows changed while it was open.
+    func revalidatePendingApproval() {
+        guard var pending = pendingApproval else { return }
+        if !pending.inspection.observe(live: liveIntent(for: pending.action)) {
+            pendingApproval = nil
+            if case .invalidated(let reason) = pending.inspection.state {
+                notice = GitNotice(text: "Approval dropped: \(reason) Nothing was run.", isError: true)
+            }
+        }
+    }
+
+    /// Revokes every approval made on the repository that was open.
+    private func revokeOwnerGrants() {
+        for id in ownerGrantIDs { broker.revoke(grantID: id) }
+        ownerGrantIDs = []
     }
 
     // MARK: - Loading
@@ -308,6 +462,7 @@ final class GitHubModel: ObservableObject {
                 await loadBranches()
                 if tab == .history { await loadHistory() }
             }
+            revalidatePendingApproval()
         }
     }
 
@@ -339,6 +494,7 @@ final class GitHubModel: ObservableObject {
         let result = await inBackground { try repo.branches() }
         guard list.selected == path else { return }
         if case .success(let loaded) = result, loaded != branches { branches = loaded }
+        revalidatePendingApproval()
     }
 
     private func loadHistory() async {
@@ -401,6 +557,7 @@ final class GitHubModel: ObservableObject {
                 selectedPullRequest = loaded.first?.id
             }
         }
+        revalidatePendingApproval()
     }
 
     // MARK: - Selection
@@ -543,72 +700,92 @@ final class GitHubModel: ObservableObject {
         perform("Creating the branch…", success: "Created and switched to \(name).") { try $0.createBranch(name) }
     }
 
-    func deleteBranch(_ name: String, force: Bool) {
+    /// Opens the inspector for deleting `name`. Runs only after Approve.
+    func requestDeleteBranch(_ name: String, force: Bool = false) {
+        requestApproval(.deleteBranch(name, force: force))
+    }
+
+    private func runDeleteBranch(_ name: String, force: Bool, approval: ActionApproval) {
+        guard busy == nil else { return }
+        let broker = self.broker
         perform(
             "Deleting \(name)…",
             success: "Deleted the branch \(name).",
             handleFailure: { [weak self] error in
                 guard !force, (error as? GitError)?.message.contains("not fully merged") == true else { return false }
-                Task { @MainActor in self?.pendingForceDelete = name }
+                Task { @MainActor in self?.requestDeleteBranch(name, force: true) }
                 return true
             }
-        ) { try $0.deleteBranch(name, force: force) }
+        ) { try $0.deleteBranch(name, force: force, approval: approval, broker: broker) }
     }
 
     // MARK: - Syncing
 
+    /// The sync button. Fetch, push and publish open the approval inspector; pull runs.
     func sync() {
-        guard let branch = status?.branch else { return }
-        let hasUpstream = status?.upstream != nil
+        guard status?.branch != nil, repository != nil, busy == nil else { return }
         switch syncAction {
         case .none:
             return
         case .fetch:
-            perform("Fetching…", success: "Up to date with the remote.") { try $0.fetch() }
+            requestApproval(.fetch)
         case .pull:
             perform("Pulling…", success: "Pulled the latest commits.") { try $0.pull() }
         case .push, .publish:
-            let kind = releaseKind
-            let willRelease = repositoryVersion != nil && githubRemote != nil
-            let busyLabel: String
-            if willRelease {
-                busyLabel = hasUpstream ? "Pushing and releasing…" : "Publishing and releasing…"
+            requestApproval(.push)
+        }
+    }
+
+    private func runFetch(approval: ActionApproval) {
+        let broker = self.broker
+        perform("Fetching…", success: "Up to date with the remote.") { try $0.fetch(approval: approval, broker: broker) }
+    }
+
+    /// Pushes (or publishes) under the inspector's approval of this HEAD, remote and version bump.
+    private func runPush(approval: ActionApproval) {
+        guard let branch = status?.branch, busy == nil else { return }
+        let hasUpstream = status?.upstream != nil
+        let broker = self.broker
+        let kind = releaseKind
+        let willRelease = repositoryVersion != nil && githubRemote != nil
+        let busyLabel: String
+        if willRelease {
+            busyLabel = hasUpstream ? "Pushing and releasing…" : "Publishing and releasing…"
+        } else {
+            busyLabel = hasUpstream ? "Pushing…" : "Publishing…"
+        }
+        struct PushResult: Sendable {
+            let version: String?
+            let releaseURL: URL?
+            let releaseError: String?
+        }
+        perform(busyLabel, then: { [weak self] (result: PushResult) in
+            if let version = result.version, let releaseError = result.releaseError {
+                self?.notice = GitNotice(
+                    text: "Pushed version \(version), but the GitHub release failed: \(releaseError)",
+                    isError: true
+                )
+            } else if let version = result.version, let url = result.releaseURL {
+                self?.notice = GitNotice(text: "Pushed and released version \(version).", isError: false, url: url)
+            } else if let version = result.version {
+                self?.notice = GitNotice(text: "Pushed version \(version).", isError: false)
             } else {
-                busyLabel = hasUpstream ? "Pushing…" : "Publishing…"
+                let done = hasUpstream ? "Pushed." : "Published \(branch) to GitHub."
+                self?.notice = GitNotice(text: done, isError: false)
             }
-            struct PushResult: Sendable {
-                let version: String?
-                let releaseURL: URL?
-                let releaseError: String?
+        }) { repo in
+            // The version is raised and committed first, so the push sends it too.
+            let version = try repo.push(branch: branch, hasUpstream: hasUpstream, bumping: kind,
+                                        approval: approval, broker: broker)
+            guard let version else {
+                return PushResult(version: nil, releaseURL: nil, releaseError: nil)
             }
-            perform(busyLabel, then: { [weak self] (result: PushResult) in
-                if let version = result.version, let releaseError = result.releaseError {
-                    self?.notice = GitNotice(
-                        text: "Pushed version \(version), but the GitHub release failed: \(releaseError)",
-                        isError: true
-                    )
-                } else if let version = result.version, let url = result.releaseURL {
-                    self?.notice = GitNotice(text: "Pushed and released version \(version).", isError: false, url: url)
-                } else if let version = result.version {
-                    self?.notice = GitNotice(text: "Pushed version \(version).", isError: false)
-                } else {
-                    let done = hasUpstream ? "Pushed." : "Published \(branch) to GitHub."
-                    self?.notice = GitNotice(text: done, isError: false)
-                }
-            }) { repo in
-                // The version is raised and committed first, so the push sends it too.
-                let version = try repo.bumpVersion(kind)
-                try repo.push(branch: branch, hasUpstream: hasUpstream)
-                guard let version else {
-                    return PushResult(version: nil, releaseURL: nil, releaseError: nil)
-                }
-                do {
-                    let url = try repo.publishRelease(version: version, branch: branch)
-                    return PushResult(version: version, releaseURL: url, releaseError: nil)
-                } catch {
-                    let message = (error as? GitError)?.message ?? error.localizedDescription
-                    return PushResult(version: version, releaseURL: nil, releaseError: message)
-                }
+            do {
+                let url = try repo.publishRelease(version: version, branch: branch)
+                return PushResult(version: version, releaseURL: url, releaseError: nil)
+            } catch {
+                let message = (error as? GitError)?.message ?? error.localizedDescription
+                return PushResult(version: version, releaseURL: nil, releaseError: message)
             }
         }
     }
@@ -624,15 +801,18 @@ final class GitHubModel: ObservableObject {
             review.allows(action, viewer: pullRequestViewer)
     }
 
-    func confirmMerge() {
-        guard let review = pendingMerge else { return }
-        pendingMerge = nil
-        performPullRequestAction(.merge, on: review)
+    /// Opens the inspector for merging `review`. Runs only after Approve.
+    func requestMerge(_ review: PullRequestReview) {
+        guard canReview(.merge, review) else { return }
+        requestApproval(.merge(review.id))
     }
 
-    func performPullRequestAction(_ action: PullRequestAction, on review: PullRequestReview) {
+    /// Ready and Approve run at once. Merge runs only with the inspector's `approval`.
+    func performPullRequestAction(_ action: PullRequestAction, on review: PullRequestReview,
+                                  approval: ActionApproval? = nil) {
         guard canReview(action, review), pullRequests.contains(review),
               let repo = repository, let remote = pullRequestsRemote else { return }
+        if action == .merge && approval == nil { return }
         let success: String
         switch action {
         case .ready:
@@ -647,9 +827,18 @@ final class GitHubModel: ObservableObject {
         }
         notice = nil
         let path = repo.root.path
+        // A merge runs only under the owner's approval of this PR head and base, from the inspector.
+        let approval = action == .merge ? approval : nil
+        let broker = self.broker
         Task {
             defer { busy = nil }
-            let result = await inBackground { try repo.performPullRequestAction(action, on: review, in: remote) }
+            let result = await inBackground {
+                if let approval {
+                    try repo.mergePullRequest(review, in: remote, approval: approval, broker: broker)
+                } else {
+                    try repo.performPullRequestAction(action, on: review, in: remote)
+                }
+            }
             guard list.selected == path, githubRemote == remote else { return }
             switch result {
             case .success:
@@ -694,11 +883,12 @@ final class GitHubModel: ObservableObject {
     }
 
     private func resetRepositoryState() {
+        revokeOwnerGrants()
         status = nil; remotes = []; remoteURL = nil; branches = []
         selectedChangePath = nil; diff = nil
         commits = []; activity = [:]; selectedCommitHash = nil; commitFiles = []; commitDiff = nil; commitMessage = ""
         pullRequests = []; pullRequestsError = nil; selectedPullRequest = nil
-        pullRequestViewer = nil; pullRequestViewerError = nil; pendingMerge = nil
+        pullRequestViewer = nil; pullRequestViewerError = nil; pendingApproval = nil
         pullRequestsRemote = nil; isLoadingPullRequests = false; pullRequestsLoadID = UUID()
         selectedBranchID = nil
         summary = ""; details = ""

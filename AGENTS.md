@@ -119,6 +119,13 @@ Markdown links for file paths so the self-check can validate them.
   posting a successful reply if the epoch still matches. See
   [PilotChecks.swift](Sources/CommsDeckSelfTest/PilotChecks.swift) and
   [BriefingChecks.swift](Sources/CommsDeckSelfTest/BriefingChecks.swift).
+- **Outbound disclosure (SEC-12)** — [OutboundDisclosure.swift](Sources/CommsDeckCore/OutboundDisclosure.swift)
+  builds what leaves this Mac for a note (provider cloud, tool destinations, attachment
+  previews, local-only state, provider caveats) or a GitHub action.
+  [OutboundDisclosureView.swift](Sources/CommsDeck/OutboundDisclosureView.swift) renders it in
+  the composer above Send and beside Approve; merge and push show it in their dialog or tooltip.
+  App storage is "stored on this Mac", never "local inference";
+  [OutboundDisclosureChecks.swift](Sources/CommsDeckSelfTest/OutboundDisclosureChecks.swift) enforces both.
 - **Self-checks** — From the worktree root outside the orbital sandbox, run
   `swift build --disable-sandbox && .build/debug/CommsDeckSelfTest`. The orbital
   sandbox can block build metadata, temporary fixtures, and local Git writes.

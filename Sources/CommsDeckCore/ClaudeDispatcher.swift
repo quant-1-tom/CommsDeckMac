@@ -9,11 +9,14 @@ public final class ClaudeDispatcher: SeatTurnDispatcher, SubagentExecutor, @unch
     private let cli: ClaudeCLI
     private let tools: AgentToolStore
     private let sessions: ClaudeSessionStore
+    private let readGitStatus: (String) -> GitStatusSummary?
     private let lock = NSLock()
 
-    public init(mailbox: Mailbox, cli: ClaudeCLI) {
+    public init(mailbox: Mailbox, cli: ClaudeCLI,
+                readGitStatus: @escaping (String) -> GitStatusSummary? = { GitStatusSummary.read(folder: $0) }) {
         self.mailbox = mailbox
         self.cli = cli
+        self.readGitStatus = readGitStatus
         self.tools = AgentToolStore(root: mailbox.root)
         self.sessions = ClaudeSessionStore(root: mailbox.root)
     }
@@ -41,13 +44,17 @@ public final class ClaudeDispatcher: SeatTurnDispatcher, SubagentExecutor, @unch
         return briefing.rules() + "\n\n" + briefing.statusBlock()
     }
 
-    private func makeBriefing() -> AgentBriefing {
+    /// `policy` overrides the seat's saved switches (a delegated turn's narrower policy);
+    /// the briefing's `git status` is gated as `git.status` on that policy's grant.
+    private func makeBriefing(policy override: AgentToolPolicy? = nil) -> AgentBriefing {
+        let policy = override ?? tools.load(seat: seatID)
         var briefing = AgentBriefing(
             seat: seatID,
             otherAgents: mailbox.configuredSeatIDs().filter { $0 != seatID },
-            policy: tools.load(seat: seatID),
+            policy: policy,
             workspacePath: workspace.path,
-            repositories: RepositoryContext.load(root: mailbox.root),
+            repositories: RepositoryContext.load(root: mailbox.root, actor: seatID, grant: policy.brokerGrant,
+                                                 readStatus: readGitStatus),
             nextVersionChange: VersionChangeStore(root: mailbox.root).load(),
             attachmentRoot: mailbox.root,
             subagentKinds: subagentHub?.registeredSeats ?? Subagents.kinds,
@@ -151,7 +158,9 @@ public final class ClaudeDispatcher: SeatTurnDispatcher, SubagentExecutor, @unch
         }
         let finalReply = SubagentHub.reply(reply, hub: subagentHub, caller: seatID, callerPolicy: briefing.policy, replyTo: target, hops: turn.hops)
         let extracted = VersionChange.extractTag(from: finalReply)
-        if let suggested = extracted.change { try? VersionChangeStore(root: mailbox.root).save(suggested) }
+        if let suggested = extracted.change {
+            VersionChangeStore(root: mailbox.root).save(suggested, actor: seatID, grant: briefing.policy.brokerGrant)
+        }
         let plan = AgentNotes.plan(
             text: extracted.text,
             sender: seatID,
@@ -165,7 +174,8 @@ public final class ClaudeDispatcher: SeatTurnDispatcher, SubagentExecutor, @unch
             return .replied(recipient: target)
         }
         do {
-            let posted = try AgentReplyPoster.post(plan, from: seatID, replyTarget: target, mailbox: mailbox)
+            let posted = try AgentReplyPoster.post(plan, from: seatID, replyTarget: target, mailbox: mailbox,
+                                                    grant: briefing.policy.brokerGrant)
             if let id = posted.traceNoteID, let trace = activity.trace(seconds: Date().timeIntervalSince(started)) {
                 try? TurnTraceStore(root: mailbox.root).save(trace, noteID: id)
             }
@@ -195,8 +205,7 @@ public final class ClaudeDispatcher: SeatTurnDispatcher, SubagentExecutor, @unch
         task: String, caller: String, policy: AgentToolPolicy, workspace scratch: URL, sessionID: String?,
         roleRequest: SubagentTurnRequest? = nil
     ) -> Result<SubagentTurnOutput, SubagentFailure> {
-        var briefing = makeBriefing()
-        briefing.policy = policy
+        var briefing = makeBriefing(policy: policy)
         briefing.workspacePath = scratch.path
         let prompt = roleRequest.map { briefing.subagentPrompt(for: $0) }
             ?? briefing.subagentPrompt(task: task, caller: caller)

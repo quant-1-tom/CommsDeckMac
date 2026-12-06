@@ -71,6 +71,8 @@ let agentGitHubChecks: [Check] = [
         try expect(readBlock.contains("~/Library/Keychains"), "read profile still denies the keychain")
         try expect(githubBlock.contains("CommsDeck/codex/auth.json") || githubBlock.contains("codex/auth.json"),
                    "Codex's own sign-in file stays denied even with GitHub access")
+        try expect(!githubBlock.contains("\"~/Library/Application Support/CommsDeck/github\" = \"deny\""),
+                   "gh's home stays readable in the github profile, because gh's binary runs from there")
         try expect(githubBlock.contains("~/.ssh"), "SSH keys stay denied even with GitHub access")
         try expect(config.contains("[permissions.\(CodexSandbox.githubProfile).network]\nenabled = true"), "network on for the github profile")
     },

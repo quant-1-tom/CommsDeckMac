@@ -786,6 +786,19 @@ final class DeckViewModel: ObservableObject {
         return (hasText || !draftAttachments.isEmpty) && activePilotSeat != nil
     }
 
+    /// What leaves this Mac if the owner presses Send now (SEC-12): the pilot's cloud,
+    /// its tool destinations, each attachment's preview, what stays local, and the provider caveat.
+    var draftDisclosure: OutboundDisclosure? {
+        guard let seat = activePilotSeat else { return nil }
+        let policy = AgentToolStore(root: mailbox.root).load(seat: seat)
+        return OutboundDisclosure.note(
+            to: seat,
+            policy: policy,
+            attachments: draftAttachments.map { AttachmentPreview.make(file: $0, policy: policy) },
+            isPrivate: draftPrivate
+        )
+    }
+
     /// Whether any agent has been set up yet. Drives the empty states.
     var hasConfiguredSeats: Bool {
         !seatSnapshots.isEmpty

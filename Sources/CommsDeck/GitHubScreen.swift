@@ -20,11 +20,13 @@ struct GitHubScreen: View {
     var body: some View {
         VStack(spacing: 0) {
             titleBar
+                .ownerApprovalInspector(model: model)
             Divider().overlay(DeckTheme.subtleBorder)
             if model.list.paths.isEmpty {
                 emptyState
             } else {
                 toolbar
+                syncDisclosurePanel
                 Divider().overlay(DeckTheme.subtleBorder)
                 signInBanner
                 noticeBar
@@ -57,38 +59,12 @@ struct GitHubScreen: View {
         } message: {
             Text(discardMessage)
         }
-        .alert("Delete this branch?", isPresented: deleteBinding) {
-            Button("Delete Branch", role: .destructive) {
-                if let branch = model.pendingDeleteBranch { model.deleteBranch(branch.name, force: false) }
-                model.pendingDeleteBranch = nil
-            }
-            Button("Cancel", role: .cancel) { model.pendingDeleteBranch = nil }
-        } message: {
-            Text("\(model.pendingDeleteBranch?.name ?? "The branch") will be deleted from this Mac. Its commits stay on GitHub if it was pushed.")
-        }
-        .alert("Delete anyway?", isPresented: forceDeleteBinding) {
-            Button("Delete Anyway", role: .destructive) {
-                if let name = model.pendingForceDelete { model.deleteBranch(name, force: true) }
-                model.pendingForceDelete = nil
-            }
-            Button("Cancel", role: .cancel) { model.pendingForceDelete = nil }
-        } message: {
-            Text("\(model.pendingForceDelete ?? "This branch") has commits that are not in any other branch. Deleting it makes them hard to get back.")
-        }
     }
 
     // MARK: Alerts
 
     private var discardBinding: Binding<Bool> {
         Binding(get: { model.pendingDiscard != nil }, set: { if !$0 { model.pendingDiscard = nil } })
-    }
-
-    private var deleteBinding: Binding<Bool> {
-        Binding(get: { model.pendingDeleteBranch != nil }, set: { if !$0 { model.pendingDeleteBranch = nil } })
-    }
-
-    private var forceDeleteBinding: Binding<Bool> {
-        Binding(get: { model.pendingForceDelete != nil }, set: { if !$0 { model.pendingForceDelete = nil } })
     }
 
     private var discardMessage: String {
@@ -277,6 +253,17 @@ struct GitHubScreen: View {
         .disabled(action == .none || model.isWorking)
         .layoutPriority(1)
         .help(action == .none ? "This repository has no remote yet." : syncDetail(action))
+    }
+
+    /// SEC-12: what a push or publish sends off this Mac (the configured remote, any release it
+    /// creates, and that no note attachment goes with it), shown in the view before the click.
+    @ViewBuilder
+    private var syncDisclosurePanel: some View {
+        if let outbound = model.syncOutbound {
+            OutboundDisclosureView(disclosure: outbound)
+                .padding(.horizontal, 14)
+                .padding(.bottom, 8)
+        }
     }
 
     /// The version and what the next push does to it, set by the owner here or by an agent.

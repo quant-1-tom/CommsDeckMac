@@ -8,6 +8,8 @@ Everything runs on your Mac through each company's own command-line tool, using 
 
 **[Download the latest release](https://github.com/quant-1-tom/CommsDeckMac/releases/latest)**
 
+Per-provider capabilities and release provenance: [docs/CAPABILITY_MATRIX.md](docs/CAPABILITY_MATRIX.md) · [docs/RELEASE_PROVENANCE.md](docs/RELEASE_PROVENANCE.md).
+
 ## Why this exists
 
 Each AI coding tool has its own terminal, its own window, and its own quota. If you use more than one, you end

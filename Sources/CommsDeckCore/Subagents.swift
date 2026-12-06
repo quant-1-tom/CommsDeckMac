@@ -193,8 +193,11 @@ public enum Subagents {
 
     /// The task that wakes an orbital with its suborbitals' results. WP3 may replace the
     /// wording with `AgentBriefing.orbitalWakeSection`.
+    /// The first line of a wake task; RUN-05 counts consecutive wakes by it.
+    public static let wakeTaskHeader = "Your suborbitals finished:"
+
     public static func wakeTask(results: [SubagentResult]) -> String {
-        var lines = ["Your suborbitals finished:", ""]
+        var lines = [wakeTaskHeader, ""]
         lines.append(contentsOf: resultBlocks(results))
         lines.append("Answer the pilot with the combined result. Give more work or close suborbitals as needed.")
         return lines.joined(separator: "\n")
@@ -271,7 +274,7 @@ public enum SubagentRole: Equatable, Sendable {
     case suborbital(orbitalPath: String, orbitalKind: String)
 
     /// The seat named as the caller by the older executor API.
-    var legacyCaller: String {
+    public var legacyCaller: String {
         switch self {
         case .orbital(let pilotSeat, _, _, _): return pilotSeat
         case .suborbital(_, let orbitalKind): return orbitalKind
@@ -392,10 +395,25 @@ public final class SubagentHub: @unchecked Sendable {
     /// Runs the work. Tests pass one that runs at once.
     private let schedule: (@escaping () -> Void) -> Void
 
+    /// Every start, follow-up and close goes through this broker (SEC-07). A command runs
+    /// only with a permit it issued; on deny the command is not applied.
+    public let actionBroker: ActionPolicyBroker
+
+    /// RUN-05: depth, turn and task budgets, concurrency and feedback rounds for the crew.
+    /// Every crew start and follow-up is admitted by `DelegationBounds.admit` first.
+    public let bounds: DelegationBounds
+    /// Holds the count and the create or accept together, so two starts cannot both
+    /// pass the same last slot. Never held while a turn runs.
+    private let admission = NSLock()
+
     /// `budget` replaces the owner's saved crew budget, for checks.
     public init(root: URL, budget: OrbitBudget? = nil,
+                actionBroker: ActionPolicyBroker = ActionPolicyBroker(),
+                bounds: DelegationBounds = .standard,
                 schedule: @escaping (@escaping () -> Void) -> Void = { DispatchQueue.global(qos: .userInitiated).async(execute: $0) }) {
         self.root = root
+        self.actionBroker = actionBroker
+        self.bounds = bounds
         self.store = SubagentStore(root: root, budget: budget)
         self.schedule = schedule
     }
@@ -424,12 +442,13 @@ public final class SubagentHub: @unchecked Sendable {
     public func handle(reply: String, caller: String, callerPolicy: AgentToolPolicy, replyTo: String, hops: Int = 0) -> (text: String, notices: [String]) {
         let extracted = Subagents.extract(from: reply)
         guard !extracted.commands.isEmpty || !extracted.problems.isEmpty else { return (reply, []) }
-        guard callerPolicy.isEnabled(.subagents) else {
-            return (extracted.text, ["Sub-agents are off for \(Seats.descriptor(for: caller).displayName), so nothing was started."])
-        }
+        let off = "Sub-agents are off for \(Seats.descriptor(for: caller).displayName), so nothing was started."
         var notices = extracted.problems
         for command in extracted.commands {
-            if let problem = apply(command, caller: caller, replyTo: replyTo, hops: hops) { notices.append(problem) }
+            switch gated(command, actor: caller, policy: callerPolicy, { apply(command, caller: caller, replyTo: replyTo, hops: hops) }) {
+            case .denied: return (extracted.text, [off])
+            case .ran(let problem, _): if let problem { notices.append(problem) }
+            }
         }
         return (extracted.text, notices)
     }
@@ -443,7 +462,10 @@ public final class SubagentHub: @unchecked Sendable {
             switch store.create(parent: caller, target: target, name: name, fallbackName: Subagents.suggestedName(for: task),
                                 task: task, replyTo: replyTo, hops: hops) {
             case .failure(let failure): return failure.message
-            case .success(let accepted): launch(accepted); return nil
+            case .success(let accepted):
+                let request = flightRequest(command, requester: Seats.descriptor(for: caller).displayName, requestedAt: Date())
+                launch(accepted, request: request)
+                return nil
             }
         case .message(let name, _, let task):
             switch store.accept(parent: caller, name: name, task: task, replyTo: replyTo, hops: hops) {
@@ -464,21 +486,20 @@ public final class SubagentHub: @unchecked Sendable {
         let extracted = Subagents.extract(from: reply)
         guard !extracted.commands.isEmpty || !extracted.problems.isEmpty else { return (reply, []) }
         let requester: String
-        let refusal: String?
+        var refusal: String?
+        /// Told when the broker denies a command: no permit, so nothing ran.
+        let off: String
         switch caller {
         case .pilot(let seat):
             requester = "Pilot (\(Seats.descriptor(for: seat).displayName))"
-            refusal = callerPolicy.isEnabled(.subagents) ? nil
-                : "Sub-agents are off for \(Seats.descriptor(for: seat).displayName), so nothing was started."
+            off = "Sub-agents are off for \(Seats.descriptor(for: seat).displayName), so nothing was started."
         case .orbital(let id):
             let orbital = store.get(id: id)
             requester = orbital?.path ?? "Closed orbital"
+            off = "Sub-agents are off for \(orbital?.name ?? requester), so nothing was started."
             if let orbital {
                 if orbital.parentRef != .pilot {
                     refusal = "Suborbitals cannot start agents."
-                } else {
-                    refusal = callerPolicy.isEnabled(.subagents) ? nil
-                        : "Sub-agents are off for \(orbital.name), so nothing was started."
                 }
             } else {
                 refusal = "You were closed, so nothing was started."
@@ -493,7 +514,19 @@ public final class SubagentHub: @unchecked Sendable {
         var notices = extracted.problems
         for command in extracted.commands {
             let request = flightRequest(command, requester: requester, requestedAt: requestedAt)
-            if let notice = refusal ?? apply(command, caller: caller, request: request) {
+            let notice: String?
+            if let refusal {
+                notice = refusal
+            } else {
+                switch gated(command, actor: requester, policy: callerPolicy, { apply(command, caller: caller, request: request) }) {
+                case .denied:
+                    refusal = off
+                    notice = off
+                case .ran(let problem, _):
+                    notice = problem
+                }
+            }
+            if let notice {
                 notices.append(notice)
                 if var request {
                     request.status = .declined
@@ -503,6 +536,23 @@ public final class SubagentHub: @unchecked Sendable {
             }
         }
         return (extracted.text, refusal.map { [$0] } ?? notices)
+    }
+
+    /// The policy action a sub-agent command is.
+    static func policyAction(for command: SubagentCommand) -> PolicyAction {
+        switch command {
+        case .start: return .startSubagent
+        case .message: return .followUpSubagent
+        case .close: return .closeSubagent
+        }
+    }
+
+    /// Runs `body` only if the broker issues and verifies a permit for `command`.
+    private func gated(_ command: SubagentCommand, actor: String, policy: AgentToolPolicy,
+                       _ body: () -> String?) -> ActionGateOutcome<String?> {
+        let (grant, inheritance) = policy.brokerGrant
+        return actionBroker.run(actor: actor, rawAction: Self.policyAction(for: command).rawValue,
+                                grant: grant, inheritance: inheritance) { _ in body() }
     }
 
     private func flightRequest(_ command: SubagentCommand, requester: String, requestedAt: Date) -> FlightLogEntry? {
@@ -534,12 +584,18 @@ public final class SubagentHub: @unchecked Sendable {
                 return "There is no agent “\(target)” that can work as \(noun)."
             }
             let fallback = Subagents.suggestedName(for: task)
-            let created: Result<AcceptedTask, SubagentFailure>
-            switch caller {
-            case .pilot(let seat):
-                created = store.createOrbital(pilotSeat: seat, target: target, name: name, fallbackName: fallback, task: task)
-            case .orbital(let id):
-                created = store.createSuborbital(orbitalID: id, target: target, name: name, fallbackName: fallback, task: task)
+            let created: Result<AcceptedTask, SubagentFailure> = admission.withLock {
+                let level: Int
+                if case .pilot = caller { level = 1 } else { level = 2 }
+                if let refusal = bounds.admit(.start(level: level), usage: usage(caller: caller, target: nil)) {
+                    return .failure(SubagentFailure(refusal.message))
+                }
+                switch caller {
+                case .pilot(let seat):
+                    return store.createOrbital(pilotSeat: seat, target: target, name: name, fallbackName: fallback, task: task)
+                case .orbital(let id):
+                    return store.createSuborbital(orbitalID: id, target: target, name: name, fallbackName: fallback, task: task)
+                }
             }
             switch created {
             case .failure(let failure): return failure.message
@@ -547,10 +603,12 @@ public final class SubagentHub: @unchecked Sendable {
             }
 
         case .message(let name, _, let task):
-            let accepted: Result<AcceptedTask?, SubagentFailure>
+            var accepted: Result<AcceptedTask?, SubagentFailure>
+            admission.lock()
             switch caller {
             case .pilot(let seat):
                 if name.contains("/") {
+                    admission.unlock()
                     guard let node = store.node(path: name), node.level == 2 else { return "You have no suborbital called \(name)." }
                     guard task == nil else {
                         let orbitalName = node.path.split(separator: "/").first.map(String.init) ?? "its orbital"
@@ -558,14 +616,24 @@ public final class SubagentHub: @unchecked Sendable {
                     }
                     return nil
                 }
-                accepted = store.accept(parent: SubagentStore.pilotQueue, name: name, task: task,
-                                        replyTo: Seats.owner, hops: 0, requestedBy: seat)
+                if let refusal = followUpRefusal(caller: caller, parent: SubagentStore.pilotQueue, name: name, task: task) {
+                    accepted = .failure(refusal)
+                } else {
+                    accepted = store.accept(parent: SubagentStore.pilotQueue, name: name, task: task,
+                                            replyTo: Seats.owner, hops: 0, requestedBy: seat)
+                }
             case .orbital(let id):
-                guard !name.contains("/") else { return "Name your suborbitals without a path: “\(name)”." }
-                guard let orbital = store.get(id: id) else { return "You were closed." }
-                accepted = store.accept(parent: SubagentStore.parentValue(forOrbital: id), name: name, task: task,
-                                        replyTo: Seats.owner, hops: 0, requestedBy: orbital.target)
+                guard !name.contains("/") else { admission.unlock(); return "Name your suborbitals without a path: “\(name)”." }
+                guard let orbital = store.get(id: id) else { admission.unlock(); return "You were closed." }
+                let parent = SubagentStore.parentValue(forOrbital: id)
+                if let refusal = followUpRefusal(caller: caller, parent: parent, name: name, task: task) {
+                    accepted = .failure(refusal)
+                } else {
+                    accepted = store.accept(parent: parent, name: name, task: task,
+                                            replyTo: Seats.owner, hops: 0, requestedBy: orbital.target)
+                }
             }
+            admission.unlock()
             switch accepted {
             case .failure(let failure): return failure.message
             case .success(let task): if let task { launch(task, request: request) }; return nil
@@ -588,6 +656,68 @@ public final class SubagentHub: @unchecked Sendable {
                 ? "Closed \(node.name) (and \(closed.children) suborbital\(closed.children == 1 ? "" : "s"))."
                 : nil
         }
+    }
+
+    // MARK: Delegation bounds (RUN-05)
+
+    /// The bounds refusal for a follow-up, or nil. A missing or still-working agent is left
+    /// to the store, which gives its own message; a close-style follow-up (no task) is free.
+    private func followUpRefusal(caller: SubagentCaller, parent: String, name: String, task: String?) -> SubagentFailure? {
+        guard task != nil, let agent = store.find(parent: parent, name: name), agent.status != .working else { return nil }
+        return bounds.admit(.followUp, usage: usage(caller: caller, target: agent)).map { SubagentFailure($0.message) }
+    }
+
+    /// The counts a start (`target` nil) or a follow-up is judged against.
+    func usage(caller: SubagentCaller, target: Subagent?) -> DelegationUsage {
+        let everyone = store.all()
+        var usage = DelegationUsage(working: everyone.filter { $0.isInTree && $0.status == .working }.count)
+        if let target { usage.agentTurns = turns(of: target) }
+        switch caller {
+        case .pilot:
+            if let target { usage.treeTasks = treeTasks(orbital: target, in: everyone) }
+        case .orbital(let id):
+            if let orbital = everyone.first(where: { $0.id == id }) {
+                usage.callerTurns = turns(of: orbital)
+                usage.treeTasks = treeTasks(orbital: orbital, in: everyone)
+                usage.callerFeedbackRounds = feedbackRounds(of: orbital)
+            }
+        }
+        return usage
+    }
+
+    /// Turns an agent has finished, plus the one it is running.
+    private func turns(of agent: Subagent) -> Int {
+        store.transcript(id: agent.id).count + (agent.status == .working ? 1 : 0)
+    }
+
+    /// Turns in an orbital's tree: its own and its open suborbitals'.
+    private func treeTasks(orbital: Subagent, in everyone: [Subagent]) -> Int {
+        let childParent = SubagentStore.parentValue(forOrbital: orbital.id)
+        return everyone.filter { $0.parent == childParent }.reduce(turns(of: orbital)) { $0 + turns(of: $1) }
+    }
+
+    /// Consecutive wake turns, newest back, counting the one it is in. A pilot task resets it.
+    private func feedbackRounds(of orbital: Subagent) -> Int {
+        var rounds = 0
+        if orbital.status == .working {
+            guard orbital.currentTask?.hasPrefix(Subagents.wakeTaskHeader) == true else { return 0 }
+            rounds = 1
+        }
+        for exchange in store.transcript(id: orbital.id).reversed() {
+            guard exchange.task.hasPrefix(Subagents.wakeTaskHeader) else { break }
+            rounds += 1
+        }
+        return rounds
+    }
+
+    /// The pilot changed to `seat` under `epoch`. The crew is adopted as it is: every
+    /// agent keeps the seat that gave its task, and every board task that already has a
+    /// holder keeps it. Returns the adopted crew counts.
+    @discardableResult
+    public func switchPilot(to seat: String, epoch: Int, now: Date = Date()) -> SubagentTreeCounts {
+        let counts = store.adopt(epoch: epoch, now: now)
+        _ = try? CommsTaskStore(root: root).update { DelegationOwnership.afterPilotSwitch($0) }
+        return counts
     }
 
     /// Wakes an orbital with its suborbitals' results if it is free and none is still working,

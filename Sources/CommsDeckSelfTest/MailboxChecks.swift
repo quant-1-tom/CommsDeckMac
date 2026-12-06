@@ -130,6 +130,36 @@ let mailboxChecks: [Check] = [
         }
     },
 
+    Check(name: "send: the destination is fixed from the to line before anything is written") {
+        try withTemporaryMailbox { mailbox in
+            let payload = "SEC10-DEST-LOCKED-4k7t"
+
+            // A destination that cannot be resolved fails before any inbox copy, log line,
+            // or delivery event exists.
+            try expectThrows(MailboxError.unknownSeat("nowhere"), "unknown seat named in the error") {
+                _ = try mailbox.send(from: Seats.owner, to: "claude, nowhere", text: payload)
+            }
+            for seat in Seats.known {
+                try expectEqual(mailbox.pendingCount(for: seat), 0, "\(seat)'s inbox untouched by the refused send")
+            }
+            try expect(!FileManager.default.fileExists(
+                atPath: mailbox.root.appendingPathComponent("log/messages.jsonl").path), "no message log line")
+            try expect(!FileManager.default.fileExists(
+                atPath: mailbox.root.appendingPathComponent("log/events.jsonl").path), "no delivery events")
+
+            // A good destination is resolved once, at send time: the recorded recipients and
+            // the queued copies are exactly the resolved seats, before anything is delivered.
+            let note = try mailbox.send(from: Seats.owner, to: "@claude + codex", text: payload)
+            try expectEqual(note.to, "claude+codex", "destination recorded on the note")
+            try expectEqual(note.recipientSeats, ["claude", "codex"], "resolved recipient seats")
+            try expectEqual(mailbox.pendingCount(for: "claude"), 1, "copy waits in claude's inbox")
+            try expectEqual(mailbox.pendingCount(for: "codex"), 1, "copy waits in codex's inbox")
+            try expectEqual(mailbox.pendingCount(for: "grok"), 0, "no copy anywhere else")
+            try expectEqual(try mailbox.take(for: "claude").map { $0.id }, [note.id], "claude can take its copy")
+            try expectEqual(mailbox.pendingCount(for: "codex"), 1, "codex's copy is independent")
+        }
+    },
+
     Check(name: "recipients: 'all' does not include the sender") {
         try withTemporaryMailbox { mailbox in
             let note = try mailbox.send(from: "claude", to: "all", text: "team")
@@ -224,6 +254,51 @@ let mailboxChecks: [Check] = [
             let quietNote = try mailbox.send(from: "owner", to: "claude", text: "fyi only", quiet: true)
             let quietReport = mailbox.deliveryReport(for: quietNote)
             try expectEqual(quietReport.recipients.first?.activeWaitReason, .quietFYI, "quiet note -> quietFYI")
+        }
+    },
+
+    Check(name: "mailbox: the SEC-10 private payload stays out of every briefing, and the message log keeps it only on this Mac") {
+        try withTemporaryMailbox { mailbox in
+            let payload = "SEC10-LOCAL-ONLY-7f3a mustard-tether"
+            let seats = ["claude", "codex", "vibe", "devin"]
+
+            // Every answering seat keeps the private note queued, and no take consumes it.
+            for seat in seats {
+                _ = try mailbox.send(from: Seats.owner, to: seat, text: payload, isPrivate: true)
+            }
+            _ = try mailbox.send(from: Seats.owner, to: Seats.pilot, text: payload, isPrivate: true)
+            for seat in seats {
+                try expectEqual(mailbox.pending(for: seat).map { $0.text }, [payload],
+                                "\(seat) keeps the private note queued")
+                try expectEqual(try mailbox.take(for: seat, where: { !$0.isPrivate }).count, 0,
+                                "\(seat)'s turn take leaves the private note")
+                try expectEqual(mailbox.pending(for: seat).map { $0.text }, [payload],
+                                "\(seat) still holds it after the take")
+            }
+
+            // The Pilot role's shared inbox refuses private notes even across a change of seat.
+            PilotStore(root: mailbox.root).choose("claude", reason: "owner",
+                                                  tree: SubagentTreeCounts(orbitals: 0, suborbitals: 0))
+            try expectEqual(try mailbox.take(for: Seats.pilot, takenBy: "claude").count, 0,
+                            "the pilot take refuses private notes")
+            try expectEqual(mailbox.pending(for: Seats.pilot).map { $0.text }, [payload],
+                            "the pilot inbox keeps it for the role")
+
+            // The two history functions that build provider-bound briefings both drop private notes.
+            _ = try mailbox.send(from: Seats.owner, to: "claude", text: "public question about the build")
+            _ = try mailbox.send(from: Seats.owner, to: Seats.pilot, text: "public pilot question")
+            let earlier = AgentBriefing.earlierNotes(in: mailbox.timeline(), seat: "claude")
+            try expectEqual(earlier.map { $0.text }, ["public question about the build"],
+                            "the seat briefing history carries the public note only")
+            let pilotHistory = AgentBriefing.pilotHistory(mailbox.timeline())
+            try expectEqual(pilotHistory.map { $0.text }, ["public pilot question"],
+                            "the pilot history carries the public note only")
+
+            // The chronological message log is local-only on purpose: it is this Mac's own
+            // record of what was sent, and nothing here leaves for a provider.
+            let logged = try String(contentsOf: mailbox.root.appendingPathComponent("log/messages.jsonl"),
+                                    encoding: .utf8)
+            try expect(logged.contains(payload), "the local-only message log stores the private note on purpose")
         }
     },
 ]

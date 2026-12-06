@@ -26,7 +26,7 @@ struct CommsDeckApp: App {
     @NSApplicationDelegateAdaptor(CommsDeckAppDelegate.self) private var appDelegate
 
     /// Shared view model kept alive for the lifetime of the app process.
-    @StateObject private var model = DeckViewModel(mailbox: Mailbox(root: Mailbox.defaultRoot()))
+    @StateObject private var model = DeckViewModel(mailbox: Mailbox.open())
 
     var body: some Scene {
         WindowGroup(model.localSessionTitle) {

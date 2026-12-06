@@ -150,45 +150,79 @@ public enum AgentNotes {
 }
 
 /// Posts a planned reply and its notes. The reply is first, then each note, in order.
+/// Every post is gated by the action policy broker (SEC-07).
 public enum AgentReplyPoster {
 
     public struct Posted: Equatable, Sendable {
         public var reply: Note?
         public var notes: [Note]
+        /// The broker permit for each message that was posted, in posting order.
+        public var permits: [ActionExecutionPermit] = []
+        /// The logged deny for each message the broker refused; those were not posted.
+        public var denials: [ActionBrokerDecision] = []
 
         /// Where to keep the turn's reasoning: the reply, or the first note if the reply was empty.
         public var traceNoteID: String? { reply?.id ?? notes.first?.id }
     }
 
+    /// Posts a planned reply and its notes. The reply is `message.reply` on the
+    /// reply-only baseline `replyGrant`; each addressed note is `message.send` on the
+    /// seat's own `grant` (its `AgentToolPolicy.brokerGrant`, read from `mailbox.root`
+    /// when omitted). Each runs through `broker` first and a denied one is not sent. If
+    /// nothing was posted because of a deny, throws `ActionGateDenied`.
     public static func post(
         _ plan: AgentReplyPlan,
         from seat: String,
         replyTarget: String,
-        mailbox: Mailbox
+        mailbox: Mailbox,
+        broker: ActionPolicyBroker = .shared,
+        grant seatGrant: (grant: PolicyGrant, inheritance: PolicyInheritanceResult)? = nil,
+        replyGrant: (grant: PolicyGrant, inheritance: PolicyInheritanceResult) = ActionPolicyBroker.seatReplyGrant
     ) throws -> Posted {
-        var reply: Note?
+        let grant = seatGrant ?? ActionPolicyBroker.seatGrant(root: mailbox.root, seat: seat)
+        var posted = Posted(reply: nil, notes: [])
         if !plan.reply.isEmpty {
-            reply = try mailbox.send(
-                from: seat,
-                to: replyTarget,
-                text: plan.reply,
-                quiet: plan.replyIsQuiet,
-                hops: plan.hops
-            )
+            switch try broker.run(actor: seat, rawAction: PolicyAction.replyToNote.rawValue,
+                                  grant: replyGrant.grant, inheritance: replyGrant.inheritance, { _ in
+                try mailbox.send(from: seat, to: replyTarget, text: plan.reply,
+                                 quiet: plan.replyIsQuiet, hops: plan.hops)
+            }) {
+            case .ran(let note, let permit): posted.reply = note; posted.permits.append(permit)
+            case .denied(let decision): posted.denials.append(decision)
+            }
         }
-        var notes: [Note] = []
         for note in plan.notes {
-            notes.append(try mailbox.send(
-                from: seat,
-                to: note.recipient,
-                text: note.text,
-                quiet: note.isQuiet,
-                hops: plan.hops
-            ))
+            switch try broker.run(actor: seat, rawAction: PolicyAction.sendMessage.rawValue,
+                                  grant: grant.grant, inheritance: grant.inheritance, { _ in
+                try mailbox.send(from: seat, to: note.recipient, text: note.text,
+                                 quiet: note.isQuiet, hops: plan.hops)
+            }) {
+            case .ran(let sent, let permit): posted.notes.append(sent); posted.permits.append(permit)
+            case .denied(let decision): posted.denials.append(decision)
+            }
         }
-        if reply == nil && notes.isEmpty {
+        if posted.reply == nil && posted.notes.isEmpty {
+            if let deny = posted.denials.first { throw ActionGateDenied(decision: deny) }
             throw MailboxError.emptyNote
         }
-        return Posted(reply: reply, notes: notes)
+        return posted
+    }
+
+    /// Posts the Pilot's answer to the owner in the shared conversation, as
+    /// `message.reply` through `broker`. A deny sends nothing and throws `ActionGateDenied`.
+    public static func postPilotReply(
+        _ text: String,
+        from seat: String,
+        mailbox: Mailbox,
+        broker: ActionPolicyBroker = .shared,
+        grant: (grant: PolicyGrant, inheritance: PolicyInheritanceResult) = ActionPolicyBroker.seatReplyGrant
+    ) throws -> (note: Note, permit: ActionExecutionPermit) {
+        switch try broker.run(actor: seat, rawAction: PolicyAction.replyToNote.rawValue,
+                              grant: grant.grant, inheritance: grant.inheritance, { _ in
+            try mailbox.send(from: seat, to: Seats.owner, via: Seats.pilot, text: text)
+        }) {
+        case .ran(let note, let permit): return (note, permit)
+        case .denied(let decision): throw ActionGateDenied(decision: decision)
+        }
     }
 }

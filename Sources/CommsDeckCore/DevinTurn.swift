@@ -37,13 +37,56 @@ extension DevinCLI {
         rule(policy.isEnabled(.readFiles), ["read", "grep", "glob"])
         rule(policy.isEnabled(.editFiles), ["edit"])
         rule(policy.grantsShell, ["exec"])
-        rule(policy.isEnabled(.useWeb), ["Fetch(*)"])
+        if policy.grantsShell {
+            // Privilege cap (SEC-03): sudo and the other privileged commands stay denied
+            // even with the shell on, and deny always wins over allow.
+            deny += AgentSandbox.privilegedDenyRules(tool: "exec")
+        }
+        if policy.isEnabled(.useWeb) {
+            // Egress allowlist (SEC-03): the Fetch tool only for the deck's allowed
+            // hosts, never `Fetch(*)`, so any other host is not allowed at all. A
+            // headless turn cannot approve, so an unmatched host is refused.
+            allow += AgentSandbox.egressAllowlist.map { "Fetch(https://\($0)/*)" }
+        } else {
+            deny.append("Fetch(*)")
+        }
         if !policy.isEnabled(.desktop) {
             let path = desktop.standardizedFileURL.path
             deny += ["Read(\(path)/**)", "Write(\(path)/**)"]
         }
         deny.append("mcp__*")
         return (allow, deny)
+    }
+
+    /// The reason the turn must not start, or `nil` when the rule set may be handed to
+    /// the CLI. `runTurn` applies this gate before it starts the worker process, so a
+    /// rule set that would let a privileged command or a non-allowlisted `https://`
+    /// host through is refused with no model call. The gate uses the shared
+    /// `AgentSandbox` scanners: every Fetch rule must name an allowlisted host
+    /// (`Fetch(*)` is never allowed), no allow rule may grant a privileged command, and
+    /// with the shell allowed, every privileged command must carry a deny rule, because
+    /// deny always wins in Devin.
+    public static func configDenial(allow: [String], deny: [String]) -> String? {
+        for rule in allow {
+            if rule == "Fetch(*)" { return "the rules allow every host (Fetch(*))" }
+            if rule.hasPrefix("Fetch("), let host = AgentSandbox.blockedEgressHosts(in: rule).first {
+                return "the rules allow \(host), which is not on the egress allow-list"
+            }
+            if rule.hasPrefix("exec("), rule.hasSuffix(":*)"),
+               AgentSandbox.isPrivilegedCommand(String(rule.dropFirst(5).dropLast(3))) {
+                return "the rules allow the privileged command \(rule)"
+            }
+        }
+        if allow.contains("exec") {
+            let denied = Set(deny.compactMap { rule -> String? in
+                guard rule.hasPrefix("exec("), rule.hasSuffix(":*)") else { return nil }
+                return String(rule.dropFirst(5).dropLast(3))
+            })
+            for name in AgentSandbox.privilegedCommands where !denied.contains(name) {
+                return "the shell is allowed but \(name) is not denied"
+            }
+        }
+        return nil
     }
 
     /// The config file text passed with `--config`.
@@ -90,6 +133,13 @@ extension DevinCLI {
                  seconds: Int, sessionID: String? = nil,
                  cancellation: TurnCancellation? = nil) -> Result<SubagentTurnOutput, SubagentFailure> {
         guard isInstalled else { return .failure(SubagentFailure("The Devin CLI is missing.")) }
+
+        // Pre-spawn gate (SEC-03): refuse the turn before any process starts when the
+        // rule set would let a privileged command or a non-allowlisted host through.
+        let launchRules = Self.permissions(for: policy)
+        if let denial = Self.configDenial(allow: launchRules.allow, deny: launchRules.deny) {
+            return .failure(SubagentFailure("Devin turn refused before it started: \(denial)"))
+        }
 
         let files = FileManager.default
         let turnFolder = files.temporaryDirectory.appendingPathComponent("commsdeck-devin-\(UUID())", isDirectory: true)

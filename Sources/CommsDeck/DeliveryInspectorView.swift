@@ -74,7 +74,7 @@ struct DeliveryInspectorView: View {
                     .font(.caption2.weight(.semibold))
                     .foregroundStyle(.secondary)
                 Spacer()
-                Text(entry.report.isFullyDelivered ? "Complete" : "\(entry.report.waitingCount) waiting")
+                Text(entry.report.isFullyDelivered ? "Delivered" : "\(entry.report.waitingCount) queued")
                     .font(.caption2.weight(.semibold))
                     .foregroundStyle(entry.report.isFullyDelivered ? Color.green : Color.orange)
             }
@@ -97,7 +97,7 @@ struct DeliveryInspectorView: View {
                 metadataRow(label: "Sent", value: entry.note.time)
                 metadataRow(
                     label: "Destination",
-                    value: entry.note.isPrivate ? "Local Mac only (private)" : "Local Mac inbox (v1 default)"
+                    value: entry.note.isPrivate ? "Held on this Mac (private, sent to no agent)" : "Stored on this Mac; read by the agent in its provider\u{2019}s cloud"
                 )
                 metadataRow(
                     label: "Wake policy",
@@ -167,15 +167,13 @@ struct DeliveryInspectorView: View {
 
                 Spacer()
 
-                if receipt.stage == .delivered {
-                    Label("Delivered", systemImage: "checkmark.circle.fill")
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(.green)
-                } else {
-                    Label("Waiting", systemImage: "clock.fill")
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(.orange)
-                }
+                // UX-02: stored stage word, icon, and stored time; VoiceOver reads the same.
+                let line = DeliveryStatusLine(status: receipt.statusLine.status, time: receipt.statusLine.time)
+                Label(line.text(), systemImage: line.status.symbolName)
+                    .font(.caption2.monospacedDigit().weight(.semibold))
+                    .foregroundStyle(line.status.tint)
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(Text(line.accessibilityText()))
             }
 
             // Live wait-reason explanation banner when queued
@@ -198,12 +196,13 @@ struct DeliveryInspectorView: View {
             // Chronological transition events (`Queued 10:28` -> `Delivered 10:28`)
             VStack(alignment: .leading, spacing: 6) {
                 ForEach(receipt.events) { event in
+                    let line = event.statusLine
                     HStack(spacing: 8) {
-                        Image(systemName: event.stage == .delivered ? "checkmark.circle.fill" : "circle.dotted")
+                        Image(systemName: line.status.symbolName)
                             .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(event.stage == .delivered ? Color.green : DeckTheme.brandPurple)
+                            .foregroundStyle(line.status.tint)
 
-                        Text(event.stage == .delivered ? "Delivered" : "Queued")
+                        Text(line.status.label)
                             .font(.caption.weight(.medium))
 
                         Spacer()
@@ -212,6 +211,8 @@ struct DeliveryInspectorView: View {
                             .font(.caption2.monospacedDigit())
                             .foregroundStyle(.secondary)
                     }
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(Text(line.accessibilityText(seconds: true)))
                 }
             }
 
@@ -300,5 +301,21 @@ struct DeliveryInspectorView: View {
             RoundedRectangle(cornerRadius: 9, style: .continuous)
                 .stroke(DeckTheme.subtleBorder, lineWidth: 1)
         )
+    }
+}
+
+// MARK: - Status tint (UX-02)
+
+extension DeliveryStatus {
+    /// Colour for a status word; always paired with `symbolName` and the word itself.
+    var tint: Color {
+        switch self {
+        case .queued: return .orange
+        case .delivered: return .green
+        case .running: return DeckTheme.brandPurple
+        case .resultReceived: return .teal
+        case .verified: return .green
+        case .failed: return .red
+        }
     }
 }

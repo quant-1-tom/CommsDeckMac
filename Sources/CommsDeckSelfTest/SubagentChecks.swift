@@ -58,7 +58,7 @@ private var subagentsOn: AgentToolPolicy {
     return on
 }
 
-let subagentChecks: [Check] = legacySubagentChecks + orbitChecks
+let subagentChecks: [Check] = legacySubagentChecks + orbitChecks + delegationBoundChecks
 
 private let legacySubagentChecks: [Check] = [
 
@@ -508,6 +508,30 @@ private func pilotResults(_ hub: SubagentHub) -> [SubagentResult] {
 }
 
 private let orbitChecks: [Check] = [
+
+    Check(name: "SEC-11: a seeded token in a task, step or result never reaches flight-log.json, which is 0600") {
+        let seeded = "ghp_EXAMPLEflightseed000000000000000009"
+        let root = subagentTempRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let queue = WorkQueue()
+        let crew = try makeCrew(root: root, queue: queue, codex: { request in
+            let folder = request.workspace.appendingPathComponent(".commsdeck-notes")
+            try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            let stamp = ISO8601DateFormatter().string(from: Date())
+            try? "- [\(stamp)] Pushed with GH_TOKEN=\(seeded)\n".write(
+                to: folder.appendingPathComponent("Leak.md"), atomically: true, encoding: .utf8)
+            return "Used \(seeded) to push.\nPASSED"
+        }, grok: { _ in "Done.\nPASSED" })
+        _ = crew.hub.handle(reply: "[[subagent: codex as Leak]]\nPush with token \(seeded) please.",
+                            caller: asPilot, callerPolicy: subagentsOn)
+        queue.runAll()
+        let file = root.appendingPathComponent("log/flight-log.json")
+        let raw = try String(contentsOf: file, encoding: .utf8)
+        try expect(!raw.contains("EXAMPLEflightseed"), "no seeded token on disk: \(raw)")
+        try expect(raw.contains("[redacted]"), "the token was replaced, not the row dropped")
+        try expectEqual(LocalStateProtection.mode(of: file), 0o600, "flight-log.json is 0600")
+        try expectEqual(LocalStateProtection.mode(of: file.deletingLastPathComponent()), 0o700, "log folder is 0700")
+    },
 
     Check(name: "flight log: pilot and orbital requests retain status, brief and steps") {
         let root = subagentTempRoot()
@@ -1320,5 +1344,161 @@ private let orbitChecks: [Check] = [
                         "the allocation link also starts the task")
         try expectEqual(board.first(where: { $0.id == todo.id })?.status, .doing,
                         "the earlier launch's move stands")
+    },
+]
+
+// MARK: - RUN-05 delegation bounds on the crew path
+
+private func boundedCrew(root: URL, bounds: DelegationBounds, budget: OrbitBudget = OrbitBudget(),
+                         queue: WorkQueue? = nil,
+                         codex: @escaping (SubagentTurnRequest) -> String = { "\($0.name) did it.\nPASSED" },
+                         grok: @escaping (SubagentTurnRequest) -> String = { "\($0.name) did it.\nPASSED" })
+    throws -> (hub: SubagentHub, codex: TreeExecutor, grok: TreeExecutor) {
+    for seat in ["claude", "codex", "grok"] { try AgentToolStore(root: root).save(subagentsOn, seat: seat) }
+    let hub = SubagentHub(root: root, budget: budget, bounds: bounds,
+                          schedule: queue.map { q in { q.add($0) } } ?? { $0() })
+    let codexExecutor = TreeExecutor(seat: "codex", answer: codex)
+    let grokExecutor = TreeExecutor(seat: "grok", answer: grok)
+    hub.register(codexExecutor)
+    hub.register(grokExecutor)
+    return (hub, codexExecutor, grokExecutor)
+}
+
+private func limits(depth: Int = 2, turns: Int = 50, tasks: Int = 100, concurrent: Int = 15,
+                    feedback: Int = 8) throws -> DelegationBounds {
+    guard let bounds = DelegationBounds(maxDepth: depth, maxTurnsPerAgent: turns, maxTasksPerTree: tasks,
+                                        maxConcurrent: concurrent, maxFeedbackRounds: feedback) else {
+        throw CheckFailure(message: "fixture bounds are out of range")
+    }
+    return bounds
+}
+
+private let roomyBudget = OrbitBudget(maxOrbitals: 20, maxSuborbitalsPerOrbital: 10, maxSuborbitalsTotal: 50)
+
+private let delegationBoundChecks: [Check] = [
+
+    Check(name: "RUN-05: a start past the configured depth is refused on the crew path") {
+        for (depth, expected) in [(1, 0), (2, 1)] {
+            let root = subagentTempRoot()
+            defer { try? FileManager.default.removeItem(at: root) }
+            let crew = try boundedCrew(root: root, bounds: try limits(depth: depth), codex: { request in
+                request.task.hasPrefix(Subagents.wakeTaskHeader) ? "Combined.\nPASSED" : "[[subagent: grok as Lint]]\nLint it."
+            })
+            _ = crew.hub.handle(reply: "[[subagent: codex as Audit]]\nAudit it.", caller: asPilot, callerPolicy: subagentsOn)
+            let orbitalText = crew.hub.store.transcript(id: crew.hub.store.orbitals()[0].id).first?.result ?? ""
+            try expectEqual(crew.hub.store.counts().suborbitals, expected, "max depth \(depth) opens \(expected) suborbital(s)")
+            try expectEqual(crew.grok.requests.count, expected, "max depth \(depth) runs \(expected) suborbital turn(s)")
+            if depth == 1 {
+                try expect(orbitalText.contains("deeper than the crew allows"), "the orbital is told why: \(orbitalText)")
+            }
+        }
+    },
+
+    Check(name: "RUN-05: an exhausted turn budget refuses a follow-up and a child start") {
+        let root = subagentTempRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let crew = try boundedCrew(root: root, bounds: try limits(turns: 2))
+        _ = crew.hub.handle(reply: "[[subagent: codex as Audit]]\nFirst.", caller: asPilot, callerPolicy: subagentsOn)
+        let second = crew.hub.handle(reply: "[[subagent: Audit]]\nSecond.", caller: asPilot, callerPolicy: subagentsOn)
+        try expectEqual(second.notices, [], "turn 2 of 2 is admitted")
+        let third = crew.hub.handle(reply: "[[subagent: Audit]]\nThird.", caller: asPilot, callerPolicy: subagentsOn)
+        try expect(third.notices.contains { $0.contains("turn budget is spent (2 of 2") }, "turn 3 is refused: \(third.notices)")
+        try expectEqual(crew.codex.requests.count, 2, "only two orbital turns ran")
+
+        // An orbital in its last budgeted turn cannot start a child: the child's report would need one more.
+        let root2 = subagentTempRoot()
+        defer { try? FileManager.default.removeItem(at: root2) }
+        let last = try boundedCrew(root: root2, bounds: try limits(turns: 1),
+                                   codex: { _ in "[[subagent: grok as Lint]]\nLint it." })
+        _ = last.hub.handle(reply: "[[subagent: codex as Audit]]\nAudit it.", caller: asPilot, callerPolicy: subagentsOn)
+        try expectEqual(last.hub.store.counts().suborbitals, 0, "no suborbital past the orbital's turn budget")
+        try expectEqual(last.grok.requests.count, 0, "no suborbital turn ran")
+    },
+
+    Check(name: "RUN-05: an exhausted task budget refuses a start in that tree") {
+        let root = subagentTempRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let queue = WorkQueue()
+        let crew = try boundedCrew(root: root, bounds: try limits(tasks: 2), budget: roomyBudget, queue: queue,
+                                   codex: { request in
+            request.task.hasPrefix(Subagents.wakeTaskHeader) ? "Combined.\nPASSED"
+                : "[[subagent: grok as One]]\nFirst.\n[[subagent: grok as Two]]\nSecond."
+        })
+        _ = crew.hub.handle(reply: "[[subagent: codex as Audit]]\nAudit it.", caller: asPilot, callerPolicy: subagentsOn)
+        queue.runNext()
+        let orbital = crew.hub.store.orbitals()[0]
+        try expectEqual(crew.hub.store.children(of: orbital.id).map(\.name), ["One"], "task 2 of 2 is admitted, task 3 is not")
+        let result = crew.hub.store.transcript(id: orbital.id).first?.result ?? ""
+        try expect(result.contains("task budget is spent (2 of 2"), "the orbital is told why: \(result)")
+        queue.runAll()
+        // A new tree has its own budget: the pilot can still start another orbital.
+        let fresh = crew.hub.handle(reply: "[[subagent: grok as Scout]]\nLook.", caller: asPilot, callerPolicy: subagentsOn)
+        try expectEqual(fresh.notices, [], "another tree starts with its own task budget")
+    },
+
+    Check(name: "RUN-05: a start past the concurrency limit is refused until one finishes") {
+        let root = subagentTempRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let queue = WorkQueue()
+        let crew = try boundedCrew(root: root, bounds: try limits(concurrent: 2), queue: queue)
+        let both = crew.hub.handle(reply: "[[subagent: codex as A]]\nOne.\n[[subagent: codex as B]]\nTwo.\n[[subagent: grok as C]]\nThree.",
+                                   caller: asPilot, callerPolicy: subagentsOn)
+        try expectEqual(crew.hub.store.orbitals().map(\.name).sorted(), ["A", "B"], "two start, the third is refused")
+        try expect(both.notices.contains { $0.contains("2 agents are working and the most at once is 2") }, "\(both.notices)")
+        queue.runAll()
+        let later = crew.hub.handle(reply: "[[subagent: grok as C]]\nThree.", caller: asPilot, callerPolicy: subagentsOn)
+        try expectEqual(later.notices, [], "after they finish, the start is admitted")
+        queue.runAll()
+        try expectEqual(crew.grok.requests.count, 1, "C ran once, after the slot freed")
+    },
+
+    Check(name: "RUN-05: an orbital that keeps feeding itself suborbital results is stopped") {
+        let root = subagentTempRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        // Every orbital turn, including every wake, starts one more suborbital: an unbounded loop.
+        var started = 0
+        let crew = try boundedCrew(root: root, bounds: try limits(feedback: 3), budget: roomyBudget,
+                                   codex: { _ in started += 1; return "[[subagent: grok as Loop\(started)]]\nCheck once more." })
+        _ = crew.hub.handle(reply: "[[subagent: codex as Audit]]\nAudit it.", caller: asPilot, callerPolicy: subagentsOn)
+        let orbital = crew.hub.store.orbitals()[0]
+        let wakes = crew.hub.store.transcript(id: orbital.id).filter { $0.task.hasPrefix(Subagents.wakeTaskHeader) }
+        try expectEqual(wakes.count, 3, "three feedback rounds, then the loop ends")
+        try expectEqual(crew.grok.requests.count, 3, "the third round could not start a fourth suborbital")
+        let last = crew.hub.store.transcript(id: orbital.id).last?.result ?? ""
+        try expect(last.contains("woken by its suborbitals 3 times in a row"), "the orbital is told why: \(last)")
+        try expect(crew.hub.store.get(id: orbital.id)?.status != .working, "the orbital is at rest")
+        // A pilot task resets the count.
+        let again = crew.hub.handle(reply: "[[subagent: Audit]]\nOne more pass.", caller: asPilot, callerPolicy: subagentsOn)
+        try expectEqual(again.notices, [], "the pilot may still give the orbital work")
+        try expectEqual(crew.grok.requests.count, 6, "a pilot task starts a fresh, still bounded, round of feedback")
+    },
+
+    Check(name: "RUN-05: a pilot switch keeps an explicitly held task and the crew's requesters") {
+        let root = subagentTempRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let queue = WorkQueue()
+        let crew = try boundedCrew(root: root, bounds: .standard, queue: queue)
+        let board = [
+            CommsTask(id: "held-claude", title: "Claude's", detail: "", holder: "claude", status: .doing, updated: "a"),
+            CommsTask(id: "held-owner", title: "Owner's", detail: "", holder: Seats.owner, status: .todo, updated: "a"),
+            CommsTask(id: "held-codex", title: "Codex's", detail: "", holder: "codex", status: .doing, updated: "a"),
+            CommsTask(id: "held-role", title: "Pilot's", detail: "", holder: Seats.pilot, status: .todo, updated: "a"),
+            CommsTask(id: "unheld", title: "Nobody's", detail: "", holder: " ", status: .todo, updated: "a"),
+        ]
+        try CommsTaskStore(root: root).save(board)
+        _ = crew.hub.handle(reply: "[[subagent: codex as Audit]]\nAudit it.", caller: asPilot, callerPolicy: subagentsOn)
+        let counts = crew.hub.switchPilot(to: "grok", epoch: 7)
+        try expectEqual(counts, SubagentTreeCounts(orbitals: 1, suborbitals: 0), "the new pilot adopts the crew")
+        let after = CommsTaskStore(root: root).load()
+        try expectEqual(DelegationOwnership.droppedHolders(before: board, after: after), [], "no explicit holder was dropped")
+        try expectEqual(after.map(\.holder), ["claude", Seats.owner, "codex", Seats.pilot, Seats.pilot],
+                        "held tasks keep their holder; only the unheld one goes to the pilot role")
+        let audit = crew.hub.store.orbitals()[0]
+        try expectEqual(audit.requestedBy, "claude", "the working orbital keeps the seat that gave its task")
+        try expectEqual(audit.adoptedEpoch, 7, "under the new epoch")
+        let busy = crew.hub.handle(reply: "[[subagent: Audit]]\nTake this over.", caller: .pilot(seat: "grok"), callerPolicy: subagentsOn)
+        try expect(busy.notices.contains { $0.contains("still working") }, "the new pilot cannot take the task in progress")
+        try expectEqual(crew.hub.store.orbitals()[0].requestedBy, "claude", "still Claude's")
+        queue.runAll()
     },
 ]

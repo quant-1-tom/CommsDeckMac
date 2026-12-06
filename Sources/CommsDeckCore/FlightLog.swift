@@ -52,7 +52,7 @@ public struct FlightLogStore: Sendable {
     func append(_ entry: FlightLogEntry) {
         Self.lock.withLock {
             var entries = read()
-            entries.insert(entry, at: 0)
+            entries.insert(Self.scrubbed(entry), at: 0)
             write(Array(entries.prefix(Self.capacity)))
         }
     }
@@ -65,7 +65,7 @@ public struct FlightLogStore: Sendable {
                   entries[index].status.pending else { return }
             entries[index].status = status
             entries[index].detail = detail.map(Self.safeText)
-            entries[index].steps = steps()
+            entries[index].steps = steps().map(CredentialBroker.redacted)
             write(entries)
         }
     }
@@ -83,19 +83,35 @@ public struct FlightLogStore: Sendable {
         }
     }
 
-    static func safeText(_ text: String) -> String {
-        String(text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).map {
+    /// SEC-11: the flight log is the record the app keeps and shows (and the one a
+    /// Flight Log export would read), so every free-text field goes through the secret
+    /// scan before it is stored. A seeded token in a task or step never reaches disk.
+    static func scrubbed(_ entry: FlightLogEntry) -> FlightLogEntry {
+        FlightLogEntry(id: entry.id, requester: entry.requester, destination: entry.destination,
+                       task: CredentialBroker.redacted(entry.task), requestedAt: entry.requestedAt,
+                       status: entry.status, detail: entry.detail.map(safeText),
+                       steps: entry.steps.map(CredentialBroker.redacted))
+    }
+
+    /// Flight-log text with raw credentials removed (SEC-04 secret scan) before links
+    /// are masked, tabs flattened and the length capped.
+    public static func safeText(_ text: String) -> String {
+        String(CredentialBroker.redacted(text).split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).map {
             GrokTurnProgress.redact($0.replacingOccurrences(of: "\t", with: " "))
         }.joined(separator: "\n").prefix(12_000))
     }
 
     private func read() -> [FlightLogEntry] {
+        // SEC-11: an existing flight log (and `log/`) is tightened on read too.
+        LocalStateProtection.restrictExisting(file)
         guard let data = try? Data(contentsOf: file) else { return [] }
         return (try? JSONDecoder().decode([FlightLogEntry].self, from: data)) ?? []
     }
 
+    /// SEC-11: written 0600 in a 0700 `log/` folder through `LocalStateProtection`.
     private func write(_ entries: [FlightLogEntry]) {
-        try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try? JSONEncoder().encode(entries).write(to: file, options: .atomic)
+        try? LocalStateProtection.ensureFolder(file.deletingLastPathComponent(), tighten: true)
+        guard let data = try? JSONEncoder().encode(entries) else { return }
+        try? LocalStateProtection.writePrivate(data, to: file)
     }
 }

@@ -6,7 +6,10 @@
 //  GitHub token: for commands that talk to github.com it only tells git to ask `gh`
 //  for credentials (`gh auth git-credential`), the same helper `gh auth setup-git`
 //  would install, but passed for that one command so the user's git settings are not
-//  changed. Prompts are switched off so a command can never hang waiting for input.
+//  changed. Prompts are switched off so a command can never hang waiting for input,
+//  and the environment is scrubbed through `CredentialBroker` (SEC-04): the token
+//  variables and gh keyring redirection are stripped, so a credential only ever
+//  reaches git through the helper's one command, never through the environment.
 //
 
 import Foundation
@@ -133,12 +136,11 @@ public struct GitRunner: Sendable {
         "'" + text.replacingOccurrences(of: "'", with: "'\\''") + "'"
     }
 
-    /// The environment for git: no prompts, no editor, no tokens from the environment.
+    /// The environment for git: no prompts, no editor, and no tokens from the
+    /// environment. The token variables and gh keyring redirection come off the
+    /// broker's shared list (SEC-04), so this cannot drift from what workers get.
     func environment() -> [String: String] {
-        var environment = ProcessInfo.processInfo.environment
-        for key in ["GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN"] {
-            environment.removeValue(forKey: key)
-        }
+        var environment = CredentialBroker.scrubbed(ProcessInfo.processInfo.environment)
         environment["GIT_TERMINAL_PROMPT"] = "0"
         environment["GCM_INTERACTIVE"] = "never"
         environment["GIT_EDITOR"] = ":"

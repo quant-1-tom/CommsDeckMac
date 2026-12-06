@@ -72,7 +72,7 @@ struct BranchesList: View {
                 Button(branch.isRemote ? "Check Out" : "Switch to This Branch") { model.switchBranch(branch) }
             }
             if !branch.isRemote && !branch.isCurrent {
-                Button("Delete…") { model.pendingDeleteBranch = branch }
+                Button("Delete…") { model.requestDeleteBranch(branch.name) }
             }
         }
     }
@@ -115,7 +115,7 @@ struct BranchDetail: View {
                             .disabled(model.isWorking)
                     }
                     if !branch.isRemote && !branch.isCurrent {
-                        Button("Delete…", role: .destructive) { model.pendingDeleteBranch = branch }
+                        Button("Delete…", role: .destructive) { model.requestDeleteBranch(branch.name) }
                             .disabled(model.isWorking)
                     }
                 }
@@ -246,16 +246,8 @@ struct PullRequestDetail: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-        .alert("Merge pull request?", isPresented: mergeBinding, presenting: model.pendingMerge) { _ in
-            Button("Merge", role: .destructive) { model.confirmMerge() }
-            Button("Cancel", role: .cancel) { model.pendingMerge = nil }
-        } message: { review in
-            Text("Merge #\(review.id) “\(review.request.title)” into \(review.request.baseRef) on GitHub?")
-        }
-    }
-
-    private var mergeBinding: Binding<Bool> {
-        Binding(get: { model.pendingMerge != nil }, set: { if !$0 { model.pendingMerge = nil } })
+        // UX-03: Merge… opens the approval inspector (`ApprovalInspectorView`), which shows the
+        // exact intent and, for SEC-12, the merge's outbound disclosure before any approval exists.
     }
 
     private func detail(_ review: PullRequestReview) -> some View {
@@ -286,9 +278,14 @@ struct PullRequestDetail: View {
                     .disabled(!model.canReview(.ready, review))
                 Button("Approve") { model.performPullRequestAction(.approve, on: review) }
                     .disabled(!model.canReview(.approve, review))
-                Button("Merge…") { model.pendingMerge = review }
+                Button("Merge…") { model.requestMerge(review) }
                     .disabled(!model.canReview(.merge, review))
             }
+            // SEC-12: Ready and Approve act at once, so each one's own destination is shown beside them.
+            if model.canReview(.ready, review) {
+                OutboundDisclosureView(disclosure: OutboundDisclosure.github(.markReady(number: pullRequest.number), remote: model.disclosureRemote))
+            }
+            OutboundDisclosureView(disclosure: OutboundDisclosure.github(.approve(number: pullRequest.number), remote: model.disclosureRemote))
             if let error = model.pullRequestViewerError {
                 Text(error)
                     .font(.caption)

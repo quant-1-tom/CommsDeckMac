@@ -110,6 +110,22 @@ struct FakeTurnGrok {
     }
 }
 
+/// A stand-in Codex executor so a dispatcher reply can start a sub-agent (and write a
+/// flight log entry) without leaving the test process.
+private final class RecordingExecutor: SubagentExecutor, @unchecked Sendable {
+    let seatID = "codex"
+
+    func runSubagentTurn(_ request: SubagentTurnRequest) -> Result<SubagentTurnOutput, SubagentFailure> {
+        runSubagentTurn(task: request.task, caller: request.role.legacyCaller, policy: request.policy,
+                        workspace: request.workspace, sessionID: request.sessionID)
+    }
+
+    func runSubagentTurn(task: String, caller: String, policy: AgentToolPolicy, workspace: URL,
+                         sessionID: String?) -> Result<SubagentTurnOutput, SubagentFailure> {
+        .success(SubagentTurnOutput(text: "Checked, nothing local to report.", sessionID: "codex-check"))
+    }
+}
+
 /// Runs `body` with a fresh mailbox, a fake Grok, and a dispatcher wired to both.
 private func withDispatcher(
     _ body: (Mailbox, FakeTurnGrok, GrokDispatcher) throws -> Void
@@ -119,6 +135,208 @@ private func withDispatcher(
         defer { fake.cleanup() }
         let dispatcher = GrokDispatcher(mailbox: mailbox, cli: fake.cli, turnTimeout: 20)
         try body(mailbox, fake, dispatcher)
+    }
+}
+
+// MARK: - Fake CLIs for the other seats' private-payload checks
+
+/// Each of these records every byte it is handed — arguments, the prompt on stdin, and any
+/// rules or prompt file — so a check can assert that a private payload reaches no
+/// provider-bound text, whichever seat answers.
+
+/// A fake Claude Code executable (`claude`): arguments recorded, prompt read from stdin.
+private struct FakeTurnClaude {
+    let home: URL
+    let cli: ClaudeCLI
+
+    init() throws {
+        home = FileManager.default.temporaryDirectory
+            .appendingPathComponent("comms-deck-faketurn-claude-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+        let executable = home.appendingPathComponent("claude")
+        let script = """
+        #!/bin/sh
+        dir=$(dirname "$0")
+        printf '%s\\0' "$@" > "$dir/last-args"
+        echo called >> "$dir/calls"
+        /bin/cat > "$dir/last-prompt"
+        /usr/bin/printf '%s\\n' '{"type":"result","subtype":"success","is_error":false,"result":"Claude reply."}'
+        """
+        try script.write(to: executable, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: executable.path)
+        cli = ClaudeCLI(home: home.appendingPathComponent("config"), executableURL: executable)
+    }
+
+    var callCount: Int {
+        let text = (try? String(contentsOf: home.appendingPathComponent("calls"), encoding: .utf8)) ?? ""
+        return text.split(separator: "\n").count
+    }
+
+    var lastArguments: [String] {
+        let text = (try? String(contentsOf: home.appendingPathComponent("last-args"), encoding: .utf8)) ?? ""
+        return text.split(separator: "\0", omittingEmptySubsequences: false).map(String.init).dropLast().map { $0 }
+    }
+
+    var lastPrompt: String {
+        (try? String(contentsOf: home.appendingPathComponent("last-prompt"), encoding: .utf8)) ?? ""
+    }
+
+    func cleanup() {
+        try? FileManager.default.removeItem(at: home)
+    }
+}
+
+/// A fake `codex exec --json`: the prompt and the developer-instruction rules are CLI
+/// arguments, so recording the arguments records everything the provider is given.
+private struct FakeTurnCodex {
+    let home: URL
+    let cli: CodexCLI
+
+    static let threadID = "0196f2a4-1c2b-4d3e-8f40-123456789abc"
+
+    init() throws {
+        home = FileManager.default.temporaryDirectory
+            .appendingPathComponent("comms-deck-faketurn-codex-\(UUID().uuidString)", isDirectory: true)
+        let bin = home.appendingPathComponent("bin", isDirectory: true)
+        try FileManager.default.createDirectory(at: bin, withIntermediateDirectories: true)
+        let script = """
+        #!/bin/sh
+        printf '%s\\0' "$@" > "$CODEX_HOME/last-args"
+        echo called >> "$CODEX_HOME/calls"
+        echo '{"type":"thread.started","thread_id":"\(Self.threadID)"}'
+        echo '{"type":"turn.started"}'
+        echo '{"type":"item.completed","item":{"id":"m1","type":"agent_message","text":"Pong from fake Codex."}}'
+        echo '{"type":"turn.completed","usage":{}}'
+        """
+        let executable = bin.appendingPathComponent("codex")
+        try script.write(to: executable, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: executable.path)
+        cli = CodexCLI(home: home)
+    }
+
+    var callCount: Int {
+        let text = (try? String(contentsOf: home.appendingPathComponent("calls"), encoding: .utf8)) ?? ""
+        return text.split(separator: "\n").count
+    }
+
+    var lastArguments: [String] {
+        let text = (try? String(contentsOf: home.appendingPathComponent("last-args"), encoding: .utf8)) ?? ""
+        return text.split(separator: "\0", omittingEmptySubsequences: false).map(String.init).dropLast().map { $0 }
+    }
+
+    func cleanup() {
+        try? FileManager.default.removeItem(at: home)
+    }
+}
+
+/// A fake headless `vibe` turn: arguments, the prompt on stdin, and the `--system-prompt-file`.
+private struct FakeTurnVibe {
+    let home: URL
+    let cli: VibeCLI
+
+    init() throws {
+        home = FileManager.default.temporaryDirectory
+            .appendingPathComponent("comms-deck-faketurn-vibe-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+        let executable = home.appendingPathComponent("vibe")
+        let script = """
+        #!/bin/sh
+        dir=$(dirname "$0")
+        printf '%s\\0' "$@" > "$dir/last-args"
+        echo called >> "$dir/calls"
+        /bin/cat > "$dir/last-prompt"
+        rules=
+        while [ "$#" -gt 0 ]; do
+            case "$1" in
+                --system-prompt-file) rules="$2" ;;
+            esac
+            shift
+        done
+        if [ -n "$rules" ]; then /bin/cat "$rules" > "$dir/last-rules"; fi
+        printf 'Vibe did the work.\\n'
+        """
+        try script.write(to: executable, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: executable.path)
+        cli = VibeCLI(home: home.appendingPathComponent("home"), executableURL: executable)
+    }
+
+    var callCount: Int {
+        let text = (try? String(contentsOf: home.appendingPathComponent("calls"), encoding: .utf8)) ?? ""
+        return text.split(separator: "\n").count
+    }
+
+    var lastArguments: [String] {
+        let text = (try? String(contentsOf: home.appendingPathComponent("last-args"), encoding: .utf8)) ?? ""
+        return text.split(separator: "\0", omittingEmptySubsequences: false).map(String.init).dropLast().map { $0 }
+    }
+
+    var lastPrompt: String {
+        (try? String(contentsOf: home.appendingPathComponent("last-prompt"), encoding: .utf8)) ?? ""
+    }
+
+    var lastRules: String {
+        (try? String(contentsOf: home.appendingPathComponent("last-rules"), encoding: .utf8)) ?? ""
+    }
+
+    func cleanup() {
+        try? FileManager.default.removeItem(at: home)
+    }
+}
+
+/// A fake `devin` found through `COMMS_DECK_DEVIN_HOME`: arguments, the `--config` file,
+/// and the `--prompt-file`, all written into the turn's working folder.
+private struct FakeTurnDevin {
+    let home: URL
+    let cli: DevinCLI
+
+    init() throws {
+        home = FileManager.default.temporaryDirectory
+            .appendingPathComponent("comms-deck-faketurn-devin-\(UUID().uuidString)", isDirectory: true)
+        let bin = home.appendingPathComponent("bin", isDirectory: true)
+        try FileManager.default.createDirectory(at: bin, withIntermediateDirectories: true)
+        let script = """
+        #!/bin/sh
+        printf '%s\\n' "$@" > ./arguments
+        echo called >> ./calls
+        config=
+        prompt=
+        while [ "$#" -gt 0 ]; do
+            case "$1" in
+                --config) config="$2" ;;
+                --prompt-file) prompt="$2" ;;
+            esac
+            shift
+        done
+        /bin/cat "$config" > ./config
+        /bin/cat "$prompt" > ./prompt
+        printf 'Devin did the work.\\nPASSED\\n'
+        """
+        let executable = bin.appendingPathComponent("devin")
+        try script.write(to: executable, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: executable.path)
+        setenv("COMMS_DECK_DEVIN_HOME", home.path, 1)
+        cli = DevinCLI.appOwned()
+    }
+
+    /// The turn folder Devin ran in, where the fake left its recordings.
+    func turnFolder(root: URL) -> URL {
+        root.appendingPathComponent("agents/devin/workspace", isDirectory: true)
+    }
+
+    /// How many turns the fake ran in the turn folder under `root`; no calls file means none.
+    func callCount(root: URL) -> Int {
+        let calls = turnFolder(root: root).appendingPathComponent("calls")
+        let text = (try? String(contentsOf: calls, encoding: .utf8)) ?? ""
+        return text.split(separator: "\n").count
+    }
+
+    func read(_ file: String, in folder: URL) throws -> String {
+        try String(contentsOf: folder.appendingPathComponent(file), encoding: .utf8)
+    }
+
+    func cleanup() {
+        unsetenv("COMMS_DECK_DEVIN_HOME")
+        try? FileManager.default.removeItem(at: home)
     }
 }
 
@@ -169,6 +387,8 @@ let dispatchChecks: [Check] = [
 
     Check(name: "dispatch: Pilot tracks progress and archives verified tasks") {
         try withDispatcher { mailbox, fake, dispatcher in
+            // Tasks updates are model-directed file.write (SEC-07), so the Pilot seat needs Administrator Mode (Edit files).
+            try AgentToolStore(root: mailbox.root).save(AgentToolPolicy(enabled: AgentSwitch.administrator.capabilities), seat: GrokDispatcher.seat)
             let pilot = PilotStore(root: mailbox.root)
             let tree = SubagentTreeCounts(orbitals: 0, suborbitals: 0)
             let board = CommsTaskStore(root: mailbox.root)
@@ -200,6 +420,51 @@ let dispatchChecks: [Check] = [
             try expectEqual(board.load().first?.outcome, "Build passed", "verified outcome stored")
             try expect(mailbox.timeline().last?.text.contains("1 invalid Tasks update") == true,
                        "completion without an outcome was rejected")
+        }
+    },
+
+    Check(name: "action gate: Pilot with Edit files off leaves Tasks and the version setting unwritten") {
+        try withDispatcher { mailbox, fake, dispatcher in
+            let board = CommsTaskStore(root: mailbox.root)
+            let versions = VersionChangeStore(root: mailbox.root)
+            PilotStore(root: mailbox.root).choose(GrokDispatcher.seat, reason: "owner",
+                                                  tree: SubagentTreeCounts(orbitals: 0, suborbitals: 0))
+            _ = try mailbox.send(from: Seats.owner, to: Seats.pilot, text: "Plan it")
+            try fake.setReply("""
+            Planned.
+            [[task: {"id":"p","title":"Plan","detail":"d","status":"doing"}]]
+            [[version-change: feature]]
+            """)
+            try expectEqual(dispatcher.processInbox(), .replied(recipient: Seats.owner), "Pilot still replies")
+            try expectEqual(board.load(), [], "denied Tasks update wrote nothing")
+            try expect(!FileManager.default.fileExists(atPath: board.fileURL.path), "no board file")
+            try expect(!FileManager.default.fileExists(atPath: versions.fileURL.path), "denied version tag wrote nothing")
+            try expect(mailbox.timeline().last?.text.contains("Tasks were not updated") == true, "owner is told")
+            let denied = ActionPolicyBroker.shared.decisions.filter { $0.actor == GrokDispatcher.seat && $0.rawAction == "file.write" }
+            try expect(denied.count >= 2 && denied.suffix(2).allSatisfy { $0.permit == nil }, "both writes were denied")
+        }
+    },
+
+    Check(name: "action gate: seat turn version tag is gated as file.write on the seat grant") {
+        try withDispatcher { mailbox, fake, dispatcher in
+            let versions = VersionChangeStore(root: mailbox.root)
+            _ = try mailbox.send(from: Seats.owner, to: GrokDispatcher.seat, text: "Ship it")
+            try fake.setReply("Done. [[version-change: feature]]")
+            try expectEqual(dispatcher.processInbox(), .replied(recipient: Seats.owner), "reply posts on the baseline")
+            try expect(!FileManager.default.fileExists(atPath: versions.fileURL.path), "Edit files off: nothing written")
+
+            try AgentToolStore(root: mailbox.root).save(AgentToolPolicy(enabled: AgentSwitch.administrator.capabilities), seat: GrokDispatcher.seat)
+            _ = try mailbox.send(from: Seats.owner, to: GrokDispatcher.seat, text: "Ship it again")
+            try fake.setReply("Done. [[version-change: feature]]")
+            try expectEqual(dispatcher.processInbox(), .replied(recipient: Seats.owner), "second reply")
+            try expectEqual(versions.load(), .feature, "Edit files on: version saved")
+            guard let allow = ActionPolicyBroker.shared.decisions.last(where: {
+                $0.actor == GrokDispatcher.seat && $0.rawAction == "file.write" && $0.permit != nil }) else {
+                throw CheckFailure(message: "allow logged")
+            }
+            try expect(!allow.decisionID.isEmpty, "decision ID")
+            try expectEqual(allow.scope, .fileWrite, "scope")
+            try expectEqual(allow.result, .allowed, "result")
         }
     },
 
@@ -286,7 +551,14 @@ let dispatchChecks: [Check] = [
         for folder in ["log", "inbox", "delivered", "seats", "config", "reasoning"] {
             try expect(text.contains("\"~/Library/Application Support/CommsDeck/\(folder)\""), "\(folder) is blocked")
         }
-        for blocked in ["~/.ssh", "~/Documents", "~/Library/Keychains", "**/.env"] {
+        for cli in ["claude", "codex", "devin", "github", "vibe"] {
+            try expect(text.contains("\"~/Library/Application Support/CommsDeck/\(cli)\""), "\(cli)'s home is blocked")
+        }
+        for seat in ["claude", "codex", "devin", "vibe"] {
+            try expect(text.contains("\"~/Library/Application Support/CommsDeck/agents/\(seat)\""), "seat \(seat)'s work folder is blocked")
+        }
+        try expect(!text.contains("CommsDeck/agents\""), "agents/ itself is not blocked: Grok's workspace lives under it")
+        for blocked in ["~/.ssh", "~/Documents", "~/Library/Keychains", "**/.env", "**/auth.json"] {
             try expect(text.contains("\"\(blocked)\""), "\(blocked) is blocked")
         }
     },
@@ -693,9 +965,191 @@ let dispatchChecks: [Check] = [
         }
     },
 
+    Check(name: "dispatch: a distinctive private payload stays out of the prompt and the flight log, and stays queued") {
+        try withDispatcher { mailbox, fake, dispatcher in
+            let payload = "SEC10-LOCAL-ONLY-7f3a mustard-tether"
+            // Sub-agents on for Grok and a stand-in Codex executor, so the reply below also
+            // writes a flight log entry for the payload check to inspect.
+            var policy = AgentToolPolicy.allOff
+            policy.set(AgentCapability.subagents, to: true)
+            try AgentToolStore(root: mailbox.root).save(policy, seat: GrokDispatcher.seat)
+            let hub = SubagentHub(root: mailbox.root, schedule: { $0() })
+            hub.register(RecordingExecutor())
+            dispatcher.subagentHub = hub
+            defer { dispatcher.subagentHub = nil }
+
+            // Private and quiet alone never wake the agent.
+            try mailbox.send(from: Seats.owner, to: GrokDispatcher.seat, text: payload, isPrivate: true)
+            try mailbox.send(from: "codex", to: GrokDispatcher.seat, text: "quiet FYI: build is green", quiet: true)
+            try expect(!dispatcher.hasWork(), "a private and quiet inbox is not work")
+            try expectEqual(dispatcher.processInbox(), .nothingToDo(heldPrivate: 1), "nothing to do, one held")
+            try expectEqual(fake.callCount, 0, "no turn was run")
+
+            // A live note rides along; the private payload must not be in anything Grok sees.
+            try mailbox.send(from: Seats.owner, to: GrokDispatcher.seat, text: "public question about the build")
+            try fake.setReply("""
+            Answering the public part.
+            [[subagent: codex as Audit]]
+            Review the build quietly.
+            """)
+            try expectEqual(dispatcher.processInbox(), .replied(recipient: Seats.owner), "replied to the owner")
+
+            let prompt = value(after: "-p", in: fake.lastArguments) ?? ""
+            try expect(prompt.contains("public question about the build"), "the public note is in the prompt")
+            try expect(!prompt.contains(payload), "the private payload is not in the provider prompt")
+            let everythingGrokSaw = fake.lastArguments.joined(separator: "\n")
+            try expect(!everythingGrokSaw.contains(payload), "the payload is in no CLI argument")
+
+            // The reply's sub-agent request did reach the flight log; the payload must not have.
+            let entries = hub.store.flightLog.entries()
+            try expect(!entries.isEmpty, "the flight log has the reply's sub-agent request")
+            let logged = entries.map { entry -> String in
+                ([entry.requester, entry.destination, entry.task, entry.detail ?? ""]
+                    + entry.steps).joined(separator: "\n")
+            }.joined(separator: "\n")
+            try expect(!logged.contains(payload), "the private payload is in no flight log entry")
+
+            // And it never left the queue.
+            let waiting = mailbox.pending(for: GrokDispatcher.seat).filter { $0.isPrivate }
+            try expectEqual(waiting.map { $0.text }, [payload], "the private note stays queued, intact")
+        }
+    },
+
+    Check(name: "dispatch: the private payload stays out of Claude's turn and stays queued") {
+        try withTemporaryMailbox { mailbox in
+            let fake = try FakeTurnClaude()
+            defer { fake.cleanup() }
+            let dispatcher = ClaudeDispatcher(mailbox: mailbox, cli: fake.cli)
+            let payload = "SEC10-LOCAL-ONLY-7f3a mustard-tether"
+
+            // Private and quiet alone never wake Claude.
+            try mailbox.send(from: Seats.owner, to: dispatcher.seatID, text: payload, isPrivate: true)
+            try mailbox.send(from: "codex", to: dispatcher.seatID, text: "quiet FYI: build is green", quiet: true)
+            try expect(!dispatcher.hasWork(), "a private and quiet inbox is not work")
+            try expectEqual(dispatcher.processInbox(), .nothingToDo(heldPrivate: 1), "nothing to do, one held")
+            try expectEqual(fake.callCount, 0, "Claude was not run")
+
+            // A live note rides along; the payload must not be in anything Claude is given.
+            try mailbox.send(from: Seats.owner, to: dispatcher.seatID, text: "public question about the build")
+            try expectEqual(dispatcher.processInbox(), .replied(recipient: Seats.owner), "replied to the owner")
+            let everything = (fake.lastArguments + [fake.lastPrompt]).joined(separator: "\n")
+            try expect(everything.contains("public question about the build"), "the public note reached Claude")
+            try expect(!everything.contains(payload), "the payload is in no argument, rule, or prompt")
+
+            let waiting = mailbox.pending(for: dispatcher.seatID).filter { $0.isPrivate }
+            try expectEqual(waiting.map { $0.text }, [payload], "the private note stays queued, intact")
+        }
+    },
+
+    Check(name: "dispatch: the private payload stays out of Codex's turn and stays queued") {
+        try withTemporaryMailbox { mailbox in
+            let fake = try FakeTurnCodex()
+            defer { fake.cleanup() }
+            let dispatcher = CodexDispatcher(mailbox: mailbox, cli: fake.cli, turnTimeout: 20)
+            let payload = "SEC10-LOCAL-ONLY-7f3a mustard-tether"
+
+            try mailbox.send(from: Seats.owner, to: CodexDispatcher.seat, text: payload, isPrivate: true)
+            try mailbox.send(from: "claude", to: CodexDispatcher.seat, text: "quiet FYI: build is green", quiet: true)
+            try expect(!dispatcher.hasWork(), "a private and quiet inbox is not work")
+            try expectEqual(dispatcher.processInbox(), .nothingToDo(heldPrivate: 1), "nothing to do, one held")
+            try expectEqual(fake.callCount, 0, "Codex was not run")
+
+            try mailbox.send(from: Seats.owner, to: CodexDispatcher.seat, text: "public question about the build")
+            try expectEqual(dispatcher.processInbox(), .replied(recipient: Seats.owner), "replied to the owner")
+            let everything = fake.lastArguments.joined(separator: "\n")
+            try expect(everything.contains("public question about the build"), "the public note reached Codex")
+            try expect(!everything.contains(payload), "the payload is in no argument (prompt and rules ride in them)")
+
+            let waiting = mailbox.pending(for: CodexDispatcher.seat).filter { $0.isPrivate }
+            try expectEqual(waiting.map { $0.text }, [payload], "the private note stays queued, intact")
+        }
+    },
+
+    Check(name: "dispatch: the private payload stays out of Vibe's turn and stays queued") {
+        try withTemporaryMailbox { mailbox in
+            let fake = try FakeTurnVibe()
+            defer { fake.cleanup() }
+            let dispatcher = VibeDispatcher(mailbox: mailbox, cli: fake.cli)
+            let payload = "SEC10-LOCAL-ONLY-7f3a mustard-tether"
+
+            try mailbox.send(from: Seats.owner, to: dispatcher.seatID, text: payload, isPrivate: true)
+            try mailbox.send(from: "codex", to: dispatcher.seatID, text: "quiet FYI: build is green", quiet: true)
+            try expect(!dispatcher.hasWork(), "a private and quiet inbox is not work")
+            try expectEqual(dispatcher.processInbox(), .nothingToDo(heldPrivate: 1), "nothing to do, one held")
+            try expectEqual(fake.callCount, 0, "Vibe was not run")
+
+            try mailbox.send(from: Seats.owner, to: dispatcher.seatID, text: "public question about the build")
+            try expectEqual(dispatcher.processInbox(), .replied(recipient: Seats.owner), "replied to the owner")
+            let everything = (fake.lastArguments + [fake.lastPrompt, fake.lastRules]).joined(separator: "\n")
+            try expect(everything.contains("public question about the build"), "the public note reached Vibe")
+            try expect(!everything.contains(payload), "the payload is in no argument, system-prompt file, or prompt")
+
+            let waiting = mailbox.pending(for: dispatcher.seatID).filter { $0.isPrivate }
+            try expectEqual(waiting.map { $0.text }, [payload], "the private note stays queued, intact")
+        }
+    },
+
+    Check(name: "dispatch: the private payload stays out of Devin's turn and stays queued") {
+        try withTemporaryMailbox { mailbox in
+            let fake = try FakeTurnDevin()
+            defer { fake.cleanup() }
+            let dispatcher = DevinDispatcher(mailbox: mailbox, cli: fake.cli)
+            let payload = "SEC10-LOCAL-ONLY-7f3a mustard-tether"
+
+            try mailbox.send(from: Seats.owner, to: dispatcher.seatID, text: payload, isPrivate: true)
+            try mailbox.send(from: "codex", to: dispatcher.seatID, text: "quiet FYI: build is green", quiet: true)
+            try expect(!dispatcher.hasWork(), "a private and quiet inbox is not work")
+            try expectEqual(dispatcher.processInbox(), .nothingToDo(heldPrivate: 1), "nothing to do, one held")
+            try expectEqual(fake.callCount(root: mailbox.root), 0, "Devin was not run")
+
+            try mailbox.send(from: Seats.owner, to: dispatcher.seatID, text: "public question about the build")
+            try expectEqual(dispatcher.processInbox(), .replied(recipient: Seats.owner), "replied to the owner")
+            let folder = fake.turnFolder(root: mailbox.root)
+            let everything = try (fake.read("arguments", in: folder)
+                                  + "\n" + fake.read("prompt", in: folder)
+                                  + "\n" + fake.read("config", in: folder))
+            try expect(everything.contains("public question about the build"), "the public note reached Devin")
+            try expect(!everything.contains(payload), "the payload is in no argument, config file, or prompt file")
+
+            let waiting = mailbox.pending(for: dispatcher.seatID).filter { $0.isPrivate }
+            try expectEqual(waiting.map { $0.text }, [payload], "the private note stays queued, intact")
+        }
+    },
+
+    Check(name: "dispatch: the private payload stays out of the Pilot's turn and stays queued") {
+        try withDispatcher { mailbox, fake, dispatcher in
+            let payload = "SEC10-LOCAL-ONLY-7f3a mustard-tether"
+            let pilotStore = PilotStore(root: mailbox.root)
+            pilotStore.choose(GrokDispatcher.seat, reason: "owner",
+                              tree: SubagentTreeCounts(orbitals: 0, suborbitals: 0))
+            // The handover note would itself be work; consume it so only the inbox counts.
+            _ = pilotStore.consumeHandover(for: GrokDispatcher.seat)
+
+            // Private and quiet alone never start the Pilot's turn.
+            try mailbox.send(from: Seats.owner, to: Seats.pilot, text: payload, isPrivate: true)
+            try mailbox.send(from: "codex", to: Seats.pilot, text: "quiet FYI: build is green", quiet: true)
+            try expect(!dispatcher.hasWork(), "a private and quiet pilot inbox is not work")
+            try expectEqual(dispatcher.processInbox(), .nothingToDo(heldPrivate: 1), "nothing to do, one held")
+            try expectEqual(fake.callCount, 0, "no Pilot turn was run")
+
+            // A live note rides along; the payload must not be in anything the Pilot is given.
+            try mailbox.send(from: Seats.owner, to: Seats.pilot, text: "public question about the build")
+            try expectEqual(dispatcher.processInbox(), .replied(recipient: Seats.owner), "the Pilot replied")
+            let prompt = value(after: "-p", in: fake.lastArguments) ?? ""
+            try expect(prompt.contains("public question about the build"), "the public note reached the Pilot")
+            try expect(!prompt.contains(payload), "the private payload is not in the Pilot prompt")
+            try expect(!fake.lastArguments.joined(separator: "\n").contains(payload),
+                       "the payload is in no CLI argument")
+
+            let waiting = mailbox.pending(for: Seats.pilot).filter { $0.isPrivate }
+            try expectEqual(waiting.map { $0.text }, [payload], "the private note stays queued, intact")
+        }
+    },
+
     Check(name: "dispatcher: an FYI alone starts nothing, but rides along with the next live note") {
         try withDispatcher { mailbox, fake, dispatcher in
             try mailbox.send(from: "claude", to: "grok", text: "build is green", quiet: true)
+            try expect(!dispatcher.hasWork(), "a quiet-only inbox does not start a turn")
             try expectEqual(dispatcher.processInbox(), .nothingToDo(heldPrivate: 0), "no turn for an FYI")
             try expectEqual(fake.callCount, 0, "not run")
 

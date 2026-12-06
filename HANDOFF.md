@@ -1,7 +1,7 @@
 # Comms Deck: handoff
 
 This is the working document for whoever develops Comms Deck next, human or agent. Read it first.
-Standing rules for agents are in `AGENTS.md`.
+Standing rules for agents are in `AGENTS.md`. What each provider seat can do, and the provenance a release must carry, live in [docs/CAPABILITY_MATRIX.md](docs/CAPABILITY_MATRIX.md) and [docs/RELEASE_PROVENANCE.md](docs/RELEASE_PROVENANCE.md), enforced by [.github/workflows/docs-release-gate.yml](.github/workflows/docs-release-gate.yml).
 
 ## What it is
 

@@ -301,18 +301,32 @@ struct SecondarySurfaceCenterView: View {
     private func taskDeliveryFeedback(_ task: CommsTask) -> some View {
         switch model.taskBriefDeliveries[task.id] {
         case .queued:
-            Label("Queued for the pilot", systemImage: "checkmark.circle")
-                .font(.caption.weight(.medium))
-                .foregroundStyle(.green)
-                .help("The brief is in the pilot’s inbox")
-                .accessibilityLabel(Text("Task brief queued for the pilot"))
+            // UX-02: read the status and time from the stored brief note, so the
+            // row moves from Queued to Delivered with the receipt.
+            let stored = model.entries
+                .filter { CommsTaskBoard.isBrief($0.note, forTaskID: task.id) }
+                .max { $0.note.time < $1.note.time }
+            let line = stored?.report.statusLine ?? DeliveryStatusLine(status: .queued)
+            let words = "\(line.status.label) for the pilot" + (line.time.map { " \(DeliveryStatus.clock($0))" } ?? "")
+            Label(words, systemImage: line.status.symbolName)
+                .font(.caption.monospacedDigit().weight(.medium))
+                .foregroundStyle(line.status.tint)
+                .help(line.status == .delivered ? "The pilot has taken the brief" : "The brief is in the pilot’s inbox")
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(Text(words))
         case .failed(let message):
-            Label(message, systemImage: "exclamationmark.triangle")
-                .font(.caption)
-                .foregroundStyle(.red)
-                .fixedSize(horizontal: false, vertical: true)
-                .help("The brief could not be sent")
-                .accessibilityLabel(Text("Task brief failed to send: \(message)"))
+            let line = DeliveryStatusLine(status: .failed, detail: message)
+            VStack(alignment: .leading, spacing: 2) {
+                Label("Brief failed: \(message)", systemImage: line.status.symbolName)
+                    .font(.caption.weight(.medium))
+                Text("Next step: \(line.nextStep ?? "")")
+                    .font(.caption)
+            }
+            .foregroundStyle(.red)
+            .fixedSize(horizontal: false, vertical: true)
+            .help("The brief could not be sent")
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(Text("Brief failed: \(message). Next step: \(line.nextStep ?? "")"))
         case nil:
             EmptyView()
         }
@@ -399,7 +413,7 @@ struct SecondarySurfaceCenterView: View {
                 Text("Flight Log")
                     .font(.title2.bold())
                 Spacer()
-                Text("LOCAL ONLY (v1)")
+                Text("STORED ON THIS MAC")
                     .font(.caption2.weight(.bold))
                     .padding(.horizontal, 9)
                     .padding(.vertical, 4)
@@ -422,7 +436,8 @@ struct SecondarySurfaceCenterView: View {
                 }
             }
 
-            Text("Comms Deck v1 keeps every note, receipt, and seat state strictly on this Mac by default. Nothing is pushed to a remote repository or webhook unless explicitly opted in.")
+            // SEC-12: storage is local; inference is not.
+            Text(OutboundDisclosure.localStorageSentence + " A note you send is given to the receiving agent, whose provider reads it in the cloud; private notes are not sent. Nothing is pushed to a remote repository or webhook unless you or an agent with GitHub access does so.")
                 .font(.callout)
                 .foregroundStyle(.secondary)
 

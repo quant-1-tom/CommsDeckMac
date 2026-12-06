@@ -204,14 +204,17 @@ public struct TurnTraceStore: Sendable {
     public func save(_ trace: GrokTurnTrace, noteID: String) throws {
         guard trace.hasContent else { return }
         guard let url = file(for: noteID) else { throw CocoaError(.fileWriteInvalidFileName) }
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        try JSONEncoder().encode(trace).write(to: url, options: .atomic)
+        // SEC-11: owner-only folder and 0600 file.
+        try LocalStateProtection.ensureFolder(folder, tighten: true)
+        try LocalStateProtection.writePrivate(try JSONEncoder().encode(trace), to: url)
     }
 
     /// The saved trace for a reply, if there is one.
     public func load(noteID: String) -> GrokTurnTrace? {
-        guard let url = file(for: noteID),
-              let data = try? Data(contentsOf: url) else { return nil }
+        guard let url = file(for: noteID) else { return nil }
+        // SEC-11: an existing trace (and `reasoning/`) is tightened on read too.
+        LocalStateProtection.restrictExisting(url)
+        guard let data = try? Data(contentsOf: url) else { return nil }
         return try? JSONDecoder().decode(GrokTurnTrace.self, from: data)
     }
 

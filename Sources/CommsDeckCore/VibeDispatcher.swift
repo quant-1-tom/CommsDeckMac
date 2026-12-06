@@ -25,7 +25,7 @@ public final class VibeDispatcher: SeatTurnDispatcher, SubagentExecutor, @unchec
             otherAgents: mailbox.configuredSeatIDs().filter { $0 != seatID },
             policy: policy,
             workspacePath: workspace.path,
-            repositories: RepositoryContext.load(root: mailbox.root),
+            repositories: RepositoryContext.load(root: mailbox.root, actor: seatID, grant: policy.brokerGrant),
             nextVersionChange: VersionChangeStore(root: mailbox.root).load(),
             attachmentRoot: mailbox.root,
             subagentKinds: subagentHub?.registeredSeats ?? Subagents.kinds,
@@ -89,12 +89,15 @@ public final class VibeDispatcher: SeatTurnDispatcher, SubagentExecutor, @unchec
             let text = SubagentHub.reply(output.text, hub: subagentHub, caller: seatID,
                                          callerPolicy: briefing.policy, replyTo: target, hops: turn.hops)
             let extracted = VersionChange.extractTag(from: text)
-            if let change = extracted.change { try? VersionChangeStore(root: mailbox.root).save(change) }
+            if let change = extracted.change {
+                VersionChangeStore(root: mailbox.root).save(change, actor: seatID, grant: briefing.policy.brokerGrant)
+            }
             let plan = AgentNotes.plan(text: extracted.text, sender: seatID, replyTarget: target,
                                        incomingHops: turn.hops).truncated(to: GrokDispatcher.maxReplyCharacters)
             do {
                 if !plan.reply.isEmpty || !plan.notes.isEmpty {
-                    _ = try AgentReplyPoster.post(plan, from: seatID, replyTarget: target, mailbox: mailbox)
+                    _ = try AgentReplyPoster.post(plan, from: seatID, replyTarget: target, mailbox: mailbox,
+                                                  grant: briefing.policy.brokerGrant)
                 }
                 if let sessionID = output.sessionID { try? sessions.save(sessionID: sessionID, seat: seatID) }
                 subagentHub?.acknowledge(turn.batch)

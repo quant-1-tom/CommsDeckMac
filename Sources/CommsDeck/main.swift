@@ -23,10 +23,14 @@ if CommandLine.arguments.contains("--choose-orbital") {
     exit(outcome.choiceRecommended ? 0 : 1)
 }
 
+// SEC-11: credential and approval revocations from earlier runs are loaded before any
+// grant or approval can be used, in the app and in the MCP server alike.
+LocalStateProtection.attachRevocationLedgers(root: Mailbox.defaultRoot())
+
 if CommandLine.arguments.contains("--mcp") {
     let seat = ProcessInfo.processInfo.environment["COMMS_DECK_SEAT"] ?? "unknown"
     let server = MCPServer(
-        mailbox: Mailbox(root: Mailbox.defaultRoot()),
+        mailbox: Mailbox.open(),
         seat: seat,
         log: { message in
             // stderr, never stdout: stdout carries the MCP protocol.

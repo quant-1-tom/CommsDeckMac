@@ -378,20 +378,38 @@ struct CommsFeedView: View {
             if !trace.steps.isEmpty {
                 VStack(alignment: .leading, spacing: 5) {
                     ForEach(Array(trace.steps.enumerated()), id: \.offset) { _, step in
+                        // UX-02: the stored outcome in the shared words; unknown stays "Not recorded".
+                        let status = DeliveryStatus(stepOutcome: step.outcome)
+                        let word = status?.label ?? "Not recorded"
+                        // UX-02: a failed step always names a next step, on the row and in VoiceOver.
+                        let nextStepText = DeliveryStatusLine.stepNextStepText(outcome: step.outcome, detail: step.detail)
                         HStack(alignment: .firstTextBaseline, spacing: 6) {
-                            Image(systemName: step.didFail ? "xmark.octagon.fill" : (step.outcome == "completed" ? "checkmark.circle.fill" : "circle.dashed"))
+                            Image(systemName: status?.symbolName ?? "circle.dashed")
                                 .font(.caption2)
-                                .foregroundStyle(step.didFail ? Color.red : (step.outcome == "completed" ? Color.green : Color.secondary))
+                                .foregroundStyle(status?.tint ?? Color.secondary)
+                                .accessibilityHidden(true)
                             VStack(alignment: .leading, spacing: 1) {
                                 Text(step.label)
                                     .font(.caption)
+                                Text(word)
+                                    .font(.caption2.weight(.medium))
+                                    .foregroundStyle(status?.tint ?? Color.secondary)
                                 if let detail = step.detail {
                                     Text(detail)
                                         .font(.caption2)
                                         .foregroundStyle(.secondary)
                                 }
+                                if let nextStepText {
+                                    Text(nextStepText)
+                                        .font(.caption2)
+                                        .foregroundStyle(.primary)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
                             }
                         }
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel(Text(DeliveryStatusLine.stepRowAccessibilityLabel(
+                            label: step.label, outcome: step.outcome, detail: step.detail)))
                     }
                 }
             }
@@ -440,36 +458,26 @@ struct CommsFeedView: View {
         }
     }
 
+    /// UX-02: the pill shows the stored stage word (Queued / Delivered) with its
+    /// icon and stored time; VoiceOver reads the same words.
     private func deliveryStatusPill(for report: NoteDeliveryReport) -> some View {
-        if report.isFullyDelivered {
-            return HStack(spacing: 4) {
-                Image(systemName: "checkmark.circle.fill")
-                    .font(.system(size: 10))
-                Text(report.recipients.count > 1 ? "Delivered \(report.deliveredCount)/\(report.recipients.count)" : "Delivered")
-                    .font(.caption2.monospacedDigit().weight(.medium))
-            }
-            .padding(.horizontal, 7)
-            .padding(.vertical, 2)
-            .background(Color.green.opacity(0.16))
-            .foregroundStyle(Color.green)
-            .clipShape(Capsule())
-        } else {
-            let primaryReason = report.recipients.first(where: { $0.stage == .queued })?.activeWaitReason
-            let label = report.recipients.count > 1
-                ? "Waiting \(report.waitingCount)/\(report.recipients.count)"
-                : (primaryReason?.shortLabel ?? "Queued")
-            return HStack(spacing: 4) {
-                Image(systemName: "clock.fill")
-                    .font(.system(size: 10))
-                Text(label)
-                    .font(.caption2.monospacedDigit().weight(.medium))
-            }
-            .padding(.horizontal, 7)
-            .padding(.vertical, 2)
-            .background(Color.orange.opacity(0.18))
-            .foregroundStyle(Color.orange)
-            .clipShape(Capsule())
+        let line = report.statusLine
+        let color = line.status.tint
+        return HStack(spacing: 4) {
+            Image(systemName: line.status.symbolName)
+                .font(.system(size: 10))
+                .accessibilityHidden(true)
+            Text(line.text())
+                .font(.caption2.monospacedDigit().weight(.medium))
         }
+        .padding(.horizontal, 7)
+        .padding(.vertical, 2)
+        .background(color.opacity(0.16))
+        .foregroundStyle(color)
+        .clipShape(Capsule())
+        .help(line.accessibilityText(seconds: true))
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text(line.accessibilityText()))
     }
 
     private func badgePill(text: String, color: Color) -> some View {
@@ -615,6 +623,11 @@ struct CommsFeedView: View {
                 draftAttachmentsRow
             }
 
+            // SEC-12: what leaves this Mac, shown before the owner presses Send.
+            if let disclosure = model.draftDisclosure {
+                OutboundDisclosureView(disclosure: disclosure)
+            }
+
             // Message input + send button
             HStack(alignment: .bottom, spacing: 8) {
                 Button {
@@ -673,10 +686,11 @@ struct CommsFeedView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
 
-                Toggle("Keep local / private", isOn: $model.draftPrivate)
+                Toggle("Private (hold on this Mac, send to no agent)", isOn: $model.draftPrivate)
                     .toggleStyle(.checkbox)
                     .font(.caption)
                     .foregroundStyle(.secondary)
+                    .help("A private note is stored on this Mac only and is never given to an agent or its provider.")
 
                 Spacer(minLength: 4)
 
