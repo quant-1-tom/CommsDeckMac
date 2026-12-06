@@ -72,13 +72,12 @@ Markdown links for file paths so the self-check can validate them.
   [--json]`; pass the hub's `registeredSeats` as `--kinds` when the deck is live.
   [OrbitalChoiceChecks.swift](Sources/CommsDeckSelfTest/OrbitalChoiceChecks.swift)
   holds the worked examples (fresh, stale, unavailable, unknown usage).
-  Accounts explains that reading in
-  [QuotaSelectorExplanationView.swift](Sources/CommsDeck/QuotaSelectorExplanationView.swift),
-  from [QuotaSelectorExplanation.swift](Sources/CommsDeckCore/QuotaSelectorExplanation.swift).
+  [QuotaSelectorExplanation.swift](Sources/CommsDeckCore/QuotaSelectorExplanation.swift)
+  explains that reading (Accounts no longer shows it as a panel).
   Eligible seats, excluded seats, the reason, and the quota window are the
   selector's own text when a stored usage snapshot can produce them. Live
   dispatch, reserved capacity, and a policy override stay Unknown unless
-  stored. The screen cannot change a seat, a limit, or a budget.
+  stored. It cannot change a seat, a limit, or a budget.
 - **Flight Log** — [Subagents.swift](Sources/CommsDeckCore/Subagents.swift) captures
   pilot and orbital requests. [SubagentStore.swift](Sources/CommsDeckCore/SubagentStore.swift)
   records turn outcomes and snapshots step notes (the app supplies each step's

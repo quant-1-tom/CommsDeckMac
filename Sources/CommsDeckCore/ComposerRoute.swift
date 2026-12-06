@@ -4,8 +4,8 @@
 //
 //  UI-03: what the composer and the right-hand inspector show.
 //    - The composer names the agent a draft goes to, or says it stays on this Mac, before Send.
-//    - Delivery receipts belong to the selected Comms note only. Other sections keep the
-//      account usage panel but never show a note's receipts or seat state.
+//    - The inspector shows account usage on every section and, on Comms only, the focused
+//      seat's state. Delivery receipts are shown by the note pills in the feed, not here.
 //
 
 import Foundation
@@ -14,21 +14,16 @@ import Foundation
 public enum InspectorPanel: String, CaseIterable, Sendable {
     /// Account usage for the signed-in agents. Shown on every section that has the inspector.
     case accountUsage
-    /// The selected note's route, privacy, copy button and per-recipient delivery history.
-    case noteReceipts
-    /// Shown on Comms when no note is selected yet.
-    case noteEmptyState
     /// The focused seat's presence controls.
     case seatState
 }
 
 public enum DeliveryInspectorLayout {
-    /// The panels to show, top to bottom. Receipts appear only on Comms, for the selected note.
-    public static func panels(onComms: Bool, hasSelectedNote: Bool, hasFocusedSeat: Bool) -> [InspectorPanel] {
-        guard onComms else { return [.accountUsage] }
-        var panels: [InspectorPanel] = [.accountUsage, hasSelectedNote ? .noteReceipts : .noteEmptyState]
-        if hasFocusedSeat { panels.append(.seatState) }
-        return panels
+    /// The panels to show, top to bottom. Delivery receipts are not part of the inspector;
+    /// the note pills in the feed show them.
+    public static func panels(onComms: Bool, hasFocusedSeat: Bool) -> [InspectorPanel] {
+        guard onComms, hasFocusedSeat else { return [.accountUsage] }
+        return [.accountUsage, .seatState]
     }
 }
 

@@ -2,8 +2,8 @@
 //  AccountsScreen.swift
 //  CommsDeck
 //
-//  The Accounts group on the Settings page: a menu picker of agents and GitHub, and the
-//  selected account's card. Each card shows install state, sign-in and sign-out, and, for
+//  The Accounts group on the Settings page: one collapsed disclosure dropdown per agent and
+//  one for GitHub. Expanding a dropdown shows that account's card, which shows install state, sign-in and sign-out, and, for
 //  the agents that answer notes, the switches for what the agent may do and a preview of
 //  what it is told. The sign-in page opens in your own browser; the app never sees your
 //  password or token.
@@ -20,8 +20,8 @@ struct AgentFolder {
     let reset: () -> Void
 }
 
-/// The Accounts group on the Settings page. A menu picker chooses one agent or GitHub,
-/// and only that account's card is shown, styled like the other Settings cards.
+/// The Accounts group on the Settings page. Every agent and GitHub is listed as its own
+/// disclosure dropdown, collapsed by default, styled like the other Settings cards.
 struct AccountsSettingsGroup: View {
 
     let runtimes: [AgentRuntime]
@@ -29,37 +29,9 @@ struct AccountsSettingsGroup: View {
     /// Where Grok works. Shown on its card.
     let grokFolder: AgentFolder
 
-    /// The account shown, by seat ID, or `github`. Remembered between launches.
-    @AppStorage("settingsAccountSelection") private var storedSelection = ""
-
-    private static let githubID = "github"
-
-    /// The stored choice when it still names an account here, otherwise the first one.
-    private var selection: Binding<String> {
-        Binding(
-            get: {
-                let ids = runtimes.map(\.seat) + [Self.githubID]
-                return ids.contains(storedSelection) ? storedSelection : (ids.first ?? Self.githubID)
-            },
-            set: { storedSelection = $0 }
-        )
-    }
-
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Picker("Account", selection: selection) {
-                ForEach(runtimes, id: \.seat) { runtime in
-                    Text(Seats.descriptor(for: runtime.seat).displayName).tag(runtime.seat)
-                }
-                Text("GitHub").tag(Self.githubID)
-            }
-            .pickerStyle(.menu)
-            .frame(maxWidth: 320)
-            .accessibilityHint("Chooses which account's sign-in and settings are shown.")
-
-            if selection.wrappedValue == Self.githubID {
-                GitHubAccountCard(accounts: githubAccounts)
-            } else if let runtime = runtimes.first(where: { $0.seat == selection.wrappedValue }) {
+            ForEach(runtimes, id: \.seat) { runtime in
                 let name = Seats.descriptor(for: runtime.seat).displayName
                 AgentAccountCard(
                     name: name,
@@ -72,10 +44,9 @@ struct AccountsSettingsGroup: View {
                     showsToolSettings: Seats.answeringAgents.contains(runtime.seat),
                     detail: runtime.seat == "claude" ? Self.claudeCapabilityDetail : { $0.detail }
                 )
-                .id(runtime.seat)
             }
 
-            QuotaSelectorExplanationView()
+            GitHubAccountCard(accounts: githubAccounts)
         }
         .onAppear {
             for runtime in runtimes {
@@ -136,6 +107,11 @@ struct AccountsSettingsGroup: View {
     }
 }
 
+/// Whether one account dropdown is open. Each card owns one, so every dropdown starts collapsed.
+final class AccountDisclosureState: ObservableObject {
+    @Published var isExpanded = false
+}
+
 // MARK: - One agent's card
 
 private struct AgentAccountCard: View {
@@ -180,9 +156,26 @@ private struct AgentAccountCard: View {
         self.workingFolder = workingFolder
     }
 
-    /// Styled like the other Settings cards: 14pt padding, full width, a faint rounded fill.
+    /// Whether the dropdown is open. Collapsed by default.
+    @StateObject private var disclosure = AccountDisclosureState()
+
+    /// A native disclosure dropdown styled like the other Settings cards: 14pt padding,
+    /// full width, a faint rounded fill. The header row shows the name and status.
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        DisclosureGroup(isExpanded: $disclosure.isExpanded) {
+            VStack(alignment: .leading, spacing: 10) {
+                content
+
+                if let error = accounts.signOutError {
+                    Text(error)
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                }
+            }
+            .buttonStyle(.bordered)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.top, 10)
+        } label: {
             HStack(spacing: 8) {
                 Image(systemName: Seats.descriptor(for: seat).symbolName)
                     .foregroundStyle(DeckTheme.seatColor(seat))
@@ -192,16 +185,9 @@ private struct AgentAccountCard: View {
                 Spacer()
                 statusLabel
             }
-
-            content
-
-            if let error = accounts.signOutError {
-                Text(error)
-                    .font(.caption)
-                    .foregroundStyle(.red)
-            }
+            .contentShape(Rectangle())
+            .onTapGesture { withAnimation(.easeInOut(duration: 0.15)) { disclosure.isExpanded.toggle() } }
         }
-        .buttonStyle(.bordered)
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(RoundedRectangle(cornerRadius: 10).fill(Color.primary.opacity(0.04)))
@@ -555,7 +541,7 @@ private struct AgentAccountCard: View {
     private var statusLabel: some View {
         let (label, color) = pillContent
         return Text(label)
-            .font(.caption.weight(.medium))
+            .font(.caption)
             .foregroundStyle(color)
             .accessibilityLabel("\(name) status: \(label)")
     }

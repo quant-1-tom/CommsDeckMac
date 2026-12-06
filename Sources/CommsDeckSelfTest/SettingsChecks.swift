@@ -62,24 +62,31 @@ let settingsChecks: [Check] = [
         try expect(screen.contains(".accessibilityAddTraits(.isHeader)"), "group headers are headings for VoiceOver")
     },
 
-    Check(name: "settings: accounts are one menu picker and one selected card, and Accounts opens Settings") {
+    Check(name: "settings: accounts are one collapsed dropdown per agent and GitHub, and Accounts opens Settings") {
         let screen = try settingsSource("Sources/CommsDeck/SettingsScreen.swift")
         let body = try settingsRegion(screen, from: "struct SettingsView", to: "struct SettingsGroupHeader")
         try expect(body.contains("Text(\"Settings\")"), "the page keeps its Settings title")
+        try expect(!body.contains("Choose an agent"), "the subtitle no longer points at a menu")
         let header = try position("SettingsGroupHeader(title: \"Accounts\")", in: body, "group")
         let group = try position("AccountsSettingsGroup(", in: body, "group")
         try expect(header < group, "the Accounts group sits under its header")
         let accounts = try settingsSource("Sources/CommsDeck/AccountsScreen.swift")
-        let picker = try settingsRegion(accounts, from: "struct AccountsSettingsGroup", to: "private static func signInNote")
-        try expect(picker.contains(".pickerStyle(.menu)"), "accounts are chosen from a menu")
-        try expect(picker.contains("Text(\"GitHub\").tag(Self.githubID)"), "GitHub is in the menu")
-        try expect(picker.components(separatedBy: "AgentAccountCard(").count == 2
-                   && picker.components(separatedBy: "GitHubAccountCard(").count == 2,
-                   "one card is built for the selected account")
+        let list = try settingsRegion(accounts, from: "struct AccountsSettingsGroup", to: "private static func signInNote")
+        try expect(!list.contains("Picker("), "no account picker")
+        try expect(!list.contains(".pickerStyle(.menu)"), "accounts are not chosen from a menu")
+        try expect(list.contains("ForEach(runtimes, id: \\.seat)"), "every agent is listed")
+        try expect(list.components(separatedBy: "AgentAccountCard(").count == 2
+                   && list.components(separatedBy: "GitHubAccountCard(").count == 2,
+                   "one card per agent, plus GitHub")
+        try expect(!list.contains("QuotaSelectorExplanationView"), "the quota panel is not on Accounts")
+        let github = try settingsSource("Sources/CommsDeck/GitHubCard.swift")
+        for (file, source) in [("AccountsScreen", accounts), ("GitHubCard", github)] {
+            try expect(source.contains("DisclosureGroup(isExpanded: $disclosure.isExpanded)"), "\(file) is a native disclosure")
+            try expect(source.contains("@StateObject private var disclosure = AccountDisclosureState()"), "\(file) starts collapsed")
+        }
         try expect(!accounts.contains("struct AccountsView"), "no separate Accounts page")
         let card = "RoundedRectangle(cornerRadius: 10).fill(Color.primary.opacity(0.04))"
         try expect(accounts.contains(card) && accounts.contains(".padding(14)"), "agent card uses the Settings card style")
-        let github = try settingsSource("Sources/CommsDeck/GitHubCard.swift")
         try expect(github.contains(card) && github.contains(".padding(14)"), "GitHub card uses the Settings card style")
         let model = try settingsSource("Sources/CommsDeck/DeckViewModel.swift")
         try expect(model.contains("didSet { if selectedSection == .accounts { selectedSection = .settings } }"),

@@ -23,9 +23,28 @@ struct GitHubAccountCard: View {
             .foregroundStyle(.secondary)
     }
 
-    /// Styled like the other Settings cards: 14pt padding, full width, a faint rounded fill.
+    /// Whether the dropdown is open. Collapsed by default.
+    @StateObject private var disclosure = AccountDisclosureState()
+
+    /// A native disclosure dropdown styled like the other Settings cards: 14pt padding,
+    /// full width, a faint rounded fill. The header row shows the name and status.
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        DisclosureGroup(isExpanded: $disclosure.isExpanded) {
+            VStack(alignment: .leading, spacing: 10) {
+                content
+
+                agentAccessNote
+
+                if let error = accounts.signOutError {
+                    Text(error)
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                }
+            }
+            .buttonStyle(.bordered)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.top, 10)
+        } label: {
             HStack(spacing: 8) {
                 Image(systemName: "chevron.left.forwardslash.chevron.right")
                     .foregroundStyle(DeckTheme.brandPurple)
@@ -35,18 +54,9 @@ struct GitHubAccountCard: View {
                 Spacer()
                 statusLabel
             }
-
-            content
-
-            agentAccessNote
-
-            if let error = accounts.signOutError {
-                Text(error)
-                    .font(.caption)
-                    .foregroundStyle(.red)
-            }
+            .contentShape(Rectangle())
+            .onTapGesture { withAnimation(.easeInOut(duration: 0.15)) { disclosure.isExpanded.toggle() } }
         }
-        .buttonStyle(.bordered)
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(RoundedRectangle(cornerRadius: 10).fill(Color.primary.opacity(0.04)))
@@ -181,7 +191,7 @@ struct GitHubAccountCard: View {
     private var statusLabel: some View {
         let (label, color) = pillContent
         return Text(label)
-            .font(.caption.weight(.medium))
+            .font(.caption)
             .foregroundStyle(color)
             .accessibilityLabel("\(name) status: \(label)")
     }

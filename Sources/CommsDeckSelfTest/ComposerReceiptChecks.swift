@@ -38,14 +38,14 @@ private func requireRoutes(_ region: Substring, _ routes: [String], in place: St
 }
 
 let composerReceiptChecks: [Check] = [
-    Check(name: "UI-03: inspector shows receipts only on Comms, for the selected note") {
-        let other = DeliveryInspectorLayout.panels(onComms: false, hasSelectedNote: true, hasFocusedSeat: true)
+    Check(name: "UI-03: inspector shows account usage, and the seat state only on Comms") {
+        let other = DeliveryInspectorLayout.panels(onComms: false, hasFocusedSeat: true)
         try expectEqual(other, [.accountUsage], "non-Comms sections keep account usage only")
-        let comms = DeliveryInspectorLayout.panels(onComms: true, hasSelectedNote: true, hasFocusedSeat: false)
-        try expectEqual(comms, [.accountUsage, .noteReceipts], "Comms with a selected note shows its receipts")
-        let none = DeliveryInspectorLayout.panels(onComms: true, hasSelectedNote: false, hasFocusedSeat: true)
-        try expect(!none.contains(.noteReceipts), "no receipts without a selected note")
-        try expect(none.contains(.noteEmptyState) && none.contains(.seatState), "Comms with no note explains itself")
+        let comms = DeliveryInspectorLayout.panels(onComms: true, hasFocusedSeat: false)
+        try expectEqual(comms, [.accountUsage], "Comms with no focused seat shows account usage only")
+        let seat = DeliveryInspectorLayout.panels(onComms: true, hasFocusedSeat: true)
+        try expectEqual(seat, [.accountUsage, .seatState], "Comms with a focused seat adds its state")
+        try expectEqual(InspectorPanel.allCases, [.accountUsage, .seatState], "no delivery panels remain")
     },
 
     Check(name: "UI-03: composer destination names the agent or says it stays on this Mac") {
@@ -97,26 +97,19 @@ let composerReceiptChecks: [Check] = [
         try expect(held.lines(.cloudInference).isEmpty, "a private draft has no cloud line")
     },
 
-    Check(name: "UI-03: inspector gates receipts on the panel layout and keeps account usage") {
+    Check(name: "UI-03: inspector keeps account usage and builds no delivery panels") {
         let view = try composerSource("Sources/CommsDeck/DeliveryInspectorView.swift")
         try requireRoutes(Substring(view), [
             "DeliveryInspectorLayout.panels(",
             "onComms: model.selectedSection == .comms",
             "AccountUsagePanel(model: model)",
-            "panels.contains(.noteReceipts), let entry = model.selectedEntry",
+            "model.refreshAccountUsage()",
             "panels.contains(.seatState)",
-            "model.copyMessage(entry.id)",
-            "\"DELIVERY HISTORY\"",
-            "ForEach(receipt.events)",
-            "entry.note.isPrivate",
         ], in: "DeliveryInspectorView")
-        // The receipts must sit inside the gate, not before it.
-        let body = try composerRegion(view, from: "var body: some View", to: "private var emptyInspectorState")
-        guard let gate = body.range(of: "panels.contains(.noteReceipts)"),
-              let receipts = body.range(of: "recipientsSection(entry)") else {
-            throw CheckFailure(message: "inspector body lost its receipts gate")
+        for gone in ["\"DELIVERY\"", "\"DELIVERY HISTORY\"", "Select any note", "\"Delivery Inspector\"",
+                     "recipientsSection", "noteInspectorHeader", "emptyInspectorState"] {
+            try expect(!view.contains(gone), "the inspector no longer builds \(gone)")
         }
-        try expect(gate.lowerBound < receipts.lowerBound, "receipts render only after the Comms gate")
         let content = try composerSource("Sources/CommsDeck/ContentView.swift")
         try requireRoutes(Substring(content), [
             "if model.selectedSection == .comms",

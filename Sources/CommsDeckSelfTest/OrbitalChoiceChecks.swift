@@ -277,7 +277,7 @@ let orbitalChoiceChecks: [Check] = [
         try expect(!explanation.reasonText.localizedCaseInsensitiveContains("claude"), "the in-memory seat is not presented")
     },
 
-    Check(name: "quota explanation: exclusion text and the Accounts view stay read-only") {
+    Check(name: "quota explanation: exclusion text stays the selector's, and Accounts has no quota panel") {
         let codex = AccountUsage(
             seat: "codex", state: .ok, plan: "Pro",
             windows: [UsageWindow(label: "Weekly", usedPercent: 10, resetsAt: nil)],
@@ -311,20 +311,13 @@ let orbitalChoiceChecks: [Check] = [
         try expect(loaded.excludedText.contains("devin — Sub-agents switch is off"), "loaded exclusion is the selector note")
         try expectEqual(loaded.liveDispatch, QuotaSelectorExplanation.unknownWord, "load does not invent a live dispatch")
 
+        // The Accounts quota panel was removed; the selector's dispatch logic stays in Core.
         let repo = URL(fileURLWithPath: FileManager.default.currentDirectoryPath, isDirectory: true)
-        let view = try String(
-            contentsOf: repo.appendingPathComponent("Sources/CommsDeck/QuotaSelectorExplanationView.swift"), encoding: .utf8)
         let accounts = try String(
             contentsOf: repo.appendingPathComponent("Sources/CommsDeck/AccountsScreen.swift"), encoding: .utf8)
-        try expect(accounts.contains("QuotaSelectorExplanationView("), "Accounts includes the explanation")
-        try expect(view.contains("recommendationLabel"), "the recommendation has its own label")
-        try expect(view.contains("liveDispatchLabel"), "live dispatch is labeled separately")
-        try expect(view.contains("explanation.liveDispatch"), "the decision row reads the stored dispatch")
-        try expect(view.contains("line.note"), "eligible and excluded rows keep the selector note")
-        try expect(view.contains("unknownWord"), "missing values use the shared Unknown word")
-        try expect(!view.contains("explanation.recommendation?.recommended"), "the decision row does not show the selector seat")
-        for marker in ["Toggle", "Slider", "Stepper", "TextField", "Button", "Picker", "save(", "setUsage", "raiseLimit"] {
-            try expect(!view.contains(marker), "QuotaSelectorExplanationView.swift must not contain \(marker)")
-        }
+        try expect(!accounts.contains("QuotaSelectorExplanationView"), "Accounts no longer shows the quota panel")
+        try expect(!FileManager.default.fileExists(
+            atPath: repo.appendingPathComponent("Sources/CommsDeck/QuotaSelectorExplanationView.swift").path),
+            "the unused quota panel view is gone")
     },
 ]
