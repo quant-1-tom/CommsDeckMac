@@ -26,6 +26,7 @@ enum DeckSection: String, CaseIterable, Identifiable {
     case memory = "Memory"
     case browser = "Browser"
     case socialMedia = "Social Media"
+    case research = "Research Mode"
     case accounts = "Accounts"
     case settings = "Settings"
 
@@ -56,6 +57,8 @@ enum DeckSection: String, CaseIterable, Identifiable {
             return "globe"
         case .socialMedia:
             return "bubble.left.and.bubble.right"
+        case .research:
+            return "graduationcap"
         case .accounts:
             return "key.fill"
         case .settings:
@@ -164,6 +167,8 @@ final class DeckViewModel: ObservableObject {
     /// The Social Media source: one local store for its views, filters and selection.
     /// Local records only; nothing here contacts X.
     @Published var socialMedia = SocialMediaStore.sample()
+    /// Research Mode's query and results, kept here so they survive leaving the page.
+    let research = ResearchPageModel()
 
     /// Whether the left sidebar is visible.
     @Published var isSidebarVisible: Bool = true
@@ -1582,7 +1587,7 @@ final class DeckViewModel: ObservableObject {
 
     // MARK: - Page Orbitals
 
-    /// Each source's lasting orbital (Browser, Social Media), read from the crew store.
+    /// Each source's lasting orbital (Browser, Social Media, Research Mode), read from the crew store.
     @Published private(set) var pageOrbitals: [PageSource: Subagent] = [:]
 
     /// Each source's own thread. Separate from `entries`, the Mission Control feed, and from
@@ -1604,6 +1609,7 @@ final class DeckViewModel: ObservableObject {
         switch section {
         case .browser: return .browser
         case .socialMedia: return .socialMedia
+        case .research: return .research
         default: return nil
         }
     }

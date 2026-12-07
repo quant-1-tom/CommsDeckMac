@@ -2,7 +2,7 @@
 //  PageAgentColumnView.swift
 //  CommsDeck
 //
-//  The right-hand column on Browser and Social Media: that source's lasting orbital, with its
+//  The right-hand column on Browser, Social Media and Research Mode: that source's lasting orbital, with its
 //  own seat and thread. It only calls model routes that queue notes through the inbox; it
 //  starts no agent and runs no CLI. The orbital is created by the model through the crew store.
 //
@@ -28,11 +28,19 @@ struct PageAgentColumnView: View {
         .accessibilityLabel("\(source.title) orbital")
     }
 
+    private var symbolName: String {
+        switch source {
+        case .browser: return "globe"
+        case .socialMedia: return "bubble.left.and.bubble.right"
+        case .research: return "graduationcap"
+        }
+    }
+
     private var items: [PageThreadItem] { model.pageThreads[source] ?? [] }
 
     private var header: some View {
         HStack(spacing: 8) {
-            Image(systemName: source == .browser ? "globe" : "bubble.left.and.bubble.right")
+            Image(systemName: symbolName)
                 .foregroundStyle(DeckTheme.brandPurple)
             VStack(alignment: .leading, spacing: 1) {
                 Text(source.title)

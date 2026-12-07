@@ -325,7 +325,8 @@ let warpCoreChecks: [Check] = [
                      replyTo: "owner", hops: 0, currentTask: nil, token: nil, created: 0, started: nil,
                      path: name, pinned: pinned)
         }
-        // SocialMedia is listed first to prove the order follows PageSource, not the input.
+        // Research and SocialMedia are listed first to prove the order follows PageSource, not the input.
+        let research = agent("p3", name: "Research", pinned: true)
         let social = agent("p2", name: "SocialMedia", pinned: true)
         let browser = agent("p1", name: "Browser", pinned: true)
         let audit = agent("o1", name: "Audit")
@@ -333,7 +334,7 @@ let warpCoreChecks: [Check] = [
         let lint = agent("s1", name: "Lint", parent: SubagentStore.parentValue(forOrbital: "o1"))
         let fetch = agent("s2", name: "Fetch", parent: SubagentStore.parentValue(forOrbital: "p1"))
         let nodes = WarpOrbitLayout.crewNodes(groups: [
-            Seats.pilot: [social, audit, browser, review],
+            Seats.pilot: [research, social, audit, browser, review],
             SubagentStore.parentValue(forOrbital: "o1"): [lint],
             SubagentStore.parentValue(forOrbital: "p1"): [fetch],
         ])
@@ -346,17 +347,21 @@ let warpCoreChecks: [Check] = [
         }
         let (auditRing, reviewRing, lintRing) = (try ring("o1"), try ring("o2"), try ring("s1"))
         let (browserRing, socialRing, fetchRing) = (try ring("p1"), try ring("p2"), try ring("s2"))
+        let researchRing = try ring("p3")
         try expectEqual(auditRing, reviewRing, "ordinary orbitals still share an inner ring")
         try expectEqual(occupants(auditRing), ["o1", "o2"], "the shared ring holds only ordinary orbitals")
         try expect(browserRing != socialRing, "Browser and SocialMedia are on different rings")
         try expectEqual(occupants(browserRing), ["p1"], "Browser's ring holds only Browser")
         try expectEqual(occupants(socialRing), ["p2"], "SocialMedia's ring holds only SocialMedia")
+        try expectEqual(occupants(researchRing), ["p3"], "Research's ring holds only Research")
         let crewOuter = auditRing
         try expect(browserRing > crewOuter && socialRing > crewOuter, "page rings sit outside the shared crew rings")
         try expect(browserRing < socialRing, "page rings follow PageSource order")
+        try expect(socialRing < researchRing, "Research is appended after the Browser then Social Media rings")
         try expectEqual(lintRing, auditRing, "a crew suborbital travels with its parent, not on a ring of its own")
         try expectEqual(fetchRing, browserRing, "a page orbital's suborbital travels with its page orbital")
-        try expectEqual(layout.rings.count, 3, "one crew ring, then Browser, then SocialMedia")
+        try expectEqual(layout.rings.count, 4, "one crew ring, then Browser, then SocialMedia, then Research")
+        try expectEqual([browserRing, socialRing, researchRing], [1, 2, 3], "Browser and SocialMedia keep rings 1 and 2")
         // An unpinned orbital that happens to be called Browser is ordinary crew.
         let plain = WarpOrbitLayout(nodes: [OrbitNode(agent: agent("x", name: "Browser"), children: []),
                                             OrbitNode(agent: audit, children: [])],
@@ -372,11 +377,14 @@ let warpCoreChecks: [Check] = [
         }
         let browser = agent("p1", name: "Browser", pinned: true)
         let social = agent("p2", name: "SocialMedia", pinned: true)
+        let research = agent("p3", name: "Research", pinned: true)
         let audit = agent("o1", name: "Audit")
         let fetch = agent("s2", name: "Fetch", parent: SubagentStore.parentValue(forOrbital: "p1"))
+        let cite = agent("s3", name: "Cite", parent: SubagentStore.parentValue(forOrbital: "p3"))
         let nodes = WarpOrbitLayout.crewNodes(groups: [
-            Seats.pilot: [browser, social, audit],
+            Seats.pilot: [browser, social, research, audit],
             SubagentStore.parentValue(forOrbital: "p1"): [fetch],
+            SubagentStore.parentValue(forOrbital: "p3"): [cite],
         ])
         let layout = WarpOrbitLayout(nodes: nodes, size: CGSize(width: 900, height: 600), time: 0)
         func body(_ id: String) throws -> WarpOrbitLayout.Body {
@@ -389,6 +397,11 @@ let warpCoreChecks: [Check] = [
         let child = try body("s2")
         try expectEqual(child.parent?.id, "p1", "Browser's suborbital hangs off Browser")
         try expect(child.drawsLink, "Browser's suborbital still links to Browser")
+        let researchBody = try body("p3")
+        try expect(!researchBody.drawsLink, "Research draws no center link")
+        let researchChild = try body("s3")
+        try expectEqual(researchChild.parent?.id, "p3", "Research's suborbital hangs off Research")
+        try expect(researchChild.drawsLink, "Research's suborbital still links to Research")
     },
 
     Check(name: "warp core: a working orbital keeps speeding up with no cap") {

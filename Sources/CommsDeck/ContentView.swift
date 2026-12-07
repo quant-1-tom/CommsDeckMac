@@ -95,7 +95,7 @@ struct ContentView: View {
                         onEnd: { model.endInspectorSplitterDrag() }
                     )
 
-                    // Browser and Social Media show their own lasting orbital; every other page keeps the inspector.
+                    // Browser, Social Media and Research Mode show their own lasting orbital; every other page keeps the inspector.
                     Group {
                         if let source = DeckViewModel.pageSource(for: model.selectedSection) {
                             PageAgentColumnView(model: model, source: source)

@@ -139,6 +139,13 @@ Markdown links for file paths so the self-check can validate them.
   was typed and loads only http and https. ⌘L in [CommsDeckApp.swift](Sources/CommsDeck/CommsDeckApp.swift)
   focuses the address field only while Browser is selected. No agent drives it.
   [BrowserChecks.swift](Sources/CommsDeckSelfTest/BrowserChecks.swift) covers it.
+- **Research Mode source** — [ResearchView.swift](Sources/CommsDeck/ResearchView.swift) is the
+  sidebar page after Social Media: a search field and paper results (title, authors, year,
+  venue, link) from the OpenAlex works search with no API key, built and parsed in
+  [ResearchSearch.swift](Sources/CommsDeckCore/ResearchSearch.swift). `PageSource.research`
+  (crew name `Research`) is appended last in [PageAgent.swift](Sources/CommsDeckCore/PageAgent.swift),
+  so its Warp Core ring sits after Browser and Social Media and it shares the page column.
+  [ResearchChecks.swift](Sources/CommsDeckSelfTest/ResearchChecks.swift) covers it.
 - **Self-checks** — From the worktree root outside the orbital sandbox, run
   `swift build --disable-sandbox && .build/debug/CommsDeckSelfTest`. The orbital
   sandbox can block build metadata, temporary fixtures, and local Git writes.

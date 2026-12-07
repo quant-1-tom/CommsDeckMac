@@ -2,7 +2,8 @@
 //  PageAgent.swift
 //  CommsDeckCore
 //
-//  Page orbitals: one lasting orbital of the pilot per source page (Browser, Social Media), shown
+//  Page orbitals: one lasting orbital of the pilot per source page (Browser, Social Media,
+//  Research Mode), shown
 //  in that page's right-hand column. Each has its own seat, thread and memory. Notes go through
 //  the existing `Mailbox`; the orbital record goes through `SubagentStore`. Nothing here starts
 //  an agent turn or a CLI.
@@ -14,6 +15,8 @@ import Foundation
 public enum PageSource: String, CaseIterable, Identifiable, Sendable {
     case browser
     case socialMedia = "social-media"
+    /// Appended last so the Browser and Social Media rings keep their places.
+    case research
 
     public var id: String { rawValue }
 
@@ -22,6 +25,7 @@ public enum PageSource: String, CaseIterable, Identifiable, Sendable {
         switch self {
         case .browser: return "Browser"
         case .socialMedia: return "Social Media"
+        case .research: return "Research Mode"
         }
     }
 
@@ -30,6 +34,7 @@ public enum PageSource: String, CaseIterable, Identifiable, Sendable {
         switch self {
         case .browser: return "Browser"
         case .socialMedia: return "SocialMedia"
+        case .research: return "Research"
         }
     }
 
@@ -44,6 +49,7 @@ public enum PageSource: String, CaseIterable, Identifiable, Sendable {
         switch self {
         case .browser: return ["browser"]
         case .socialMedia: return ["social media", "socialmedia", "social"]
+        case .research: return ["research mode", "research"]
         }
     }
 

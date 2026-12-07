@@ -2,7 +2,7 @@
 //  PageAgentChecks.swift
 //  CommsDeckSelfTest
 //
-//  The lasting Browser and Social Media orbitals. Crew records, threads and send routes are
+//  The lasting Browser, Social Media and Research Mode orbitals. Crew records, threads and send routes are
 //  tested on a temporary mailbox; the views live in the app target, so they are read as source.
 //
 
@@ -27,7 +27,7 @@ private func expectThrowsAny(_ body: () throws -> Void) throws {
 
 let pageAgentChecks: [Check] = [
 
-    Check(name: "page orbitals: Browser and Social Media each show their own orbital; other pages keep the inspector") {
+    Check(name: "page orbitals: Browser, Social Media and Research Mode each show their own orbital; other pages keep the inspector") {
         let content = try pageAgentSource("Sources/CommsDeck/ContentView.swift")
         try expect(content.contains("if let source = DeckViewModel.pageSource(for: model.selectedSection)"), "ContentView does not route by source")
         try expect(content.contains("PageAgentColumnView(model: model, source: source)"), "ContentView does not show the source's column")
@@ -35,8 +35,11 @@ let pageAgentChecks: [Check] = [
         let model = try pageAgentSource("Sources/CommsDeck/DeckViewModel.swift")
         try expect(model.contains("case .browser: return .browser"), "Browser does not map to its orbital")
         try expect(model.contains("case .socialMedia: return .socialMedia"), "Social Media does not map to its orbital")
+        try expect(model.contains("case .research: return .research"), "Research Mode does not map to its orbital")
         try expect(model.contains("default: return nil"), "other pages would show a page orbital")
-        try expectEqual(PageSource.allCases.map(\.title), ["Browser", "Social Media"], "two sources")
+        try expectEqual(PageSource.allCases.map(\.title), ["Browser", "Social Media", "Research Mode"],
+                        "three sources, Research Mode appended last")
+        try expectEqual(PageSource.allCases.map(\.orbitalName), ["Browser", "SocialMedia", "Research"], "crew names")
     },
 
     Check(name: "page orbitals: the column starts no CLI and Social Media has no agent-start code") {
@@ -48,6 +51,8 @@ let pageAgentChecks: [Check] = [
         try expect(view.contains("model.sendPageNoteToPilot(source)"), "Send to pilot does not use the model route")
         let social = try pageAgentSource("Sources/CommsDeck/SocialMediaView.swift")
         try expect(!social.contains("PageAgent") && !social.contains("PageSource"), "SocialMediaView holds page orbital code")
+        let research = try pageAgentSource("Sources/CommsDeck/ResearchView.swift")
+        try expect(!research.contains("PageAgent") && !research.contains("PageSource"), "ResearchView holds page orbital code")
     },
 
     Check(name: "page orbitals: seat prefers a ready non-pilot seat, and the owner's ready choice wins") {
@@ -60,7 +65,8 @@ let pageAgentChecks: [Check] = [
         let model = try pageAgentSource("Sources/CommsDeck/DeckViewModel.swift")
         try expect(model.contains("var pageAgentSeatChoices: [String] { readyPilotSeats }"), "seat menu does not use the pilot's ready seats")
         try expect(model.contains("UserDefaults.standard.set(seat, forKey: source.seatDefaultsKey)"), "the owner's choice is not remembered")
-        try expect(PageSource.browser.seatDefaultsKey != PageSource.socialMedia.seatDefaultsKey, "each source remembers its own seat")
+        try expectEqual(Set(PageSource.allCases.map(\.seatDefaultsKey)).count, PageSource.allCases.count, "each source remembers its own seat")
+        try expectEqual(Set(PageSource.allCases.map(\.via)).count, PageSource.allCases.count, "each source has its own thread mark")
     },
 
     Check(name: "page orbitals: two lasting orbitals by source name, idle, pinned, and kept across expiry and page changes") {
@@ -147,13 +153,38 @@ let pageAgentChecks: [Check] = [
             try FileManager.default.createDirectory(at: notes, withIntermediateDirectories: true)
             try "Opened the tab\n".write(to: notes.appendingPathComponent("Browser.md"), atomically: true, encoding: .utf8)
             let memory = PageAgent.memory(root: mailbox.root)
-            try expectEqual(memory.map(\.source), [.browser, .socialMedia], "one Memory entry per source")
+            try expectEqual(memory.map(\.source), [.browser, .socialMedia, .research], "one Memory entry per source")
             try expectEqual(memory[0].orbital?.id, browser.id, "Browser's entry is its orbital")
             try expectEqual(memory[0].documents.map(\.file.lastPathComponent), ["Browser.md"], "Browser's own notes")
             try expect(memory[1].documents.isEmpty, "Social Media does not show Browser's notes")
+            try expect(memory[2].documents.isEmpty && memory[2].orbital == nil, "Research Mode has no orbital or notes yet")
             try expect(store.memoryRuns(tasks: []).contains { $0.path == "Browser" }, "Browser has a memory run")
             let view = try pageAgentSource("Sources/CommsDeck/MemoryView.swift")
             try expect(view.contains("PageAgent.memory(root: root)") && view.contains("heading(\"Page orbitals\")"), "Memory page lists page orbitals")
+        }
+    },
+
+    Check(name: "page orbitals: Research Mode has its own lasting Research orbital and thread") {
+        try withTemporaryMailbox { mailbox in
+            let store = SubagentStore(root: mailbox.root)
+            _ = PageAgent.ensureOrbital(.browser, seat: "claude", pilotSeat: "codex", store: store)
+            _ = PageAgent.ensureOrbital(.socialMedia, seat: "grok", pilotSeat: "codex", store: store)
+            let research = try expectSome(PageAgent.ensureOrbital(.research, seat: "claude", pilotSeat: "codex", store: store), "Research created")
+            try expectEqual(research.name, "Research", "crew name is Research")
+            try expect(research.pinned && research.status == .idle && research.token == nil, "pinned, idle, no turn started")
+            try expectEqual(PageSource.standing(research), .research, "it is a standing page orbital")
+            try expectEqual(store.orbitals().map(\.name).sorted(), ["Browser", "Research", "SocialMedia"], "three orbitals")
+            let note = try PageAgent.send("Find fMRI reviews", source: .research, to: "claude", mailbox: mailbox)
+            try expect(note.text.hasPrefix("[Research Mode]"), "the note names its source")
+            let reply = try mailbox.send(from: "grok", to: Seats.owner, via: Seats.pilot, text: "Research: start with 2020 onwards")
+            let plain = try mailbox.send(from: "grok", to: Seats.owner, via: Seats.pilot, text: "Researchers agree")
+            let timeline = mailbox.timeline()
+            try expectEqual(PageAgent.thread(timeline, for: .research, orbital: nil, exchanges: []).map(\.id), [note.id, reply.id],
+                            "Research thread holds its note and the addressed reply")
+            try expect(PageAgent.thread(timeline, for: .browser, orbital: nil, exchanges: []).isEmpty, "Browser thread unchanged")
+            try expect(PageAgent.showsInMissionControl(plain), "an ordinary note stays in the feed")
+            let toPilot = try PageAgent.sendToPilot("Shortlist ready", source: .research, seat: "claude", mailbox: mailbox)
+            try expect(toPilot.text.hasPrefix("From the Research Mode orbital (Claude):"), "labelled with the source")
         }
     },
 
