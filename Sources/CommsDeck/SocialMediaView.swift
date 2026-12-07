@@ -17,6 +17,8 @@ import SwiftUI
 struct SocialMediaView: View {
 
     @ObservedObject var model: DeckViewModel
+    /// The brief for a helper request queued from Accounts, keyed by identity.
+    @StateObject private var helperBriefs = SocialHelperBriefs()
 
     private var store: SocialMediaStore { model.socialMedia }
 
@@ -278,12 +280,45 @@ struct SocialMediaView: View {
             ForEach(store.strategyNotes.filter { $0.identity == manager.identity }) { note in
                 Text("\(note.helper.displayName) strategy note: \(note.text)").font(.caption)
             }
+            if let account = store.accounts.first(where: { $0.identity == manager.identity }) {
+                helperRequestRow(manager, account: account)
+            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(10)
         .background(DeckTheme.cardBackground)
         .clipShape(RoundedRectangle(cornerRadius: 8))
-        .accessibilityElement(children: .combine)
+        .accessibilityElement(children: .contain)
+    }
+
+    /// Queues a draft request for one helper to the pilot, on the same note route as Build
+    /// (`DeckViewModel.queueSocialHelperRequest`). It starts no agent and posts nothing.
+    private func helperRequestRow(_ manager: SocialManager, account: SocialAccount) -> some View {
+        let brief = Binding(
+            get: { helperBriefs.text[manager.identity] ?? "" },
+            set: { helperBriefs.text[manager.identity] = $0 }
+        )
+        let text = brief.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        return HStack {
+            TextField("Brief for the helper", text: brief)
+                .textFieldStyle(.roundedBorder)
+                .accessibilityLabel("Brief for the \(manager.identity) helper")
+            Menu("Ask Pilot for a helper") {
+                ForEach(SocialHelperJob.allCases) { job in
+                    Section(job.rawValue) {
+                        ForEach(manager.helperKinds) { kind in
+                            Button(kind.displayName) {
+                                model.queueSocialHelperRequest(manager: manager, kind: kind, job: job,
+                                                               account: account, brief: text)
+                            }
+                        }
+                    }
+                }
+            }
+            .fixedSize()
+            .disabled(text.isEmpty)
+            .help("Queues a draft request to Pilot. Nothing starts or posts until Pilot sends the command.")
+        }
     }
 
     private var reviewSheetBinding: Binding<Bool> {
@@ -467,4 +502,10 @@ struct SocialReviewSheet: View {
 /// The review note text. Held in an object because this toolchain has no `@State` macro plugin.
 final class SocialReviewNote: ObservableObject {
     @Published var text = ""
+}
+
+/// Helper-request briefs on the Accounts page, keyed by identity. Held in an object because this
+/// toolchain has no `@State` macro plugin.
+final class SocialHelperBriefs: ObservableObject {
+    @Published var text: [String: String] = [:]
 }

@@ -384,11 +384,7 @@ final class DeckViewModel: ObservableObject {
             return
         }
         do {
-            let note = try mailbox.send(
-                from: Seats.owner,
-                to: Seats.pilot,
-                text: text
-            )
+            let note = try enqueuePilotNote(text)
             for task in tasks {
                 taskBriefDeliveries[task.id] = .queued
             }
@@ -400,6 +396,37 @@ final class DeckViewModel: ObservableObject {
             for task in tasks {
                 taskBriefDeliveries[task.id] = .failed(error.localizedDescription)
             }
+            statusBanner = error.localizedDescription
+            statusIsError = true
+        }
+    }
+
+    /// The owner → pilot note route shared by the Build button, Hyperdrive and the
+    /// Social Media Accounts helper request: `Mailbox.send` queues the note locally.
+    private func enqueuePilotNote(_ text: String) throws -> Note {
+        try mailbox.send(from: Seats.owner, to: Seats.pilot, text: text)
+    }
+
+    /// Queues a Social Media helper request (`SocialManager.helperRequest`, which wraps
+    /// `helperTag`) to the pilot on the same note route. It starts no agent and posts nothing:
+    /// the pilot decides whether to send the tag.
+    func queueSocialHelperRequest(manager: SocialManager, kind: SocialHelperKind, job: SocialHelperJob,
+                                  account: SocialAccount, brief: String) {
+        guard activePilotSeat != nil else {
+            statusBanner = "No active pilot to receive the helper request."
+            socialMedia.reportHelperRequest(statusBanner)
+            statusIsError = true
+            return
+        }
+        let text = manager.helperRequest(kind: kind, job: job, account: account, brief: brief)
+        do {
+            _ = try enqueuePilotNote(text)
+            statusBanner = "Queued a \(kind.displayName) helper request for Pilot. Nothing was started or posted."
+            socialMedia.reportHelperRequest(statusBanner)
+            statusIsError = false
+            refresh()
+        } catch {
+            socialMedia.reportHelperRequest(error.localizedDescription)
             statusBanner = error.localizedDescription
             statusIsError = true
         }

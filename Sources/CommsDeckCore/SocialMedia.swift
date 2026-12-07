@@ -160,6 +160,17 @@ public struct SocialManager: Identifiable, Equatable, Codable, Sendable {
     public func helperTag(kind: SocialHelperKind, job: SocialHelperJob, account: SocialAccount, brief: String) -> String {
         "[[subagent: \(kind.rawValue) as \(helperName(for: job))]]\n" + helperTask(job: job, account: account, brief: brief)
     }
+
+    /// The owner → pilot note that Accounts queues: a draft request asking the pilot to start one
+    /// helper with `helperTag`. Queuing it starts nothing; the pilot decides whether to send the tag.
+    public func helperRequest(kind: SocialHelperKind, job: SocialHelperJob, account: SocialAccount, brief: String) -> String {
+        [
+            "Draft request from Social Media \u{00B7} Accounts: start one \(kind.displayName) helper for \(identity) if you agree.",
+            "The helper drafts only. Nothing is posted to \(account.provider.rawValue). End your reply with this command to start it:",
+            "",
+            helperTag(kind: kind, job: job, account: account, brief: brief),
+        ].joined(separator: "\n")
+    }
 }
 
 /// A strategy note a helper wrote for an identity. Local text only; never published.
@@ -506,6 +517,11 @@ public struct SocialMediaStore: Equatable, Sendable {
         strategyNotes.append(SocialStrategyNote(id: "note-\(UUID().uuidString.prefix(8).lowercased())",
                                                 identity: identity, helper: helper, text: text, createdAt: now))
         status = "\(helper.displayName) strategy note saved for \(identity) on this Mac."
+    }
+
+    /// Shows the outcome of queuing a helper request to the pilot from Accounts.
+    public mutating func reportHelperRequest(_ text: String) {
+        status = text
     }
 
     /// Adds an empty draft for an account and opens it in Drafts.

@@ -111,6 +111,32 @@ let socialMediaChecks: [Check] = [
         }
     },
 
+    Check(name: "social: Accounts queues the helper command to Pilot on the existing note route, starting nothing") {
+        let store = SocialMediaStore.sample()
+        guard let manager = store.manager(for: "@Quantshell"), let account = store.accounts.first else {
+            throw CheckFailure(message: "no @Quantshell manager")
+        }
+        for kind in SocialHelperKind.allCases {
+            let request = manager.helperRequest(kind: kind, job: .draftPost, account: account, brief: "December recap")
+            let tag = manager.helperTag(kind: kind, job: .draftPost, account: account, brief: "December recap")
+            try expect(request.hasPrefix("Draft request"), "\(kind.displayName) request is not a draft request")
+            try expect(request.hasSuffix(tag), "\(kind.displayName) request does not end with helperTag")
+            try expectEqual(Subagents.extract(from: request).commands.count, 1, "\(kind.displayName) request names one helper")
+        }
+        let view = try socialSource("Sources/CommsDeck/SocialMediaView.swift")
+        try expect(view.contains("model.queueSocialHelperRequest("), "Accounts has no helper request action")
+        let model = try socialSource("Sources/CommsDeck/DeckViewModel.swift")
+        try expect(model.contains("func queueSocialHelperRequest(") && model.contains("manager.helperRequest("),
+                   "the view model does not build the request from helperRequest")
+        try expect(model.contains("try mailbox.send(from: Seats.owner, to: Seats.pilot, text: text)"),
+                   "the pilot note route changed")
+        try expectEqual(model.components(separatedBy: "mailbox.send(from: Seats.owner, to: Seats.pilot").count - 1, 1,
+                        "a second owner-to-pilot send was added")
+        for banned in ["SubagentHub", "runSubagentTurn", ".handle(reply", "URLSession", "Bluesky", "Mastodon"] {
+            try expect(!view.contains(banned), "SocialMediaView contains \(banned)")
+        }
+    },
+
     Check(name: "social: channel map lanes are provider feeds, grouped by managing identity, starting with @Quantshell") {
         let store = SocialMediaStore.sample()
         let lanes = store.channelLanes
