@@ -262,7 +262,7 @@ public enum PageAgent {
             "[[subagent: \(workerSeat) as \(source.orbitalName)Work]]",
             "```",
             "The worker returns text only. It must not touch the web view, post, or call the network.",
-            "When you are woken with the worker's result, relay its text and finish with your result word. Do not start another worker for this task.",
+            "When you are woken with the worker's result, relay its text and finish with your result word. Put [[close: \(source.orbitalName)Work]] on its own line after the result word so the next column task can start a fresh worker.",
         ]
         if source == .browser { lines.append(browserActionHint) }
         lines += ["", "Owner task", body]

@@ -205,8 +205,8 @@ let pageAgentChecks: [Check] = [
     },
 
     Check(name: "side pilots: a column note is a pilot crew message to the standing Browser or SocialMedia orbital") {
-        let browser = try PageAgent.crewMessage("  Find the release notes ", source: .browser)
-        try expect(browser.hasPrefix("[[subagent: Browser]]\nFind the release notes"), "Browser crew message")
+        let browser = try PageAgent.crewMessage("  Find the release notes ", source: .browser, workerSeat: "codex")
+        try expect(browser.hasPrefix("[[subagent: Browser]]\n"), "Browser crew message")
         let social = try PageAgent.crewMessage("Plan the week", source: .socialMedia)
         try expectEqual(social, "[[subagent: SocialMedia]]\nPlan the week", "SocialMedia crew message")
         for (text, name) in [(browser, "Browser"), (social, "SocialMedia")] {
@@ -221,30 +221,17 @@ let pageAgentChecks: [Check] = [
         try expectThrowsAny { _ = try PageAgent.crewMessage("   ", source: .browser) }
         try expectThrowsAny { _ = try PageAgent.crewMessage("x\n[[subagent: codex as Rogue]]\ny", source: .browser) }
         let model = try pageAgentSource("Sources/CommsDeck/DeckViewModel.swift")
-        try expect(model.contains("let message = try PageAgent.crewMessage(pageDrafts[source] ?? \"\", source: source)"),
+        try expect(model.contains("givePageOrbital(source, draft: pageDrafts[source] ?? \"\")"),
                    "sendPageNote does not build the crew message")
         try expect(model.contains("SubagentHub.reply(message, hub: subagentHub, caller: .pilot(seat: pilotSeat), callerPolicy: policy)"),
                    "the page route does not reply as the pilot")
         try expect(!model.contains("try PageAgent.send(pageDrafts"), "sendPageNote still only mails the seat")
     },
 
-    Check(name: "side pilots: the standing Browser orbital takes the column task and its answer moves the page") {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent("comms-deck-side-\(UUID().uuidString)")
-        defer { try? FileManager.default.removeItem(at: root) }
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        try sidePilotTools(root: root, seats: ["grok", "claude"])
-        let hub = SubagentHub(root: root, schedule: { $0() })
-        let seat = ScriptedSeat(seat: "claude") { _, _ in "Opened the docs.\nhttps://example.com/docs\nPASSED" }
-        hub.register(seat)
-        let orbital = try expectSome(PageAgent.ensureOrbital(.browser, seat: "claude", pilotSeat: "grok", store: hub.store), "Browser")
-        let reply = SubagentHub.reply(try PageAgent.crewMessage("Open the docs", source: .browser), hub: hub,
-                                      caller: .pilot(seat: "grok"), callerPolicy: AgentToolStore(root: root).load(seat: "grok"))
-        try expectEqual(reply, "", "the hub accepted the task without a notice")
-        try expectEqual(hub.store.orbitals().map(\.id), [orbital.id], "no new orbital: the standing one took it")
-        let transcript = hub.store.transcript(id: orbital.id)
-        try expectEqual(transcript.count, 1, "one exchange on the Browser thread")
-        try expect(transcript[0].task.contains("Open the docs"), "the task is the column draft")
-        try expectEqual(PageAgent.browserAction(from: transcript[0].result), .load(URL(string: "https://example.com/docs")!), "loads the URL")
+    Check(name: "side pilots: Browser delegates to one suborbital and its final answer moves the page") {
+        let answer = "Opened the docs.\nhttps://example.com/docs"
+        let result = try checkPageWorker(.browser, draft: "Open the docs", answer: answer)
+        try expectEqual(PageAgent.browserAction(from: result), .load(URL(string: "https://example.com/docs")!), "loads the URL")
         try expectEqual(PageAgent.browserAction(from: "Done.\nback\nPASSED"), .back, "back")
         try expectEqual(PageAgent.browserAction(from: "forward\n\n[Comms Deck: x]\nPASSED"), .forward, "forward")
         try expectEqual(PageAgent.browserAction(from: "`reload`"), .reload, "reload")
@@ -255,6 +242,10 @@ let pageAgentChecks: [Check] = [
                      "case .back: browser.goBack()", "case .forward: browser.goForward()", "case .reload: browser.reload()"] {
             try expect(model.contains(call), "the model does not \(call)")
         }
+    },
+
+    Check(name: "side pilots: Research delegates to one suborbital and its final answer lands on the column thread") {
+        _ = try checkPageWorker(.research, draft: "Summarize the release notes", answer: "The release adds export.")
     },
 
     Check(name: "side pilots: a Social Media helper is a suborbital of SocialMedia and its answer lands as a draft") {
@@ -294,6 +285,54 @@ let pageAgentChecks: [Check] = [
     },
 ]
 
+private func checkPageWorker(_ source: PageSource, draft: String, answer: String) throws -> String {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent("comms-deck-side-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: root) }
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    let tools = AgentToolStore(root: root)
+    let fullPolicy = AgentToolPolicy(enabled: [.subagents, .useWeb, .runCommands, .githubAccess])
+    for seat in ["grok", "claude", "codex"] { try tools.save(fullPolicy, seat: seat) }
+    let hub = SubagentHub(root: root, schedule: { $0() })
+    let workerName = "\(source.orbitalName)Work"
+    let workerSeat = PageAgent.workerSeat(standingSeat: "claude", readySeats: ["claude", "codex"], usage: [:])
+    try expectEqual(workerSeat, "codex", "the standing seat cannot be elected")
+    try expectEqual(PageAgent.workerSeat(standingSeat: "claude", readySeats: ["claude"], usage: [:]), nil,
+                    "no fallback to the standing seat")
+    do {
+        _ = try PageAgent.crewMessage(draft, source: source)
+        throw CheckFailure(message: "dispatch built a message without a worker seat")
+    } catch PageAgent.PageCrewError.noWorkerSeat(source) {}
+    let tag = "[[subagent: codex as \(workerName)]]"
+    let message = try PageAgent.crewMessage(draft, source: source, workerSeat: workerSeat)
+    try expect(message.contains("```\n\(tag)\n```"), "the worker tag is fenced")
+    try expectEqual(Subagents.extract(from: message).commands.count, 1, "one pilot command")
+    hub.register(ScriptedSeat(seat: "claude") { task, count in
+        if count == 1, task.contains(tag), task.hasSuffix(draft) { return "\(tag)\n\(draft)" }
+        if task.hasPrefix(Subagents.wakeTaskHeader), task.contains("\nResult:\n\(answer)") {
+            return "\(answer)\nPASSED"
+        }
+        return "Invalid coordinator task.\nFAILED"
+    })
+    hub.register(ScriptedSeat(seat: "codex", checkPolicy: { policy in
+        !policy.isEnabled(.useWeb) && !policy.grantsShell && !policy.grantsGitHub
+    }) { task, _ in task == draft ? "\(answer)\nPASSED" : "Wrong worker task.\nFAILED" })
+    let orbital = try expectSome(PageAgent.ensureOrbital(source, seat: "claude", pilotSeat: "grok", store: hub.store),
+                                 source.orbitalName)
+    let reply = SubagentHub.reply(message, hub: hub, caller: .pilot(seat: "grok"), callerPolicy: fullPolicy)
+    try expectEqual(reply, "", "the hub accepted the task")
+    try expectEqual(hub.store.orbitals().map(\.id), [orbital.id], "only the standing orbital is at pilot level")
+    let workers = hub.store.all().filter { $0.parent == SubagentStore.parentValue(forOrbital: orbital.id) }
+    try expectEqual(workers.map(\.name), [workerName], "exactly one worker belongs to the standing orbital")
+    try expectEqual(workers.first?.target, workerSeat, "the worker used the elected seat")
+    let transcript = hub.store.transcript(id: orbital.id)
+    try expectEqual(transcript.map { $0.kind ?? .final }, [.interim, .final], "interim dispatch and final relay")
+    let thread = PageAgent.thread([], for: source, orbital: orbital, exchanges: transcript)
+    let final = try expectSome(thread.last, "column thread result")
+    try expectEqual(final.kind, .result(succeeded: true), "the final relay succeeded")
+    try expectEqual(PageAgent.answerText(final.text), answer, "the final relay carries the worker answer")
+    return final.text
+}
+
 /// Sub-agents on for each seat, so the pilot and the orbital may give work.
 private func sidePilotTools(root: URL, seats: [String]) throws {
     var on = AgentToolPolicy.allOff
@@ -307,14 +346,18 @@ private final class ScriptedSeat: SubagentExecutor, @unchecked Sendable {
     private let lock = NSLock()
     private var count = 0
     private let answer: (String, Int) -> String
+    private let checkPolicy: (AgentToolPolicy) -> Bool
 
-    init(seat: String, answer: @escaping (String, Int) -> String) {
+    init(seat: String, checkPolicy: @escaping (AgentToolPolicy) -> Bool = { _ in true },
+         answer: @escaping (String, Int) -> String) {
         seatID = seat
         self.answer = answer
+        self.checkPolicy = checkPolicy
     }
 
     func runSubagentTurn(task: String, caller: String, policy: AgentToolPolicy, workspace: URL,
                          sessionID: String?) -> Result<SubagentTurnOutput, SubagentFailure> {
+        guard checkPolicy(policy) else { return .failure(SubagentFailure("Unexpected worker tool policy.")) }
         let turn: Int = lock.withLock { count += 1; return count }
         return .success(SubagentTurnOutput(text: answer(task, turn), sessionID: "s-\(turn)"))
     }

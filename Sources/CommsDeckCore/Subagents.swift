@@ -844,8 +844,12 @@ public final class SubagentHub: @unchecked Sendable {
                 return .failure(SubagentFailure("\(orbital.name) can no longer start suborbitals: the Sub-agents switch is off."))
             }
             guard targetPolicy.isEnabled(.subagents) else { return .failure(switchOff(agent.target)) }
-            return .success((Subagents.suborbitalPolicy(orbital: orbitalPolicy, target: targetPolicy),
-                             .suborbital(orbitalPath: orbital.path, orbitalKind: orbital.target)))
+            var policy = Subagents.suborbitalPolicy(orbital: orbitalPolicy, target: targetPolicy)
+            if let source = PageSource.standing(orbital), source != .socialMedia {
+                // Shell and GitHub can also reach the network.
+                policy.enabled.subtract([.useWeb, .runCommands, .githubAccess])
+            }
+            return .success((policy, .suborbital(orbitalPath: orbital.path, orbitalKind: orbital.target)))
         }
     }
 
