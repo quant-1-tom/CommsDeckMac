@@ -261,6 +261,24 @@ public struct RingSpin: Sendable {
 
     public init() {}
 
+    /// Adds a pointer drag to one pilot ring's shared angle, in radians.
+    /// Speeds are left alone. An index outside `0..<ringCount`, or a non-finite delta, is ignored
+    /// so a stale ring cannot land on a later crew. The next `advance` keeps this angle and adds
+    /// the mean-speed step. Releasing the drag does not call this again, so the angle stays.
+    public mutating func add(toRing index: Int, delta: Double, ringCount: Int) {
+        guard index >= 0, index < ringCount, delta.isFinite else { return }
+        ringAngles[index] = ((ringAngles[index] ?? 0) + delta).truncatingRemainder(dividingBy: 2 * .pi)
+    }
+
+    /// Adds a pointer drag to one moon group's shared angle (`moonGroupKey`), in radians.
+    /// This is the ring around a parent, including Browser and Social Media. Speeds are left
+    /// alone. A non-finite delta is ignored. The next `advance` keeps this angle for a parent
+    /// that still has moons and adds their mean-speed step.
+    public mutating func add(toMoonGroup key: String, delta: Double) {
+        guard delta.isFinite else { return }
+        moonAngles[key] = ((moonAngles[key] ?? 0) + delta).truncatingRemainder(dividingBy: 2 * .pi)
+    }
+
     /// Advances every body's own speed by `dt`, then each ring and moon group by the mean speed
     /// of its members times the clamped step. Returns the `extraAngles` for `WarpOrbitLayout`:
     /// each ring member gets its ring's angle; each parent with suborbitals gets a moon group angle.

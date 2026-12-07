@@ -575,6 +575,171 @@ let warpCoreChecks: [Check] = [
         try expect(abs(OrbitMomentum.sharedStep(speeds: [0.7], by: 0.1) - 0.7 * 0.1) < 1e-12, "a lone body turns at its own speed")
     },
 
+    Check(name: "warp core: a drag adds to the shared angle and release leaves it") {
+        func agent(_ id: String, name: String? = nil, parent: String = Seats.pilot,
+                   status: Subagent.Status, pinned: Bool = false) -> Subagent {
+            Subagent(id: id, parent: parent, target: "codex", name: name ?? id, status: status, sessionID: nil,
+                     replyTo: "owner", hops: 0, currentTask: nil, token: nil, created: 0, started: nil,
+                     path: name ?? id, pinned: pinned)
+        }
+        func nodes(ring: Subagent.Status, moon: Subagent.Status) -> [OrbitNode] {
+            WarpOrbitLayout.crewNodes(groups: [
+                Seats.pilot: [agent("A", status: ring), agent("B", status: ring),
+                              agent("R", name: "Research", status: ring, pinned: true),
+                              agent("W", name: "Browser", status: ring, pinned: true),
+                              agent("S", name: "SocialMedia", status: ring, pinned: true)],
+                SubagentStore.parentValue(forOrbital: "A"): [
+                    agent("m1", parent: SubagentStore.parentValue(forOrbital: "A"), status: moon),
+                    agent("m2", parent: SubagentStore.parentValue(forOrbital: "A"), status: moon),
+                ],
+                SubagentStore.parentValue(forOrbital: "W"): [
+                    agent("b1", parent: SubagentStore.parentValue(forOrbital: "W"), status: moon),
+                ],
+                SubagentStore.parentValue(forOrbital: "S"): [
+                    agent("s1", parent: SubagentStore.parentValue(forOrbital: "S"), status: moon),
+                ],
+            ])
+        }
+        let idle = nodes(ring: .idle, moon: .idle)
+        let rings = WarpOrbitLayout.ringMembers(nodes: idle)
+        try expectEqual(rings, [["A", "B"], ["R"]],
+                        "A and B share the main ring, Research has the next, the side pilots join none")
+        let ringCount = rings.count
+        let moonKey = WarpOrbitLayout.moonGroupKey(parentID: "A")
+        let browserKey = WarpOrbitLayout.moonGroupKey(parentID: "W")
+        let socialKey = WarpOrbitLayout.moonGroupKey(parentID: "S")
+        let main = 0.4
+        let research = 0.15
+        let moon = 0.25
+        let browser = 0.55
+        let social = 0.2
+
+        var spin = RingSpin()
+        var twin = RingSpin()
+        _ = spin.advance(nodes: idle, by: 0)
+        _ = twin.advance(nodes: idle, by: 0)
+        let speedsBefore = spin.momenta.mapValues(\.speed)
+        spin.add(toRing: 0, delta: main, ringCount: ringCount)
+        spin.add(toRing: 1, delta: research, ringCount: ringCount)
+        spin.add(toMoonGroup: moonKey, delta: moon)
+        spin.add(toMoonGroup: browserKey, delta: browser)
+        spin.add(toMoonGroup: socialKey, delta: social)
+        try expect(abs((spin.ringAngles[0] ?? 0) - main) < 1e-12, "the main ring stores the drag")
+        try expect(abs((spin.ringAngles[1] ?? 0) - research) < 1e-12, "Research's ring stores its own drag")
+        try expect(abs((spin.moonAngles[moonKey] ?? 0) - moon) < 1e-12, "the moon ring stores the drag")
+        try expect(abs((spin.moonAngles[browserKey] ?? 0) - browser) < 1e-12, "Browser's ring stores the drag")
+        try expect(abs((spin.moonAngles[socialKey] ?? 0) - social) < 1e-12, "Social Media's ring stores the drag")
+        try expectEqual(spin.momenta.mapValues(\.speed), speedsBefore, "the drag does not change speeds")
+
+        // Release clears no angle. An idle step adds a zero mean-speed turn, so the drag remains.
+        let held = spin.advance(nodes: idle, by: 0)
+        _ = twin.advance(nodes: idle, by: 0)
+        try expect(abs((held["A"] ?? 0) - main) < 1e-12, "release leaves the main ring angle")
+        try expectEqual(held["A"], held["B"], "both bodies on the main ring still share one angle")
+        try expect(abs((held["R"] ?? 0) - research) < 1e-12, "release leaves Research's ring angle")
+        try expect(abs((held[moonKey] ?? 0) - moon) < 1e-12, "release leaves the moon ring angle")
+        try expect(abs((held[browserKey] ?? 0) - browser) < 1e-12, "release leaves Browser's ring angle")
+        try expect(abs((held[socialKey] ?? 0) - social) < 1e-12, "release leaves Social Media's ring angle")
+        try expectEqual(held["W"], nil, "the Browser mark itself takes no extra angle")
+        try expectEqual(held["S"], nil, "the Social Media mark itself takes no extra angle")
+        try expectEqual(spin.momenta, twin.momenta, "release does not change momentum")
+
+        let size = CGSize(width: 720, height: 240)
+        let still = WarpOrbitLayout(nodes: idle, size: size, time: 0)
+        let dragged = WarpOrbitLayout(nodes: idle, size: size, time: 0, extraAngles: held)
+        func phase(_ layout: WarpOrbitLayout, _ id: String) throws -> Double {
+            let body = try graphUnwrap(layout.bodies.first { $0.id == id }, "\(id) has a body")
+            if let parent = body.parent {
+                let origin = try graphUnwrap(layout.bodies.first { $0.id == parent.id }, "\(id) has a parent")
+                return atan2(body.center.y - origin.center.y, body.center.x - origin.center.x)
+            }
+            let bounds = layout.rings[body.ring]
+            return atan2(Double((body.center.y - bounds.midY) / (bounds.height / 2)),
+                         Double((body.center.x - bounds.midX) / (bounds.width / 2)))
+        }
+        func turned(_ id: String) throws -> Double {
+            var delta = try phase(dragged, id) - phase(still, id)
+            while delta < 0 { delta += 2 * .pi }
+            while delta >= 2 * .pi { delta -= 2 * .pi }
+            return delta
+        }
+        func gap(_ layout: WarpOrbitLayout, _ a: String, _ b: String) throws -> Double {
+            var delta = try phase(layout, a) - phase(layout, b)
+            while delta <= -.pi { delta += 2 * .pi }
+            while delta > .pi { delta -= 2 * .pi }
+            return delta
+        }
+        let turnA = try turned("A")
+        let turnB = try turned("B")
+        let turnR = try turned("R")
+        let turnM1 = try turned("m1")
+        let turnM2 = try turned("m2")
+        let turnB1 = try turned("b1")
+        let turnS1 = try turned("s1")
+        let mainGap = try gap(still, "A", "B") - gap(dragged, "A", "B")
+        let moonGap = try gap(still, "m1", "m2") - gap(dragged, "m1", "m2")
+        try expect(abs(turnA - main) < 1e-6, "A turns by the main ring drag")
+        try expect(abs(turnB - main) < 1e-6, "B turns by the same drag")
+        try expect(abs(mainGap) < 1e-6, "the main ring keeps its spacing")
+        try expect(abs(turnR - research) < 1e-6, "Research turns by its own ring drag")
+        try expect(abs(turnM1 - moon) < 1e-6, "a moon turns by the moon ring drag")
+        try expect(abs(turnM2 - moon) < 1e-6, "its sibling turns by the same drag")
+        try expect(abs(moonGap) < 1e-6, "the moon ring keeps its spacing")
+        try expect(abs(turnB1 - browser) < 1e-6, "Browser's moon ring turns by its drag")
+        try expect(abs(turnS1 - social) < 1e-6, "Social Media's moon ring turns by its drag")
+        let stillBrowser = try graphUnwrap(still.bodies.first { $0.id == "W" }, "Browser has a body")
+        let stillSocial = try graphUnwrap(still.bodies.first { $0.id == "S" }, "Social Media has a body")
+        let draggedBrowser = try graphUnwrap(dragged.bodies.first { $0.id == "W" }, "Browser stays in the dragged layout")
+        let draggedSocial = try graphUnwrap(dragged.bodies.first { $0.id == "S" }, "Social Media stays in the dragged layout")
+        try expectEqual(stillBrowser.center, draggedBrowser.center, "Browser's mark stays fixed")
+        try expectEqual(stillSocial.center, draggedSocial.center, "Social Media's mark stays fixed")
+
+        // The average-speed step is added on top of the drag. It does not replace it.
+        let step = 0.1
+        let before = spin.ringAngles[0] ?? 0
+        let spun = spin.advance(nodes: nodes(ring: .working, moon: .idle), by: step)
+        _ = twin.advance(nodes: nodes(ring: .working, moon: .idle), by: step)
+        let turn = OrbitMomentum.acceleration * step * step
+        try expect(abs((spun["A"] ?? 0) - (before + turn)) < 1e-9,
+                   "the main ring keeps the drag and then advances by the average-speed step")
+        try expectEqual(spun["A"], spun["B"], "the spinning ring stays rigid")
+        try expect(abs((spun[moonKey] ?? 0) - moon) < 1e-12, "an idle moon ring keeps the drag through the next step")
+        try expect(abs((spun[browserKey] ?? 0) - browser) < 1e-12, "Browser's ring keeps the drag through the next step")
+        try expect(abs((spun[socialKey] ?? 0) - social) < 1e-12, "Social Media's ring keeps the drag through the next step")
+        try expectEqual(spun["W"], nil, "a side pilot still gets no extra angle while its ring keeps the drag")
+        try expectEqual(spin.momenta, twin.momenta, "the drag does not change the average-speed spin")
+
+        let kept = spin.ringAngles[0]
+        let keptMoon = spin.moonAngles[moonKey]
+        spin.add(toRing: 0, delta: .nan, ringCount: ringCount)
+        spin.add(toRing: 0, delta: .infinity, ringCount: ringCount)
+        spin.add(toRing: -1, delta: 1, ringCount: ringCount)
+        spin.add(toRing: ringCount, delta: 1, ringCount: ringCount)
+        spin.add(toMoonGroup: moonKey, delta: .nan)
+        try expectEqual(spin.ringAngles[0], kept, "a non-finite or out-of-range drag is ignored")
+        try expectEqual(spin.moonAngles[moonKey], keptMoon, "a non-finite moon drag is ignored")
+        try expectEqual(spin.ringAngles[ringCount], nil, "a ring index past the crew is not stored")
+
+        let root = URL(fileURLWithPath: FileManager.default.currentDirectoryPath, isDirectory: true)
+        guard let view = try? String(contentsOf: root.appendingPathComponent("Sources/CommsDeck/WarpCoreView.swift"),
+                                     encoding: .utf8) else {
+            throw CheckFailure(message: "cannot read WarpCoreView.swift; run the self-checks from the package root")
+        }
+        try expect(view.contains("spin.add(toRing:"), "the view adds a drag to the pilot ring angle")
+        try expect(view.contains("spin.add(toMoonGroup:"), "the view adds a drag to the moon group angle")
+        try expect(view.contains("DragGesture(minimumDistance: 3, coordinateSpace: .named(\"warpCore\"))"),
+                   "the drag is a click-hold on the core's coordinate space")
+        try expect(view.contains(".allowsHitTesting(false)"), "the ring strokes do not receive hits")
+        guard let end = view.range(of: "func dragEnded()") else {
+            throw CheckFailure(message: "dragEnded is missing")
+        }
+        let after = view[end.upperBound...]
+        let stop = after.range(of: "private func")?.lowerBound ?? after.endIndex
+        let release = after[..<stop]
+        try expect(!release.contains("add(") && !release.contains("ringAngles") && !release.contains("moonAngles"),
+                   "release clears the gesture and does not reset the shared angle")
+    },
+
     Check(name: "warp core: Reduce Motion does not advance the spin") {
         let root = URL(fileURLWithPath: FileManager.default.currentDirectoryPath, isDirectory: true)
         guard let view = try? String(contentsOf: root.appendingPathComponent("Sources/CommsDeck/WarpCoreView.swift"),

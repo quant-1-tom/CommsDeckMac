@@ -415,21 +415,29 @@ final class DeckViewModel: ObservableObject {
         try mailbox.send(from: Seats.owner, to: Seats.pilot, text: text)
     }
 
-    /// Queues a Social Media helper request (`SocialManager.helperRequest`, which wraps
-    /// `helperTag`) to the pilot on the same note route. It starts no agent and posts nothing:
-    /// the pilot decides whether to send the tag.
+    /// Gives a Social Media helper request to the standing SocialMedia orbital on the same crew
+    /// route as `sendPageNote`. Its task (`SocialManager.orbitalHelperTask`) tells it to end with
+    /// `helperTag`, so the helper is its suborbital. When the orbital's final answer lands, the
+    /// text goes to Drafts or Strategy notes for the owner to review; nothing is posted.
     func queueSocialHelperRequest(manager: SocialManager, kind: SocialHelperKind, job: SocialHelperJob,
                                   account: SocialAccount, brief: String) {
-        guard activePilotSeat != nil else {
-            statusBanner = "No active pilot to receive the helper request."
-            socialMedia.reportHelperRequest(statusBanner)
-            statusIsError = true
-            return
-        }
-        let text = manager.helperRequest(kind: kind, job: job, account: account, brief: brief)
+        let task = manager.orbitalHelperTask(kind: kind, job: job, account: account, brief: brief)
+        let baseline = PageAgent.orbital(.socialMedia, store: subagentHub.store)
+            .map { subagentHub.store.transcript(id: $0.id).count } ?? 0
         do {
-            _ = try enqueuePilotNote(text)
-            statusBanner = "Queued a \(kind.displayName) helper request for Pilot. Nothing was started or posted."
+            let message = try PageAgent.crewMessage(task, source: .socialMedia)
+            if let problem = givePageOrbital(.socialMedia, message: message) {
+                statusBanner = problem
+                socialMedia.reportHelperRequest(problem)
+                statusIsError = true
+                return
+            }
+            if let orbital = PageAgent.orbital(.socialMedia, store: subagentHub.store) {
+                pendingSocialHelpers.append(PendingSocialHelper(
+                    orbitalID: orbital.id, baseline: baseline, kind: kind, job: job,
+                    accountID: account.id, identity: manager.identity))
+            }
+            statusBanner = "Gave a \(kind.displayName) helper request to the SocialMedia orbital. Nothing is posted."
             socialMedia.reportHelperRequest(statusBanner)
             statusIsError = false
             refresh()
@@ -437,6 +445,44 @@ final class DeckViewModel: ObservableObject {
             socialMedia.reportHelperRequest(error.localizedDescription)
             statusBanner = error.localizedDescription
             statusIsError = true
+        }
+    }
+
+    /// A helper request the SocialMedia orbital is working on, and where its answer lands.
+    struct PendingSocialHelper: Equatable {
+        let orbitalID: String
+        /// The orbital's transcript length before the request; later final exchanges are the answer.
+        let baseline: Int
+        let kind: SocialHelperKind
+        let job: SocialHelperJob
+        let accountID: String
+        let identity: String
+    }
+
+    private var pendingSocialHelpers: [PendingSocialHelper] = []
+
+    /// Lands the SocialMedia orbital's final answer with the store methods that already exist:
+    /// `addHelperDraft` for a post, `addStrategyNote` for a strategy note. The owner still
+    /// submits for review and approves; nothing is posted.
+    private func landSocialHelperResults(orbital: Subagent?, exchanges: [SubagentExchange]) {
+        guard let pending = pendingSocialHelpers.first else { return }
+        guard let orbital, orbital.id == pending.orbitalID else {
+            pendingSocialHelpers.removeAll { $0.orbitalID != orbital?.id }
+            return
+        }
+        guard let answer = exchanges.dropFirst(pending.baseline).first(where: { ($0.kind ?? .final) != .interim }) else { return }
+        pendingSocialHelpers.removeFirst()
+        let text = PageAgent.answerText(answer.result)
+        guard answer.succeeded, !text.isEmpty else {
+            socialMedia.reportHelperRequest("The SocialMedia orbital did not return \(pending.job.rawValue.lowercased()) text.")
+            return
+        }
+        switch pending.job {
+        case .draftPost:
+            _ = socialMedia.addHelperDraft(accountID: pending.accountID, helper: pending.kind,
+                                           title: "\(pending.kind.displayName) draft", text: text)
+        case .strategyNote:
+            socialMedia.addStrategyNote(identity: pending.identity, helper: pending.kind, text: text)
         }
     }
 
@@ -1647,6 +1693,7 @@ final class DeckViewModel: ObservableObject {
         let store = subagentHub.store
         var orbitals: [PageSource: Subagent] = [:]
         var threads: [PageSource: [PageThreadItem]] = [:]
+        var exchanges: [PageSource: [SubagentExchange]] = [:]
         for source in PageSource.allCases {
             var orbital = PageAgent.orbital(source, store: store)
             if orbital == nil || orbital?.pinned == false,
@@ -1659,11 +1706,14 @@ final class DeckViewModel: ObservableObject {
                 orbital = store.retarget(id: current.id, to: chosen) ?? current
             }
             if let orbital { orbitals[source] = orbital }
-            threads[source] = PageAgent.thread(timeline, for: source, orbital: orbital,
-                                               exchanges: orbital.map { store.transcript(id: $0.id) } ?? [])
+            let transcript = orbital.map { store.transcript(id: $0.id) } ?? []
+            exchanges[source] = transcript
+            threads[source] = PageAgent.thread(timeline, for: source, orbital: orbital, exchanges: transcript)
         }
         if orbitals != pageOrbitals { pageOrbitals = orbitals }
         if threads != pageThreads { pageThreads = threads }
+        applyBrowserResult(orbital: orbitals[.browser], exchanges: exchanges[.browser] ?? [])
+        landSocialHelperResults(orbital: orbitals[.socialMedia], exchanges: exchanges[.socialMedia] ?? [])
         let delivered = Dictionary(uniqueKeysWithValues: threads.values.joined().compactMap { item -> (String, Bool)? in
             guard item.kind == .note, let report = reports[item.id] else { return nil }
             return (item.id, report.isFullyDelivered)
@@ -1671,21 +1721,65 @@ final class DeckViewModel: ObservableObject {
         if delivered != pageNoteDelivered { pageNoteDelivered = delivered }
     }
 
-    /// Queues a source's draft to its orbital's seat, on that source's thread, through the
-    /// existing inbox. Starts nothing here.
-    func sendPageNote(_ source: PageSource) {
-        guard let seat = pageSeat(source) else {
-            reportPage(source, "No ready seat for \(source.title).", isError: true)
+    /// How many Browser orbital answers the page has already acted on, by orbital id. The first
+    /// sight of an orbital counts its old answers as seen, so relaunching moves nothing.
+    private var browserResultsSeen: [String: Int] = [:]
+
+    /// Moves the page the owner already has from the Browser orbital's newest final answer:
+    /// a web address loads through `BrowserPage.load`; back, forward and reload are the buttons'
+    /// own calls. The orbital and its suborbitals never touch the web view themselves.
+    private func applyBrowserResult(orbital: Subagent?, exchanges: [SubagentExchange]) {
+        guard let orbital else { return }
+        guard let seen = browserResultsSeen[orbital.id] else {
+            browserResultsSeen[orbital.id] = exchanges.count
             return
         }
+        guard exchanges.count > seen else { return }
+        browserResultsSeen[orbital.id] = exchanges.count
+        guard let newest = exchanges.dropFirst(seen).last(where: { ($0.kind ?? .final) != .interim }),
+              newest.succeeded, let action = PageAgent.browserAction(from: newest.result) else { return }
+        switch action {
+        case .load(let url): browser.load(url.absoluteString)
+        case .back: browser.goBack()
+        case .forward: browser.goForward()
+        case .reload: browser.reload()
+        }
+    }
+
+    /// Hands a source's draft to its standing orbital as the pilot's crew message
+    /// (`[[subagent: Browser]]` or `[[subagent: SocialMedia]]` with the draft under it). The hub
+    /// gives the task to the idle orbital `ensureStandingOrbital` created and launches it, so that
+    /// orbital can start its own suborbitals. Its task and answer show on the column thread.
+    func sendPageNote(_ source: PageSource) {
         do {
-            try PageAgent.send(pageDrafts[source] ?? "", source: source, to: seat, mailbox: mailbox)
+            let message = try PageAgent.crewMessage(pageDrafts[source] ?? "", source: source)
+            if let problem = givePageOrbital(source, message: message) {
+                reportPage(source, problem, isError: true)
+                return
+            }
             pageDrafts[source] = ""
-            reportPage(source, "Queued for \(Seats.descriptor(for: seat).displayName) on the \(source.title) thread.", isError: false)
+            let seat = pageOrbitals[source]?.target ?? pageSeat(source)
+            let name = seat.map { Seats.descriptor(for: $0).displayName } ?? source.orbitalName
+            reportPage(source, "Gave the task to the \(source.title) orbital (\(name)).", isError: false)
             refresh()
         } catch {
             reportPage(source, error.localizedDescription, isError: true)
         }
+    }
+
+    /// The one route from a page to its standing orbital: `SubagentHub.reply` as the active pilot,
+    /// with that pilot's tool policy. Returns what the hub could not do, or nil when it started.
+    private func givePageOrbital(_ source: PageSource, message: String) -> String? {
+        guard let pilotSeat = activePilotSeat else { return "No active pilot to give \(source.title) its task." }
+        if PageAgent.orbital(source, store: subagentHub.store) == nil {
+            guard let seat = pageSeat(source),
+                  PageAgent.ensureOrbital(source, seat: seat, pilotSeat: pilotSeat, store: subagentHub.store) != nil
+            else { return "No ready seat for \(source.title)." }
+        }
+        let policy = AgentToolStore(root: mailbox.root).load(seat: pilotSeat)
+        let reply = SubagentHub.reply(message, hub: subagentHub, caller: .pilot(seat: pilotSeat), callerPolicy: policy)
+        let problem = reply.trimmingCharacters(in: .whitespacesAndNewlines)
+        return problem.isEmpty ? nil : problem
     }
 
     /// Queues a source's draft to the pilot inbox, labelled with the source name, so it shows in

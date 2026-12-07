@@ -64,12 +64,32 @@ private struct WarpCoreReactor: View {
         @Published var bodyID: String?
     }
 
+    /// Which ring a drag is turning, and the geometry it started on. The origin stays the one
+    /// from the pointer-down layout, so the ring's own spin is not counted as more drag.
+    struct RingDrag {
+        enum Target {
+            /// A main pilot ring, including Research's own outer ring. The rect is that ring's ellipse.
+            case ring(Int, CGRect)
+            /// A moon ring, including the rings around Browser and Social Media.
+            /// The string is `moonGroupKey`. The point is the parent center.
+            case moon(String, CGPoint)
+        }
+        var target: Target
+        var lastTheta: Double?
+        var moved = false
+    }
+
     /// One `RingSpin` (each body's own speed, one shared angle per ring and moon group),
     /// advanced once per timeline frame. Not published: the timeline already redraws every
     /// frame, and this only feeds that redraw.
     private final class OrbitSpin: ObservableObject {
         private var ringSpin = RingSpin()
         private var lastFrame: Date?
+        var latestLayout: WarpOrbitLayout?
+        var latestRingCount = 0
+        var drag: RingDrag?
+        /// Set for the length of a drag and until the mouse-up click has been ignored.
+        var suppressClick = false
 
         /// Each body's extra angle for this frame: bodies on one ring share the angle their
         /// mean speed gives. With Reduce Motion nothing advances and every body sits on its even slot.
@@ -82,6 +102,32 @@ private struct WarpCoreReactor: View {
             lastFrame = date
             return ringSpin.advance(nodes: nodes, by: dt)
         }
+
+        @discardableResult
+        func remember(_ layout: WarpOrbitLayout, ringCount: Int) -> WarpOrbitLayout {
+            latestLayout = layout
+            latestRingCount = ringCount
+            return layout
+        }
+
+        func add(toRing index: Int, delta: Double, ringCount: Int) {
+            ringSpin.add(toRing: index, delta: delta, ringCount: ringCount)
+        }
+
+        func add(toMoonGroup key: String, delta: Double) {
+            ringSpin.add(toMoonGroup: key, delta: delta)
+        }
+
+        /// Drops the gesture. The shared angle is left where the drag put it.
+        func dragEnded() {
+            let moved = drag?.moved == true
+            drag = nil
+            guard moved else { return }
+            suppressClick = true
+            DispatchQueue.main.async { [weak self] in
+                self?.suppressClick = false
+            }
+        }
     }
 
     var body: some View {
@@ -90,7 +136,10 @@ private struct WarpCoreReactor: View {
                 let nodes = WarpOrbitLayout.crewNodes(groups: model.subagentsByParent)
                 // Time 0: each body's turn comes only from its own momentum, never a shared drift too.
                 let angles = spin.angles(for: nodes, at: timeline.date, reduceMotion: reduceMotion)
-                let layout = WarpOrbitLayout(nodes: nodes, size: geo.size, time: 0, extraAngles: angles)
+                let ringCount = WarpOrbitLayout.ringMembers(nodes: nodes).count
+                let layout = spin.remember(
+                    WarpOrbitLayout(nodes: nodes, size: geo.size, time: 0, extraAngles: angles),
+                    ringCount: ringCount)
                 let graph = model.warpOrbitGraph(now: timeline.date)
                 ZStack {
                     Canvas { context, size in
@@ -112,6 +161,12 @@ private struct WarpCoreReactor: View {
                 }
             }
         }
+        .coordinateSpace(name: "warpCore")
+        .simultaneousGesture(
+            DragGesture(minimumDistance: 3, coordinateSpace: .named("warpCore"))
+                .onChanged { value in self.dragChanged(value) }
+                .onEnded { _ in self.spin.dragEnded() }
+        )
         .focusable()
         .focused($graphFocused)
         .modifier(WarpGraphKeys { key in
@@ -140,6 +195,7 @@ private struct WarpCoreReactor: View {
         let hovered = picker.coreHovered
         let roster = "\(orbitalCount) \(orbitalCount == 1 ? "orbital" : "orbitals")"
         return Button {
+            guard !spin.suppressClick else { return }
             graphFocused = true
             WarpGraphActions.apply(graph.handle(.node(WarpOrbitGraph.pilotNodeID), selected: model.warpSelectedNodeID),
                                    model: model, picker: picker)
@@ -196,7 +252,6 @@ private struct WarpCoreReactor: View {
     }
 
     private func planet(_ body: WarpOrbitLayout.Body, graph: WarpOrbitGraph, layout: WarpOrbitLayout) -> some View {
-        let spacing = layout.spacing
         let agent = body.agent
         let nodeID = WarpOrbitGraph.nodeID(agent: agent.id)
         let node = graph.node(nodeID)
@@ -204,14 +259,15 @@ private struct WarpCoreReactor: View {
         let isChild = body.parent != nil
         // Browser and Social Media are side pilots: a pilot mark two thirds the main pilot's size.
         let sidePilot = body.sidePilot
-        let radius = sidePilot != nil ? layout.sidePilotRadius
-            : min(isChild ? 5 : 12, spacing * (isChild ? 0.23 : 0.32))
-        let hitRadius = sidePilot != nil ? radius + 4 : min(radius + 5, spacing * 0.48)
+        let radii = bodyRadii(body, layout: layout)
+        let radius = radii.radius
+        let hitRadius = radii.hit
         let parentName = body.parent?.name ?? model.pilotDescriptor?.displayName
         let failed = agent.status == .failed
         let border: Color = failed ? .red : .white.opacity(isChild || agent.target == "lumo" ? 0.65 : 0.25)
 
         return Button {
+            guard !spin.suppressClick else { return }
             graphFocused = true
             WarpGraphActions.apply(graph.handle(.node(nodeID), selected: model.warpSelectedNodeID),
                                    model: model, picker: picker)
@@ -324,6 +380,93 @@ private struct WarpCoreReactor: View {
 
     private func agentHelp(_ agent: Subagent, parent: String?) -> String {
         [agentSummary(agent, parent: parent), agent.currentTask].compactMap { $0 }.joined(separator: "\n")
+    }
+
+    /// Drawn radius and the circular hit disc. The drag hit-test uses the same disc as the button.
+    private func bodyRadii(_ body: WarpOrbitLayout.Body, layout: WarpOrbitLayout) -> (radius: CGFloat, hit: CGFloat) {
+        if body.sidePilot != nil {
+            let radius = layout.sidePilotRadius
+            return (radius, radius + 4)
+        }
+        let spacing = layout.spacing
+        let isChild = body.parent != nil
+        let radius = min(isChild ? 5 : 12, spacing * (isChild ? 0.23 : 0.32))
+        return (radius, min(radius + 5, spacing * 0.48))
+    }
+
+    /// The topmost body disc under the point. Ring strokes are not bodies, so they are not hits.
+    /// Later bodies are drawn above earlier ones; moons are last.
+    private func hitBody(_ point: CGPoint, layout: WarpOrbitLayout) -> WarpOrbitLayout.Body? {
+        for body in layout.bodies.reversed() {
+            let hit = bodyRadii(body, layout: layout).hit
+            if hypot(point.x - body.center.x, point.y - body.center.y) <= hit {
+                return body
+            }
+        }
+        return nil
+    }
+
+    /// The shared angle a disc turns: the pilot ring, or the moon group around its parent.
+    /// A side-pilot mark turns the moon ring around itself. The main pilot core is not a body.
+    private func dragTarget(for body: WarpOrbitLayout.Body, layout: WarpOrbitLayout) -> RingDrag.Target? {
+        if let parent = body.parent {
+            guard let origin = layout.bodies.first(where: { $0.id == parent.id })?.center else { return nil }
+            return .moon(WarpOrbitLayout.moonGroupKey(parentID: parent.id), origin)
+        }
+        if body.sidePilot != nil {
+            return .moon(WarpOrbitLayout.moonGroupKey(parentID: body.id), body.center)
+        }
+        guard body.ring >= 0, layout.rings.indices.contains(body.ring) else { return nil }
+        return .ring(body.ring, layout.rings[body.ring])
+    }
+
+    /// Parametric angle of a point on the ring the drag started on. Nil within 2 pt of the origin,
+    /// so a drag that begins on a side-pilot mark becomes stable once the pointer leaves the disc.
+    private func theta(_ point: CGPoint, around target: RingDrag.Target) -> Double? {
+        let origin: CGPoint
+        let rx: CGFloat
+        let ry: CGFloat
+        switch target {
+        case .ring(_, let bounds):
+            origin = CGPoint(x: bounds.midX, y: bounds.midY)
+            rx = bounds.width / 2
+            ry = bounds.height / 2
+        case .moon(_, let center):
+            origin = center
+            rx = 1
+            ry = 1
+        }
+        let dx = point.x - origin.x
+        let dy = point.y - origin.y
+        guard hypot(dx, dy) >= 2, rx > 0, ry > 0 else { return nil }
+        return atan2(Double(dy / ry), Double(dx / rx))
+    }
+
+    private func dragChanged(_ value: DragGesture.Value) {
+        if spin.drag == nil {
+            guard let layout = spin.latestLayout,
+                  let body = hitBody(value.startLocation, layout: layout),
+                  let target = dragTarget(for: body, layout: layout) else { return }
+            spin.drag = RingDrag(target: target)
+        }
+        guard var drag = spin.drag else { return }
+        drag.moved = true
+        spin.suppressClick = true
+        // Reduce Motion keeps every body on its even slot. A drag must not store an angle that
+        // would appear later, when motion is allowed again.
+        if !reduceMotion, let theta = theta(value.location, around: drag.target) {
+            if let last = drag.lastTheta {
+                let delta = atan2(sin(theta - last), cos(theta - last))
+                switch drag.target {
+                case .ring(let index, _):
+                    spin.add(toRing: index, delta: delta, ringCount: spin.latestRingCount)
+                case .moon(let key, _):
+                    spin.add(toMoonGroup: key, delta: delta)
+                }
+            }
+            drag.lastTheta = theta
+        }
+        spin.drag = drag
     }
 
     private func drawOrbits(_ context: GraphicsContext, size: CGSize, layout: WarpOrbitLayout) {
