@@ -754,6 +754,18 @@ public final class SubagentHub: @unchecked Sendable {
             case .failure(let failure):
                 outcome = .failure(failure)
             case .success(let setup):
+                var policy = setup.policy
+                let pageWorker: Bool
+                if case .orbital(let parentID) = agent.parentRef,
+                   let parent = store.get(id: parentID), let source = PageSource.standing(parent) {
+                    pageWorker = source != .socialMedia
+                } else {
+                    pageWorker = false
+                }
+                if pageWorker {
+                    // Shell and GitHub can also reach the network.
+                    policy.enabled.subtract([.useWeb, .runCommands, .githubAccess])
+                }
                 let folder = store.workFolder(id: agent.id)
                 try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
                 let current = store.get(id: agent.id) ?? agent
@@ -761,7 +773,7 @@ public final class SubagentHub: @unchecked Sendable {
                     outcome = executor.runSubagentTurn(task: accepted.task, caller: caller, policy: setup.policy,
                                                        workspace: folder, sessionID: current.sessionID)
                 } else {
-                    let fullAccess = agent.target == CodexDispatcher.seat && CodexFullAccess(root: root).load()
+                    let fullAccess = !pageWorker && agent.target == CodexDispatcher.seat && CodexFullAccess(root: root).load()
                     if agent.target == CodexDispatcher.seat {
                         do {
                             guard try store.recordCodexLaunch(id: agent.id, token: accepted.token, fullAccess: fullAccess) else {
@@ -779,7 +791,7 @@ public final class SubagentHub: @unchecked Sendable {
                     lock.withLock { monitors[agent.id] = monitor }
                     store.flightLog.update(id: accepted.token, status: .launched)
                     outcome = executor.runSubagentTurn(SubagentTurnRequest(
-                        role: setup.role, name: agent.path, task: accepted.task, policy: setup.policy, workspace: folder,
+                        role: setup.role, name: agent.path, task: accepted.task, policy: policy, workspace: folder,
                         sessionID: current.sessionID, cancellation: cancellation,
                         monitor: monitor, seat: agent.target, fullAccess: fullAccess
                     ))
@@ -792,7 +804,7 @@ public final class SubagentHub: @unchecked Sendable {
                     outcome = .failure(SubagentFailure(failure.message, word: .cancelled))
                 }
                 if case .success(var output) = outcome, store.isCurrent(id: agent.id, token: accepted.token) {
-                    applyOwnTags(&output, agent: agent, policy: setup.policy)
+                    applyOwnTags(&output, agent: agent, policy: policy)
                     outcome = .success(output)
                 }
             }
@@ -844,12 +856,8 @@ public final class SubagentHub: @unchecked Sendable {
                 return .failure(SubagentFailure("\(orbital.name) can no longer start suborbitals: the Sub-agents switch is off."))
             }
             guard targetPolicy.isEnabled(.subagents) else { return .failure(switchOff(agent.target)) }
-            var policy = Subagents.suborbitalPolicy(orbital: orbitalPolicy, target: targetPolicy)
-            if let source = PageSource.standing(orbital), source != .socialMedia {
-                // Shell and GitHub can also reach the network.
-                policy.enabled.subtract([.useWeb, .runCommands, .githubAccess])
-            }
-            return .success((policy, .suborbital(orbitalPath: orbital.path, orbitalKind: orbital.target)))
+            return .success((Subagents.suborbitalPolicy(orbital: orbitalPolicy, target: targetPolicy),
+                             .suborbital(orbitalPath: orbital.path, orbitalKind: orbital.target)))
         }
     }
 
