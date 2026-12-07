@@ -240,17 +240,32 @@ public enum PageAgent {
 
     // MARK: Crew task
 
-    /// The pilot-side message that hands a column draft to the source's standing orbital:
-    /// `[[subagent: Browser]]` (or `SocialMedia`, `Research`) with the draft under it.
-    /// `Subagents.parse` reads it as `.message`, so `SubagentHub.apply` gives the task to the
-    /// idle orbital `ensureStandingOrbital` created and launches it.
-    public static func crewMessage(_ text: String, source: PageSource) throws -> String {
+    /// Elects a worker from ready seats other than the standing orbital's seat.
+    public static func workerSeat(standingSeat: String, readySeats: [String],
+                                  usage: [String: AccountUsage]) -> String? {
+        PilotElection.select(current: nil, readySeats: readySeats.filter { $0 != standingSeat }, usage: usage)
+    }
+
+    /// Gives a column draft to the standing orbital as one pilot crew command.
+    public static func crewMessage(_ text: String, source: PageSource, workerSeat: String? = nil) throws -> String {
         let body = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !body.isEmpty else { throw MailboxError.emptyNote }
         let inner = Subagents.extract(from: body)
         guard inner.commands.isEmpty, inner.problems.isEmpty else { throw PageCrewError.nestedTag }
-        var lines = ["[[subagent: \(source.orbitalName)]]", body]
+        let standingTag = "[[subagent: \(source.orbitalName)]]"
+        guard source != .socialMedia else { return [standingTag, body].joined(separator: "\n") }
+        guard let workerSeat else { throw PageCrewError.noWorkerSeat(source) }
+        var lines = [
+            standingTag,
+            "Coordinate this task by starting one worker suborbital. End your first reply with the tag below without the fence, followed by the owner's task text after the Owner task label.",
+            "```",
+            "[[subagent: \(workerSeat) as \(source.orbitalName)Work]]",
+            "```",
+            "The worker returns text only. It must not touch the web view, post, or call the network.",
+            "When you are woken with the worker's result, relay its text and finish with your result word. Do not start another worker for this task.",
+        ]
         if source == .browser { lines.append(browserActionHint) }
+        lines += ["", "Owner task", body]
         return lines.joined(separator: "\n")
     }
 
@@ -258,8 +273,14 @@ public enum PageAgent {
     public enum PageCrewError: Error, LocalizedError, Equatable {
         /// The draft has its own `[[subagent:]]` or `[[close:]]` line, which would act as the pilot.
         case nestedTag
+        case noWorkerSeat(PageSource)
         public var errorDescription: String? {
-            "Remove the [[subagent:]] or [[close:]] line from the note, or put it inside a ``` block."
+            switch self {
+            case .nestedTag:
+                return "Remove the [[subagent:]] or [[close:]] line from the note, or put it inside a ``` block."
+            case .noWorkerSeat(let source):
+                return "No other ready seat is available for the \(source.title) worker."
+            }
         }
     }
 

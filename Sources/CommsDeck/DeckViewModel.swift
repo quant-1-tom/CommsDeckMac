@@ -1785,8 +1785,7 @@ final class DeckViewModel: ObservableObject {
     /// orbital can start its own suborbitals. Its task and answer show on the column thread.
     func sendPageNote(_ source: PageSource) {
         do {
-            let message = try PageAgent.crewMessage(pageDrafts[source] ?? "", source: source)
-            if let problem = givePageOrbital(source, message: message) {
+            if let problem = try givePageOrbital(source, draft: pageDrafts[source] ?? "") {
                 reportPage(source, problem, isError: true)
                 return
             }
@@ -1798,6 +1797,24 @@ final class DeckViewModel: ObservableObject {
         } catch {
             reportPage(source, error.localizedDescription, isError: true)
         }
+    }
+
+    private func givePageOrbital(_ source: PageSource, draft: String) throws -> String? {
+        let workerSeat: String?
+        if source == .socialMedia {
+            workerSeat = nil
+        } else {
+            let standingSeat = PageAgent.orbital(source, store: subagentHub.store)?.target ?? pageSeat(source)
+            guard let standingSeat else { return "No ready seat for \(source.title)." }
+            let tools = AgentToolStore(root: mailbox.root)
+            let executors = Set(subagentHub.registeredSeats)
+            let readyWorkers = readyPilotSeats.filter {
+                executors.contains($0) && tools.load(seat: $0).isEnabled(.subagents)
+            }
+            workerSeat = PageAgent.workerSeat(standingSeat: standingSeat, readySeats: readyWorkers, usage: accountUsage)
+        }
+        let message = try PageAgent.crewMessage(draft, source: source, workerSeat: workerSeat)
+        return givePageOrbital(source, message: message)
     }
 
     /// The one route from a page to its standing orbital: `SubagentHub.reply` as the active pilot,
