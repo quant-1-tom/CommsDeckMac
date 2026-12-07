@@ -95,9 +95,17 @@ struct ContentView: View {
                         onEnd: { model.endInspectorSplitterDrag() }
                     )
 
-                    DeliveryInspectorView(model: model)
-                        .frame(width: model.inspectorWidth)
-                        .frame(maxHeight: .infinity)
+                    // Browser and Social Media show their own lasting orbital; every other page keeps the inspector.
+                    Group {
+                        if let source = DeckViewModel.pageSource(for: model.selectedSection) {
+                            PageAgentColumnView(model: model, source: source)
+                                .id(source)
+                        } else {
+                            DeliveryInspectorView(model: model)
+                        }
+                    }
+                    .frame(width: model.inspectorWidth)
+                    .frame(maxHeight: .infinity)
                 }
             }
             .frame(width: proxy.size.width, height: proxy.size.height)

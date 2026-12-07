@@ -25,6 +25,13 @@ public enum DeliveryInspectorLayout {
         guard onComms, hasFocusedSeat else { return [.accountUsage] }
         return [.accountUsage, .seatState]
     }
+
+    /// The panels when Account Usage is limited to some pages: only Mission Control and Settings
+    /// show it. Other pages keep the inspector without it.
+    public static func panels(onComms: Bool, showsUsage: Bool, hasFocusedSeat: Bool) -> [InspectorPanel] {
+        let all = panels(onComms: onComms, hasFocusedSeat: hasFocusedSeat)
+        return showsUsage ? all : all.filter { $0 != .accountUsage }
+    }
 }
 
 public enum ComposerDestination {

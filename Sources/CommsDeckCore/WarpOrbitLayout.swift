@@ -2,6 +2,8 @@ import CoreGraphics
 import Foundation
 
 /// Concentric tracks around the pilot, with each child on a ring outside its parent.
+/// Ordinary orbitals share the inner rings; each standing page orbital (Browser, Social Media)
+/// sits alone on its own ring outside them.
 /// The first two rings share one pitch. Each ring after that steps farther out, so a
 /// larger crew still shows which body belongs to which parent.
 public struct WarpOrbitLayout {
@@ -31,8 +33,19 @@ public struct WarpOrbitLayout {
             }
         }
 
-        addTracks(nodes.map { ($0.agent, nil) })
-        addTracks(nodes.flatMap { node in node.children.map { ($0.agent, node.agent) } })
+        // Ordinary orbitals and their suborbitals share the inner rings.
+        let crew = nodes.filter { PageSource.standing($0.agent) == nil }
+        addTracks(crew.map { ($0.agent, nil) })
+        addTracks(crew.flatMap { node in node.children.map { ($0.agent, node.agent) } })
+
+        // Each standing page orbital then gets a ring of its own, in page-source order, with its
+        // suborbitals on the ring(s) just outside it.
+        let pages = nodes.compactMap { node in PageSource.standing(node.agent).map { (source: $0, node: node) } }
+            .sorted { ($0.source.order, $0.node.agent.id) < ($1.source.order, $1.node.agent.id) }
+        for page in pages {
+            tracks.append([(page.node.agent, nil)])
+            addTracks(page.node.children.map { ($0.agent, page.node.agent) })
+        }
 
         // Weights are the gap that reaches each ring, in units of the inner pitch.
         // Rings 0 and 1 stay on that pitch. Ring 2 and later each open by `outerRingGrowth`.

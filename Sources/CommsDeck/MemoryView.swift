@@ -11,6 +11,8 @@ struct MemoryView: View {
 
     private final class MemoryViewState: ObservableObject {
         @Published var snapshot = MemorySnapshot()
+        /// The lasting Browser and Social Media orbitals and their step-note files.
+        @Published var pageMemory: [PageOrbitalMemory] = []
         @Published var loaded = false
         @Published var query = ""
         @Published var orbital: String?
@@ -64,6 +66,10 @@ struct MemoryView: View {
                                 cards: grid.undated)
                     }
 
+                    heading("Page orbitals")
+                    pageOrbitalRows
+                        .padding(.horizontal, 12)
+
                     heading("Shared memory")
                     if state.snapshot.shared.isEmpty {
                         empty(state.loaded ? "No shared memory files." : "Loading shared memory…")
@@ -81,8 +87,10 @@ struct MemoryView: View {
             let root = root
             while !Task.isCancelled {
                 let latest = await Task.detached(priority: .utility) { MemorySnapshot.load(root: root) }.value
+                let pages = await Task.detached(priority: .utility) { PageAgent.memory(root: root) }.value
                 guard !Task.isCancelled else { return }
                 state.snapshot = latest
+                if pages != state.pageMemory { state.pageMemory = pages }
                 state.loaded = true
                 clearMissingFilters()
                 try? await Task.sleep(nanoseconds: 5_000_000_000)
@@ -310,6 +318,49 @@ struct MemoryView: View {
                 .help(modified.map { "\(name), modified \($0)" } ?? name)
                 .accessibilityLabel(Text(modified.map { "Shared memory \(name), modified \($0)" } ?? "Shared memory \(name)"))
                 .accessibilityHint(Text("Shows the raw file"))
+            }
+        }
+    }
+
+    /// One entry per page orbital, named for its source, with its seat and memory files.
+    private var pageOrbitalRows: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            ForEach(state.pageMemory) { page in
+                let shape = RoundedRectangle(cornerRadius: 6, style: .continuous)
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 8) {
+                        Text(page.source.title).font(.callout.weight(.semibold))
+                        Text(page.orbital.map { "Orbital \($0.name) · \(Seats.descriptor(for: $0.target).displayName)" }
+                             ?? "Not created yet: waiting for a ready seat")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    if page.documents.isEmpty {
+                        Text(page.orbital == nil ? "No memory yet." : "No step notes yet. They appear here once it works.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    ForEach(page.documents) { document in
+                        Button {
+                            state.selection = Selection(document: document, line: nil)
+                        } label: {
+                            Text(document.file.deletingLastPathComponent().deletingLastPathComponent().lastPathComponent
+                                 + "/" + document.file.lastPathComponent)
+                                .font(.caption.monospaced())
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                        }
+                        .buttonStyle(.link)
+                        .help(document.file.path)
+                    }
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(shape.fill(DeckTheme.cardBackground))
+                .overlay(shape.strokeBorder(DeckTheme.subtleBorder, lineWidth: 1))
+                .accessibilityElement(children: .contain)
+                .accessibilityLabel(Text("\(page.source.title) orbital memory"))
             }
         }
     }

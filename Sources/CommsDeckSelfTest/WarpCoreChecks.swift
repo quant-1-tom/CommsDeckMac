@@ -263,6 +263,49 @@ let warpCoreChecks: [Check] = [
                         "the seat's sub-agent has no tree parent, so it renders as a planet")
     },
 
+    Check(name: "warp core: each standing page orbital sits alone on its own ring outside the shared crew rings") {
+        func agent(_ id: String, name: String, parent: String = Seats.pilot, pinned: Bool = false) -> Subagent {
+            Subagent(id: id, parent: parent, target: "codex", name: name, status: .idle, sessionID: nil,
+                     replyTo: "owner", hops: 0, currentTask: nil, token: nil, created: 0, started: nil,
+                     path: name, pinned: pinned)
+        }
+        // SocialMedia is listed first to prove the order follows PageSource, not the input.
+        let social = agent("p2", name: "SocialMedia", pinned: true)
+        let browser = agent("p1", name: "Browser", pinned: true)
+        let audit = agent("o1", name: "Audit")
+        let review = agent("o2", name: "Review", pinned: true)
+        let lint = agent("s1", name: "Lint", parent: SubagentStore.parentValue(forOrbital: "o1"))
+        let fetch = agent("s2", name: "Fetch", parent: SubagentStore.parentValue(forOrbital: "p1"))
+        let nodes = WarpOrbitLayout.crewNodes(groups: [
+            Seats.pilot: [social, audit, browser, review],
+            SubagentStore.parentValue(forOrbital: "o1"): [lint],
+            SubagentStore.parentValue(forOrbital: "p1"): [fetch],
+        ])
+        let layout = WarpOrbitLayout(nodes: nodes, size: CGSize(width: 900, height: 600), time: 0)
+        func ring(_ id: String) throws -> Int {
+            try graphUnwrap(layout.bodies.first { $0.id == id }?.ring, "\(id) has a body")
+        }
+        func occupants(_ ring: Int) -> [String] { layout.bodies.filter { $0.ring == ring }.map(\.id).sorted() }
+        let (auditRing, reviewRing, lintRing) = (try ring("o1"), try ring("o2"), try ring("s1"))
+        let (browserRing, socialRing, fetchRing) = (try ring("p1"), try ring("p2"), try ring("s2"))
+        try expectEqual(auditRing, reviewRing, "ordinary orbitals still share an inner ring")
+        try expectEqual(occupants(auditRing), ["o1", "o2"], "the shared ring holds only ordinary orbitals")
+        try expect(browserRing != socialRing, "Browser and SocialMedia are on different rings")
+        try expectEqual(occupants(browserRing), ["p1"], "Browser's ring holds only Browser")
+        try expectEqual(occupants(socialRing), ["p2"], "SocialMedia's ring holds only SocialMedia")
+        let crewOuter = max(auditRing, lintRing)
+        try expect(browserRing > crewOuter && socialRing > crewOuter, "page rings sit outside the shared crew rings")
+        try expect(browserRing < socialRing, "page rings follow PageSource order")
+        try expectEqual(fetchRing, browserRing + 1, "a page orbital's suborbital is on the ring just outside it")
+        try expectEqual(occupants(fetchRing), ["s2"], "the page suborbital does not share a page orbital's ring")
+        try expectEqual(layout.rings.count, 5, "two crew rings, then Browser, its suborbital, SocialMedia")
+        // An unpinned orbital that happens to be called Browser is ordinary crew.
+        let plain = WarpOrbitLayout(nodes: [OrbitNode(agent: agent("x", name: "Browser"), children: []),
+                                            OrbitNode(agent: audit, children: [])],
+                                    size: CGSize(width: 900, height: 600), time: 0)
+        try expectEqual(Set(plain.bodies.map(\.ring)), [0], "an unpinned Browser shares the crew ring")
+    },
+
     Check(name: "warp core: multiple recipients produce one broadcast even if a recipient is offline") {
         let scene = WarpCoreScene(
             seats: [.init(id: "grok", presence: .idle, pendingCount: 0)],

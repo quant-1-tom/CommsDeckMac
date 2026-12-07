@@ -2,7 +2,8 @@
 //  DeliveryInspectorView.swift
 //  CommsDeck
 //
-//  Right-hand inspector column: Account Usage (refreshed on appear and every 5 minutes) and,
+//  Right-hand inspector column: Account Usage on Mission Control and Settings only (refreshed on
+//  appear and every 5 minutes) and,
 //  on Comms, the focused seat's presence controls. Per-note delivery receipts are shown by the
 //  note pills in the feed, not here.
 //
@@ -15,10 +16,11 @@ struct DeliveryInspectorView: View {
 
     @ObservedObject var model: DeckViewModel
 
-    /// Account usage everywhere; the seat diagnostic only on Comms.
+    /// Account usage only on Mission Control and Settings; the seat diagnostic only on Comms.
     private var panels: [InspectorPanel] {
         DeliveryInspectorLayout.panels(
             onComms: model.selectedSection == .comms,
+            showsUsage: DeckViewModel.showsAccountUsage(on: model.selectedSection),
             hasFocusedSeat: model.focusedSeatSnapshot != nil
         )
     }
@@ -27,16 +29,18 @@ struct DeliveryInspectorView: View {
         let panels = self.panels
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
-                AccountUsagePanel(model: model)
-                    .onAppear { model.refreshAccountUsage() }
-                    .task {
-                        // Every 5 minutes while the inspector is open.
-                        while !Task.isCancelled {
-                            try? await Task.sleep(nanoseconds: 300_000_000_000)
-                            guard !Task.isCancelled else { break }
-                            model.refreshAccountUsage()
+                if panels.contains(.accountUsage) {
+                    AccountUsagePanel(model: model)
+                        .onAppear { model.refreshAccountUsage() }
+                        .task {
+                            // Every 5 minutes while the inspector is open.
+                            while !Task.isCancelled {
+                                try? await Task.sleep(nanoseconds: 300_000_000_000)
+                                guard !Task.isCancelled else { break }
+                                model.refreshAccountUsage()
+                            }
                         }
-                    }
+                }
 
                 if panels.contains(.seatState), let seatSnapshot = model.focusedSeatSnapshot {
                     Divider().overlay(DeckTheme.subtleBorder)

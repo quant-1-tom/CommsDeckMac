@@ -1369,3 +1369,55 @@ extension Subagent {
         return .legacySeat(parent)
     }
 }
+
+// MARK: - Lasting page orbitals
+
+extension SubagentStore {
+
+    /// The open orbital called `name`, created idle and pinned if it is missing. Nothing is
+    /// launched: the orbital waits until the pilot gives it work through the usual crew path.
+    /// Pinning keeps it in the crew, so changing page or expiry never removes it; only an
+    /// explicit close does. Returns nil when the name is invalid or the orbital budget is full.
+    @discardableResult
+    public func ensureStandingOrbital(name: String, target: String, pilotSeat: String?,
+                                      now: Date = Date()) -> Subagent? {
+        Self.lock.lock(); defer { Self.lock.unlock() }
+        let siblings = open(parent: Self.pilotQueue)
+        if var existing = siblings.first(where: { $0.name.lowercased() == name.lowercased() }) {
+            if !existing.pinned {
+                existing.pinned = true
+                existing.eligibleSince = nil
+                write(existing)
+            }
+            return existing
+        }
+        guard Subagents.isValidName(name), siblings.count < budget.maxOrbitals else { return nil }
+        let agent = Subagent(
+            id: Mailbox.makeID(now: now), parent: Self.pilotQueue, target: target, name: name, status: .idle,
+            sessionID: nil, replyTo: Seats.owner, hops: 0, currentTask: nil, token: nil,
+            created: now.timeIntervalSince1970, started: nil, level: 1,
+            requestedBy: pilotSeat ?? Seats.owner, path: name, pinned: true
+        )
+        write(agent)
+        return agent
+    }
+
+    /// Moves an idle orbital to another seat. A working one keeps its seat until it finishes.
+    /// The conversation is seat-specific, so it starts fresh on the new seat.
+    @discardableResult
+    public func retarget(id: String, to target: String) -> Subagent? {
+        Self.lock.lock(); defer { Self.lock.unlock() }
+        guard let agent = get(id: id) else { return nil }
+        guard agent.target != target else { return agent }
+        guard agent.status != .working,
+              let data = try? JSONEncoder().encode(agent),
+              var object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+        object["target"] = target
+        object.removeValue(forKey: "sessionID")
+        guard let moved = try? JSONSerialization.data(withJSONObject: object),
+              let updated = try? JSONDecoder().decode(Subagent.self, from: moved),
+              updated.target == target else { return nil }
+        write(updated)
+        return updated
+    }
+}

@@ -1344,10 +1344,12 @@ final class DeckViewModel: ObservableObject {
         let notes = mailbox.timeline()
         let reports = mailbox.deliveryReports(for: notes)
 
-        entries = notes.compactMap { note in
+        // The page agent column keeps its own thread; its notes to its seat stay out of the feed.
+        entries = notes.filter(PageAgent.showsInMissionControl).compactMap { note in
             guard let report = reports[note.id] else { return nil }
             return TimelineEntry(note: note, report: report)
         }
+        reconcilePageOrbitals(timeline: notes, reports: reports)
 
         // Keep selection valid, defaulting to the newest note when the feed first populates.
         if selectedNoteID == nil || !entries.contains(where: { $0.id == selectedNoteID }) {
@@ -1576,6 +1578,128 @@ final class DeckViewModel: ObservableObject {
                 composerRecipients = [seatID]
             }
         }
+    }
+
+    // MARK: - Page Orbitals
+
+    /// Each source's lasting orbital (Browser, Social Media), read from the crew store.
+    @Published private(set) var pageOrbitals: [PageSource: Subagent] = [:]
+
+    /// Each source's own thread. Separate from `entries`, the Mission Control feed, and from
+    /// the other source.
+    @Published private(set) var pageThreads: [PageSource: [PageThreadItem]] = [:]
+
+    /// Delivery state for the mailbox notes on the page threads, by note id.
+    @Published private(set) var pageNoteDelivered: [String: Bool] = [:]
+
+    /// Each column's draft and last send result.
+    @Published var pageDrafts: [PageSource: String] = [:]
+    @Published private(set) var pageStatus: [PageSource: String] = [:]
+
+    /// The ready seats the owner may give a page orbital: the same list `PilotElection` uses.
+    var pageAgentSeatChoices: [String] { readyPilotSeats }
+
+    /// The source whose orbital replaces the inspector on `section`, if any.
+    static func pageSource(for section: DeckSection) -> PageSource? {
+        switch section {
+        case .browser: return .browser
+        case .socialMedia: return .socialMedia
+        default: return nil
+        }
+    }
+
+    /// Account Usage shows only on Mission Control and Settings.
+    static func showsAccountUsage(on section: DeckSection) -> Bool {
+        section == .comms || section == .settings
+    }
+
+    /// The seat a source's orbital uses, or would get if it is not created yet.
+    func pageSeat(_ source: PageSource) -> String? {
+        pageOrbitals[source]?.target ?? PageAgent.seat(
+            chosen: UserDefaults.standard.string(forKey: source.seatDefaultsKey),
+            readySeats: readyPilotSeats, activePilot: activePilotSeat, usage: accountUsage)
+    }
+
+    /// Lets the owner move a source's orbital to another ready seat. The choice persists.
+    func choosePageSeat(_ seat: String, for source: PageSource) {
+        UserDefaults.standard.set(seat, forKey: source.seatDefaultsKey)
+        if let orbital = pageOrbitals[source], orbital.target != seat {
+            if subagentHub.store.retarget(id: orbital.id, to: seat) == nil {
+                reportPage(source, "\(source.title) is working; its seat changes when it finishes.", isError: true)
+            }
+        }
+        refresh()
+    }
+
+    /// Creates any missing page orbital through the crew store (idle and pinned, so no turn starts
+    /// and changing page never removes it), applies a remembered seat once the orbital is idle,
+    /// and rebuilds both threads.
+    private func reconcilePageOrbitals(timeline: [Note], reports: [String: NoteDeliveryReport]) {
+        let store = subagentHub.store
+        var orbitals: [PageSource: Subagent] = [:]
+        var threads: [PageSource: [PageThreadItem]] = [:]
+        for source in PageSource.allCases {
+            var orbital = PageAgent.orbital(source, store: store)
+            if orbital == nil || orbital?.pinned == false,
+               let seat = orbital?.target ?? pageSeat(source) {
+                orbital = PageAgent.ensureOrbital(source, seat: seat, pilotSeat: activePilotSeat, store: store)
+            }
+            if let current = orbital, current.status != .working,
+               let chosen = UserDefaults.standard.string(forKey: source.seatDefaultsKey),
+               chosen != current.target, readyPilotSeats.contains(chosen) {
+                orbital = store.retarget(id: current.id, to: chosen) ?? current
+            }
+            if let orbital { orbitals[source] = orbital }
+            threads[source] = PageAgent.thread(timeline, for: source, orbital: orbital,
+                                               exchanges: orbital.map { store.transcript(id: $0.id) } ?? [])
+        }
+        if orbitals != pageOrbitals { pageOrbitals = orbitals }
+        if threads != pageThreads { pageThreads = threads }
+        let delivered = Dictionary(uniqueKeysWithValues: threads.values.joined().compactMap { item -> (String, Bool)? in
+            guard item.kind == .note, let report = reports[item.id] else { return nil }
+            return (item.id, report.isFullyDelivered)
+        })
+        if delivered != pageNoteDelivered { pageNoteDelivered = delivered }
+    }
+
+    /// Queues a source's draft to its orbital's seat, on that source's thread, through the
+    /// existing inbox. Starts nothing here.
+    func sendPageNote(_ source: PageSource) {
+        guard let seat = pageSeat(source) else {
+            reportPage(source, "No ready seat for \(source.title).", isError: true)
+            return
+        }
+        do {
+            try PageAgent.send(pageDrafts[source] ?? "", source: source, to: seat, mailbox: mailbox)
+            pageDrafts[source] = ""
+            reportPage(source, "Queued for \(Seats.descriptor(for: seat).displayName) on the \(source.title) thread.", isError: false)
+            refresh()
+        } catch {
+            reportPage(source, error.localizedDescription, isError: true)
+        }
+    }
+
+    /// Queues a source's draft to the pilot inbox, labelled with the source name, so it shows in
+    /// Mission Control.
+    func sendPageNoteToPilot(_ source: PageSource) {
+        guard activePilotSeat != nil else {
+            reportPage(source, "No active pilot to receive the note.", isError: true)
+            return
+        }
+        do {
+            try PageAgent.sendToPilot(pageDrafts[source] ?? "", source: source, seat: pageSeat(source), mailbox: mailbox)
+            pageDrafts[source] = ""
+            reportPage(source, "Queued for Pilot in Mission Control.", isError: false)
+            refresh()
+        } catch {
+            reportPage(source, error.localizedDescription, isError: true)
+        }
+    }
+
+    private func reportPage(_ source: PageSource, _ message: String, isError: Bool) {
+        pageStatus[source] = message
+        statusBanner = message
+        statusIsError = isError
     }
 
     /// Sends the composed message as `owner` and selects the newly created note in the inspector.
