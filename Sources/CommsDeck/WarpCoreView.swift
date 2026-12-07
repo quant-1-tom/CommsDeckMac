@@ -57,22 +57,45 @@ private struct WarpCoreReactor: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @StateObject private var hover = OrbitHover()
+    @StateObject private var spin = OrbitSpin()
     @FocusState private var graphFocused: Bool
 
     private final class OrbitHover: ObservableObject {
         @Published var bodyID: String?
     }
 
-    private var pilotWorking: Bool {
-        model.activePilotSeat.map { model.workingSeats.contains($0) } ?? false
+    /// One `OrbitMomentum` per agent id, advanced once per timeline frame. Not published:
+    /// the timeline already redraws every frame, and this only feeds that redraw.
+    private final class OrbitSpin: ObservableObject {
+        private var momenta: [String: OrbitMomentum] = [:]
+        private var lastFrame: Date?
+
+        /// Each body's extra angle for this frame. With Reduce Motion nothing advances and every
+        /// body sits on its even slot.
+        func angles(for nodes: [OrbitNode], at date: Date, reduceMotion: Bool) -> [String: Double] {
+            guard !reduceMotion else {
+                lastFrame = nil
+                return [:]
+            }
+            var statuses: [String: Subagent.Status] = [:]
+            for node in nodes {
+                statuses[node.agent.id] = node.agent.status
+                for child in node.children { statuses[child.agent.id] = child.agent.status }
+            }
+            let dt = lastFrame.map { date.timeIntervalSince($0) } ?? 0
+            lastFrame = date
+            OrbitMomentum.advance(&momenta, statuses: statuses, by: dt)
+            return momenta.mapValues(\.angle)
+        }
     }
 
     var body: some View {
         GeometryReader { geo in
             TimelineView(.animation(minimumInterval: 1.0 / 30, paused: reduceMotion)) { timeline in
-                let time = reduceMotion ? 0 : timeline.date.timeIntervalSinceReferenceDate
                 let nodes = WarpOrbitLayout.crewNodes(groups: model.subagentsByParent)
-                let layout = WarpOrbitLayout(nodes: nodes, size: geo.size, time: time)
+                // Time 0: each body's turn comes only from its own momentum, never a shared drift too.
+                let angles = spin.angles(for: nodes, at: timeline.date, reduceMotion: reduceMotion)
+                let layout = WarpOrbitLayout(nodes: nodes, size: geo.size, time: 0, extraAngles: angles)
                 let graph = model.warpOrbitGraph(now: timeline.date)
                 ZStack {
                     Canvas { context, size in
@@ -80,9 +103,9 @@ private struct WarpCoreReactor: View {
                     }
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
-                    core(layout, graph: graph, orbitalCount: nodes.count, time: time)
+                    core(layout, graph: graph, orbitalCount: nodes.count)
                     ForEach(layout.bodies) { body in
-                        planet(body, graph: graph, spacing: layout.spacing, time: time)
+                        planet(body, graph: graph, spacing: layout.spacing)
                     }
                     Color.clear
                         .frame(width: 1, height: 1)
@@ -112,7 +135,7 @@ private struct WarpCoreReactor: View {
         }
     }
 
-    private func core(_ layout: WarpOrbitLayout, graph: WarpOrbitGraph, orbitalCount: Int, time: TimeInterval) -> some View {
+    private func core(_ layout: WarpOrbitLayout, graph: WarpOrbitGraph, orbitalCount: Int) -> some View {
         let node = graph.node(WarpOrbitGraph.pilotNodeID)
         let selected = model.warpSelectedNodeID == WarpOrbitGraph.pilotNodeID
         let pilot = model.pilotDescriptor
@@ -128,8 +151,6 @@ private struct WarpCoreReactor: View {
         } label: {
             ZStack {
                 if let pilot {
-                    ripples(color, radius: radius, reach: min(12, layout.spacing * 0.45),
-                            time: time, working: pilotWorking)
                     Circle().fill(color.opacity(hovered ? 1 : 0.82))
                         .frame(width: radius * 2, height: radius * 2)
                     Image(systemName: pilot.symbolName)
@@ -179,12 +200,11 @@ private struct WarpCoreReactor: View {
         )
     }
 
-    private func planet(_ body: WarpOrbitLayout.Body, graph: WarpOrbitGraph, spacing: CGFloat, time: TimeInterval) -> some View {
+    private func planet(_ body: WarpOrbitLayout.Body, graph: WarpOrbitGraph, spacing: CGFloat) -> some View {
         let agent = body.agent
         let nodeID = WarpOrbitGraph.nodeID(agent: agent.id)
         let node = graph.node(nodeID)
         let selected = model.warpSelectedNodeID == nodeID
-        let color = DeckTheme.seatColor(agent.target)
         let isChild = body.parent != nil
         let radius = min(isChild ? 5 : 12, spacing * (isChild ? 0.23 : 0.32))
         let hitRadius = min(radius + 5, spacing * 0.48)
@@ -198,8 +218,6 @@ private struct WarpCoreReactor: View {
                                    model: model, picker: picker)
         } label: {
             ZStack {
-                ripples(color, radius: radius, reach: min(10, spacing * 0.42),
-                        time: time, working: agent.status == .working)
                 if isChild {
                     Diamond().fill(fill(for: agent))
                         .overlay { Diamond().stroke(border, lineWidth: 0.75) }
@@ -289,25 +307,6 @@ private struct WarpCoreReactor: View {
 
     private func agentHelp(_ agent: Subagent, parent: String?) -> String {
         [agentSummary(agent, parent: parent), agent.currentTask].compactMap { $0 }.joined(separator: "\n")
-    }
-
-    private func ripples(_ color: Color, radius: CGFloat, reach: CGFloat,
-                         time: TimeInterval, working: Bool) -> some View {
-        ZStack {
-            if reduceMotion {
-                Circle().strokeBorder(color.opacity(working ? 0.75 : 0.28), lineWidth: 1)
-                    .frame(width: 2 * (radius + 2), height: 2 * (radius + 2))
-            } else {
-                ForEach(0..<2) { index in
-                    let progress = (time / 1.6 + Double(index) * 0.5).truncatingRemainder(dividingBy: 1)
-                    let diameter = 2 * (radius + 1 + reach * progress)
-                    Circle().strokeBorder(color.opacity((working ? 0.8 : 0.32) * (1 - progress)), lineWidth: 1)
-                        .frame(width: diameter, height: diameter)
-                }
-            }
-        }
-        .allowsHitTesting(false)
-        .accessibilityHidden(true)
     }
 
     private func drawOrbits(_ context: GraphicsContext, size: CGSize, layout: WarpOrbitLayout) {

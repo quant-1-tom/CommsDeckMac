@@ -123,7 +123,7 @@ The core stays purple, because it is the reactor. The pilot is shown as a jewel 
 - **Label:** under the core, at `center.y + coreRadius + 14·scale`. It is hidden when the strip is shorter than 160 pt, where the header pill carries the name instead.
 - **Pilot working:**
   - The halo pulses (`0.08 × sin(t·4.2)`). The body and disc stay still, which keeps the icon readable.
-  - The expanding ring is drawn in the pilot's accent, on a 1.4 s period.
+  - No expanding ring: the ripple pulse is gone from the pilot (and from every orbital). Work shows through the orbitals' spin instead (§2a).
   - With Reduce Motion, there is no pulse. The halo stays at 0.7, and three static 2 pt dots sit after the label.
 
 ---
@@ -136,7 +136,13 @@ Use **one shared orbit**, replacing the current eccentric per-planet orbits. The
 - `ry = diameter × 0.34`
 - `rx = min(width × 0.40, ry × 1.9)`
 
-Slots are spaced evenly at `-π/2 + 2π·i/n`. The ring turns as a whole at **0.035 rad/s**, about one turn every 3 minutes, so hover and click targets don't drift away from the cursor. The orbit path is stroked at white 0.06, 1 pt.
+Slots are spaced evenly at `-π/2 + 2π·i/n`. Each body then turns around the pilot by its own extra angle on top of its slot, integrated from an `OrbitMomentum` kept per agent id:
+- **Floor:** 0.035 rad/s, about one turn every 3 minutes. A new body starts here, and idle or failed bodies drift at it.
+- **Spin-up:** while the agent is working, its speed rises at 0.0025 rad/s² up to a **cap of 0.55 rad/s**, so the longer it works the faster it circles.
+- **Spin-down:** while idle or failed, its speed decays at 0.008 rad/s² back to the floor, never below it.
+- Each frame's step is clamped to 0.1 s. The angle moves by the new speed × that step. There is no shared ring rotation on top of it, so bodies never drift twice. State for a body that leaves is dropped.
+- Suborbitals follow the same rule. Rings and slots are assigned as before.
+- With Reduce Motion, nothing advances and every body sits on its even slot. The orbit path is stroked at white 0.06, 1 pt.
 
 ```
 n=1          n=2              n=3              n=5
@@ -175,7 +181,7 @@ n=1          n=2              n=3              n=5
 
 | State | Body | Extra | Reduce Motion |
 |---|---|---|---|
-| **Working** | accent at 1.0 | An expanding ring from `+6` to `+18·scale`, opacity 1→0, every 1.4 s. Plus a **3-dot arc**: three 2 pt dots on an arc at `radius + 5` above the body, using `ThinkingDots.wave` with the same 0.9 rad phase step. | No ring. The dots are still at 1.0. |
+| **Working** | accent at 1.0 | Spins up around the pilot (§2a). The expanding ripple pulse is gone. Plus a **3-dot arc**: three 2 pt dots on an arc at `radius + 5` above the body, using `ThinkingDots.wave` with the same 0.9 rad phase step. | On its even slot, no spin. The dots are still at 1.0. |
 | **Idle** | accent at 0.55 | Brightness drifts ±0.05 over 4 s | Flat 0.55 |
 | **Failed** | accent at 0.35, lerped 50% toward grey | A 1.5 pt red ring at 0.85 and an `xmark` badge (7 pt red disc) at the upper right (45°). **One** shake when the state changes: x offset `3·sin(t·40)·(1 − t/0.35)` over 0.35 s. | No shake |
 
@@ -201,7 +207,7 @@ n=1          n=2              n=3              n=5
   - Radius `r_sub = orbitalRadius + 9·scale`.
   - The ring is stroked in the **parent's** accent at 0.25, 0.75 pt.
   - Suborbitals are spaced evenly at `2π·j/m + phase_i`.
-- **Rotation:** 0.5 rad/s, about one turn every 12 s, so a suborbital can actually be clicked.
+- **Rotation:** the same momentum rule as orbitals (§2a): 0.035 rad/s floor, spinning up toward 0.55 rad/s while working and decaying back while idle or failed.
 - **Phase offset:** each orbital's mini-system starts at `phase_i = i × 0.7` rad, so the diamonds of neighbouring orbitals don't line up.
 
 **Readability with 5 orbitals × 5 suborbitals:**

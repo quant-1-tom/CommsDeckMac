@@ -20,7 +20,11 @@ public struct WarpOrbitLayout {
     public let bodies: [Body]
     public let spacing: CGFloat
 
-    public init(nodes: [OrbitNode], size: CGSize, time: TimeInterval) {
+    /// `time` turns every ring together at the floor drift (`time × 0.035`); the geometry checks
+    /// use it. The live view passes `time: 0` and gives each body its own integrated angle in
+    /// `extraAngles` (keyed by agent id, from `OrbitMomentum`), added on top of its even slot,
+    /// so the shared drift is never applied on top of an integrated angle.
+    public init(nodes: [OrbitNode], size: CGSize, time: TimeInterval, extraAngles: [String: Double] = [:]) {
         let center = CGPoint(x: size.width / 2, y: size.height / 2)
         var tracks: [[(agent: Subagent, parent: Subagent?)]] = []
         func addTracks(_ agents: [(agent: Subagent, parent: Subagent?)]) {
@@ -69,6 +73,7 @@ public struct WarpOrbitLayout {
             let (agents, bounds) = track
             return agents.enumerated().map { index, entry in
                 let angle = -.pi / 2 + rotation + Double(ring) * 0.23 + 2 * .pi * Double(index) / Double(agents.count)
+                    + (extraAngles[entry.agent.id] ?? 0)
                 return Body(agent: entry.agent, parent: entry.parent, ring: ring,
                             center: CGPoint(x: center.x + bounds.width / 2 * cos(angle),
                                             y: center.y + bounds.height / 2 * sin(angle)))
@@ -110,5 +115,50 @@ public struct WarpOrbitLayout {
             weight *= outerRingGrowth
         }
         return weight
+    }
+}
+
+/// How fast one Warp Core body turns around the pilot. Working spins it up toward `cap`;
+/// idle or failed lets it decay back to the `floor` drift, never below it.
+public struct OrbitMomentum: Equatable, Sendable {
+    /// Today's slow drift, in rad/s. A new body starts here.
+    public static let floor: Double = 0.035
+    /// The fastest a body turns, in rad/s.
+    public static let cap: Double = 0.55
+    /// Spin-up while working, in rad/s².
+    public static let acceleration: Double = 0.0025
+    /// Spin-down while idle or failed, in rad/s².
+    public static let deceleration: Double = 0.008
+    /// Longest step one frame may take, in seconds (a stalled frame does not jump the body).
+    public static let maxStep: TimeInterval = 0.1
+
+    public private(set) var speed: Double
+    /// Extra angle accumulated so far, in radians, kept within one turn.
+    public private(set) var angle: Double
+
+    public init(speed: Double = OrbitMomentum.floor, angle: Double = 0) {
+        self.speed = min(max(speed, Self.floor), Self.cap)
+        self.angle = angle
+    }
+
+    /// Advances by `dt` seconds (clamped to `0...maxStep`): the speed changes first, then the
+    /// angle moves by the new speed times the clamped step.
+    public mutating func advance(by dt: TimeInterval, status: Subagent.Status) {
+        let step = min(max(dt, 0), Self.maxStep)
+        switch status {
+        case .working: speed = min(Self.cap, speed + Self.acceleration * step)
+        case .idle, .failed: speed = max(Self.floor, speed - Self.deceleration * step)
+        }
+        angle = (angle + speed * step).truncatingRemainder(dividingBy: 2 * .pi)
+    }
+
+    /// Advances one momentum per agent: new agents start at the floor, agents that left are
+    /// dropped, and every remaining one takes the same step.
+    public static func advance(_ momenta: inout [String: OrbitMomentum],
+                               statuses: [String: Subagent.Status], by dt: TimeInterval) {
+        momenta = momenta.filter { statuses[$0.key] != nil }
+        for (id, status) in statuses {
+            momenta[id, default: OrbitMomentum()].advance(by: dt, status: status)
+        }
     }
 }

@@ -306,6 +306,86 @@ let warpCoreChecks: [Check] = [
         try expectEqual(Set(plain.bodies.map(\.ring)), [0], "an unpinned Browser shares the crew ring")
     },
 
+    Check(name: "warp core: a working orbital spins up toward the cap") {
+        var momentum = OrbitMomentum()
+        try expectEqual(momentum.speed, OrbitMomentum.floor, "a new body starts at the floor drift")
+        try expectEqual(OrbitMomentum.floor, 0.035, "floor is today's drift")
+        try expectEqual(OrbitMomentum.cap, 0.55, "cap is 0.55 rad/s")
+        momentum.advance(by: 0.1, status: .working)
+        try expect(abs(momentum.speed - (0.035 + 0.0025 * 0.1)) < 1e-12, "working accelerates at 0.0025 rad/s²")
+        var previous = momentum.speed
+        for _ in 0..<100 {
+            momentum.advance(by: 0.1, status: .working)
+            try expect(momentum.speed > previous, "speed keeps rising while working")
+            previous = momentum.speed
+        }
+        for _ in 0..<3_000 { momentum.advance(by: 0.1, status: .working) }
+        try expectEqual(momentum.speed, OrbitMomentum.cap, "long work reaches the cap and stops there")
+        momentum.advance(by: 0.1, status: .working)
+        try expectEqual(momentum.speed, OrbitMomentum.cap, "never above the cap")
+    },
+
+    Check(name: "warp core: idle or failed orbitals decay to the floor and not under it") {
+        for status in [Subagent.Status.idle, .failed] {
+            var momentum = OrbitMomentum(speed: 0.3)
+            momentum.advance(by: 0.1, status: status)
+            try expect(abs(momentum.speed - (0.3 - 0.008 * 0.1)) < 1e-12, "\(status): decays at 0.008 rad/s²")
+            for _ in 0..<5_000 { momentum.advance(by: 0.1, status: status) }
+            try expectEqual(momentum.speed, OrbitMomentum.floor, "\(status): settles at the floor")
+            momentum.advance(by: 0.1, status: status)
+            try expectEqual(momentum.speed, OrbitMomentum.floor, "\(status): never under the floor")
+        }
+    },
+
+    Check(name: "warp core: orbit angle advances by speed times the clamped step") {
+        var idle = OrbitMomentum()
+        idle.advance(by: 0.05, status: .idle)
+        try expect(abs(idle.angle - 0.035 * 0.05) < 1e-12, "angle moves by speed × dt")
+        var stalled = OrbitMomentum()
+        stalled.advance(by: 5, status: .idle)
+        try expect(abs(stalled.angle - 0.035 * 0.1) < 1e-12, "a long frame is clamped to 0.1 s")
+        var working = OrbitMomentum(speed: 0.2, angle: 1)
+        working.advance(by: 3, status: .working)
+        let speed = 0.2 + 0.0025 * 0.1
+        try expect(abs(working.speed - speed) < 1e-12, "speed also uses the clamped step")
+        try expect(abs(working.angle - (1 + speed * 0.1)) < 1e-12, "angle uses the new speed × the clamped step")
+        var backwards = OrbitMomentum()
+        backwards.advance(by: -1, status: .working)
+        try expectEqual(backwards, OrbitMomentum(), "a negative step does nothing")
+
+        var book: [String: OrbitMomentum] = ["gone": OrbitMomentum(speed: 0.4)]
+        OrbitMomentum.advance(&book, statuses: ["a": .working, "b": .idle], by: 0.1)
+        try expectEqual(Set(book.keys), ["a", "b"], "bodies that leave are dropped and new ones are added")
+        try expect(abs((book["b"]?.speed ?? 0) - OrbitMomentum.floor) < 1e-12, "a new body starts at the floor")
+        try expect((book["a"]?.speed ?? 0) > OrbitMomentum.floor, "suborbitals and orbitals share the rule")
+    },
+
+    Check(name: "warp core: a larger extra angle moves a body ahead of its ring sibling") {
+        let nodes = [OrbitNode(agent: try layoutAgent("A"), children: []),
+                     OrbitNode(agent: try layoutAgent("B"), children: [])]
+        let size = CGSize(width: 720, height: 240)
+        let still = WarpOrbitLayout(nodes: nodes, size: size, time: 0)
+        let empty = WarpOrbitLayout(nodes: nodes, size: size, time: 0, extraAngles: [:])
+        try expectEqual(still.bodies.map(\.center), empty.bodies.map(\.center), "no extra angle keeps the even slots")
+        let spun = WarpOrbitLayout(nodes: nodes, size: size, time: 0, extraAngles: ["A": 0.4, "B": 0.1])
+        func phase(_ layout: WarpOrbitLayout, _ id: String) throws -> Double {
+            let body = try graphUnwrap(layout.bodies.first { $0.id == id }, "\(id) has a body")
+            let bounds = layout.rings[body.ring]
+            return atan2(Double((body.center.y - bounds.midY) / (bounds.height / 2)),
+                         Double((body.center.x - bounds.midX) / (bounds.width / 2)))
+        }
+        func turned(_ id: String) throws -> Double {
+            var delta = try phase(spun, id) - phase(still, id)
+            while delta < 0 { delta += 2 * .pi }
+            return delta
+        }
+        try expectEqual(spun.bodies.map(\.ring), still.bodies.map(\.ring), "extra angle never changes the ring")
+        let (turnA, turnB) = (try turned("A"), try turned("B"))
+        try expect(abs(turnA - 0.4) < 1e-9, "A turns by its own extra angle")
+        try expect(abs(turnB - 0.1) < 1e-9, "B turns by its own extra angle")
+        try expect(turnA > turnB, "the faster body moves ahead of its sibling")
+    },
+
     Check(name: "warp core: multiple recipients produce one broadcast even if a recipient is offline") {
         let scene = WarpCoreScene(
             seats: [.init(id: "grok", presence: .idle, pendingCount: 0)],
