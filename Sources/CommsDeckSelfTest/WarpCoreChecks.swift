@@ -319,13 +319,13 @@ let warpCoreChecks: [Check] = [
                         "the seat's sub-agent has no tree parent, so it renders as a planet")
     },
 
-    Check(name: "warp core: each standing page orbital sits alone on its own ring outside the shared crew rings") {
+    Check(name: "warp core: Browser and Social Media are fixed side pilots; Research keeps its own outer ring") {
         func agent(_ id: String, name: String, parent: String = Seats.pilot, pinned: Bool = false) -> Subagent {
             Subagent(id: id, parent: parent, target: "codex", name: name, status: .idle, sessionID: nil,
                      replyTo: "owner", hops: 0, currentTask: nil, token: nil, created: 0, started: nil,
                      path: name, pinned: pinned)
         }
-        // Research and SocialMedia are listed first to prove the order follows PageSource, not the input.
+        // Research and SocialMedia are listed first to prove the sides follow PageSource, not the input.
         let research = agent("p3", name: "Research", pinned: true)
         let social = agent("p2", name: "SocialMedia", pinned: true)
         let browser = agent("p1", name: "Browser", pinned: true)
@@ -333,40 +333,93 @@ let warpCoreChecks: [Check] = [
         let review = agent("o2", name: "Review", pinned: true)
         let lint = agent("s1", name: "Lint", parent: SubagentStore.parentValue(forOrbital: "o1"))
         let fetch = agent("s2", name: "Fetch", parent: SubagentStore.parentValue(forOrbital: "p1"))
+        let post = agent("s4", name: "Post", parent: SubagentStore.parentValue(forOrbital: "p2"))
         let nodes = WarpOrbitLayout.crewNodes(groups: [
             Seats.pilot: [research, social, audit, browser, review],
             SubagentStore.parentValue(forOrbital: "o1"): [lint],
             SubagentStore.parentValue(forOrbital: "p1"): [fetch],
+            SubagentStore.parentValue(forOrbital: "p2"): [post],
         ])
-        let layout = WarpOrbitLayout(nodes: nodes, size: CGSize(width: 900, height: 600), time: 0)
-        func ring(_ id: String) throws -> Int {
-            try graphUnwrap(layout.bodies.first { $0.id == id }?.ring, "\(id) has a body")
+        for size in [CGSize(width: 900, height: 600), CGSize(width: 720, height: 240), CGSize(width: 320, height: 84)] {
+            for time in [0.0, 40.0] {
+                let layout = WarpOrbitLayout(nodes: nodes, size: size, time: time,
+                                             extraAngles: ["p1": 1.1, "p2": 2.3, "o1": 0.7,
+                                                           WarpOrbitLayout.moonGroupKey(parentID: "p1"): 0.9])
+                func body(_ id: String) throws -> WarpOrbitLayout.Body {
+                    try graphUnwrap(layout.bodies.first { $0.id == id }, "\(id) has a body")
+                }
+                func occupants(_ ring: Int) -> [String] {
+                    layout.bodies.filter { $0.ring == ring && $0.parent == nil }.map(\.id).sorted()
+                }
+                let label = "\(Int(size.width))x\(Int(size.height)) t\(Int(time))"
+                let (browserBody, socialBody) = (try body("p1"), try body("p2"))
+                let (auditBody, reviewBody, researchBody) = (try body("o1"), try body("o2"), try body("p3"))
+                try expectEqual(browserBody.sidePilot, .browser, "\(label): Browser is a side pilot")
+                try expectEqual(socialBody.sidePilot, .socialMedia, "\(label): SocialMedia is a side pilot")
+                try expectEqual(researchBody.sidePilot, nil, "\(label): Research is not a side pilot")
+                try expectEqual(auditBody.sidePilot, nil, "\(label): an ordinary orbital is not a side pilot")
+                try expectEqual(browserBody.ring, WarpOrbitLayout.sidePilotRing, "\(label): Browser is on no pilot ring")
+                try expectEqual(socialBody.ring, WarpOrbitLayout.sidePilotRing, "\(label): SocialMedia is on no pilot ring")
+                // Fixed left and right of the main pilot, level with it, mirrored, inside the canvas.
+                try expectEqual(browserBody.center.y, layout.center.y, "\(label): Browser is level with the pilot")
+                try expectEqual(socialBody.center.y, layout.center.y, "\(label): SocialMedia is level with the pilot")
+                try expect(browserBody.center.x < layout.center.x, "\(label): Browser is left of the pilot")
+                try expect(socialBody.center.x > layout.center.x, "\(label): SocialMedia is right of the pilot")
+                try expect(abs((layout.center.x - browserBody.center.x) - (socialBody.center.x - layout.center.x)) < 0.0001,
+                           "\(label): the side pilots mirror each other")
+                for side in [browserBody, socialBody] {
+                    let r = layout.sidePilotRadius
+                    try expect(CGRect(origin: .zero, size: size).insetBy(dx: r, dy: r).contains(side.center),
+                               "\(label): \(side.id) fits inside the canvas")
+                    try expect(!side.drawsLink, "\(label): \(side.id) draws no line to the main pilot")
+                }
+                try expect(abs(layout.pilotRadius - min(20, layout.spacing * 0.48)) < 0.0001,
+                           "\(label): the main pilot keeps its size")
+                try expect(abs(layout.sidePilotRadius - layout.pilotRadius * 2 / 3) < 0.0001,
+                           "\(label): a side pilot is two thirds of the main pilot")
+                // Ordinary orbitals and Research stay on the main pilot's rings.
+                try expectEqual(auditBody.ring, reviewBody.ring, "\(label): ordinary orbitals still share an inner ring")
+                try expectEqual(occupants(auditBody.ring), ["o1", "o2"], "\(label): the shared ring holds only ordinary orbitals")
+                try expectEqual(occupants(researchBody.ring), ["p3"], "\(label): Research's ring holds only Research")
+                try expect(researchBody.ring > auditBody.ring, "\(label): Research's ring sits outside the crew rings")
+                try expectEqual(layout.rings.count, 2, "\(label): one crew ring, then Research; the side pilots add none")
+                for ringBody in [auditBody, reviewBody, researchBody] {
+                    let bounds = layout.rings[ringBody.ring]
+                    let x = (ringBody.center.x - bounds.midX) / (bounds.width / 2)
+                    let y = (ringBody.center.y - bounds.midY) / (bounds.height / 2)
+                    try expect(abs(x * x + y * y - 1) < 0.0001, "\(label): \(ringBody.id) stays on its pilot ring")
+                }
+                try expect(auditBody.drawsLink && !researchBody.drawsLink,
+                           "\(label): ordinary orbitals link to the pilot, Research does not")
+                // Suborbitals circle their own parent and link to it.
+                for (childID, parentBody) in [("s1", auditBody), ("s2", browserBody), ("s4", socialBody)] {
+                    let child = try body(childID)
+                    try expectEqual(child.parent?.id, parentBody.id, "\(label): \(childID) hangs off \(parentBody.id)")
+                    try expect(child.drawsLink, "\(label): \(childID) links to \(parentBody.id)")
+                    try expectEqual(child.ring, parentBody.ring, "\(label): \(childID) travels with its parent")
+                    try expectEqual(child.sidePilot, nil, "\(label): a suborbital is never a side pilot")
+                    let distance = hypot(child.center.x - parentBody.center.x, child.center.y - parentBody.center.y)
+                    try expect(abs(distance - layout.moonRadius) < 0.0001, "\(label): \(childID) circles its parent")
+                }
+            }
         }
-        func occupants(_ ring: Int) -> [String] {
-            layout.bodies.filter { $0.ring == ring && $0.parent == nil }.map(\.id).sorted()
+        // The side pilots stay put while extra angles and time change; their moons keep turning.
+        let size = CGSize(width: 900, height: 600)
+        let a = WarpOrbitLayout(nodes: nodes, size: size, time: 0)
+        let b = WarpOrbitLayout(nodes: nodes, size: size, time: 30,
+                                extraAngles: ["p1": 2, "p2": 1, WarpOrbitLayout.moonGroupKey(parentID: "p1"): 1.3])
+        for id in ["p1", "p2"] {
+            try expectEqual(a.bodies.first { $0.id == id }?.center, b.bodies.first { $0.id == id }?.center,
+                            "\(id) is fixed beside the pilot")
         }
-        let (auditRing, reviewRing, lintRing) = (try ring("o1"), try ring("o2"), try ring("s1"))
-        let (browserRing, socialRing, fetchRing) = (try ring("p1"), try ring("p2"), try ring("s2"))
-        let researchRing = try ring("p3")
-        try expectEqual(auditRing, reviewRing, "ordinary orbitals still share an inner ring")
-        try expectEqual(occupants(auditRing), ["o1", "o2"], "the shared ring holds only ordinary orbitals")
-        try expect(browserRing != socialRing, "Browser and SocialMedia are on different rings")
-        try expectEqual(occupants(browserRing), ["p1"], "Browser's ring holds only Browser")
-        try expectEqual(occupants(socialRing), ["p2"], "SocialMedia's ring holds only SocialMedia")
-        try expectEqual(occupants(researchRing), ["p3"], "Research's ring holds only Research")
-        let crewOuter = auditRing
-        try expect(browserRing > crewOuter && socialRing > crewOuter, "page rings sit outside the shared crew rings")
-        try expect(browserRing < socialRing, "page rings follow PageSource order")
-        try expect(socialRing < researchRing, "Research is appended after the Browser then Social Media rings")
-        try expectEqual(lintRing, auditRing, "a crew suborbital travels with its parent, not on a ring of its own")
-        try expectEqual(fetchRing, browserRing, "a page orbital's suborbital travels with its page orbital")
-        try expectEqual(layout.rings.count, 4, "one crew ring, then Browser, then SocialMedia, then Research")
-        try expectEqual([browserRing, socialRing, researchRing], [1, 2, 3], "Browser and SocialMedia keep rings 1 and 2")
+        try expect(a.bodies.first { $0.id == "s2" }?.center != b.bodies.first { $0.id == "s2" }?.center,
+                   "Browser's suborbital keeps circling it")
         // An unpinned orbital that happens to be called Browser is ordinary crew.
         let plain = WarpOrbitLayout(nodes: [OrbitNode(agent: agent("x", name: "Browser"), children: []),
                                             OrbitNode(agent: audit, children: [])],
-                                    size: CGSize(width: 900, height: 600), time: 0)
+                                    size: size, time: 0)
         try expectEqual(Set(plain.bodies.map(\.ring)), [0], "an unpinned Browser shares the crew ring")
+        try expect(plain.bodies.allSatisfy { $0.sidePilot == nil }, "an unpinned Browser is not a side pilot")
     },
 
     Check(name: "warp core: standing page orbitals draw no line to the pilot, their suborbitals still link to them") {
@@ -472,6 +525,56 @@ let warpCoreChecks: [Check] = [
         try expect((book["a"]?.speed ?? 0) > 0, "suborbitals and orbitals share the rule")
     },
 
+    Check(name: "warp core: a ring turns at its members' average speed; moons at their children's average") {
+        func agent(_ id: String, name: String? = nil, parent: String = Seats.pilot,
+                   status: Subagent.Status, pinned: Bool = false) -> Subagent {
+            Subagent(id: id, parent: parent, target: "codex", name: name ?? id, status: status, sessionID: nil,
+                     replyTo: "owner", hops: 0, currentTask: nil, token: nil, created: 0, started: nil,
+                     path: name ?? id, pinned: pinned)
+        }
+        func nodes(_ fast: Subagent.Status, _ slow: Subagent.Status) -> [OrbitNode] {
+            WarpOrbitLayout.crewNodes(groups: [
+                Seats.pilot: [agent("A", status: fast), agent("B", status: slow),
+                              agent("R", name: "Research", status: .working, pinned: true),
+                              agent("W", name: "Browser", status: .working, pinned: true)],
+                SubagentStore.parentValue(forOrbital: "A"): [
+                    agent("m1", parent: SubagentStore.parentValue(forOrbital: "A"), status: fast),
+                    agent("m2", parent: SubagentStore.parentValue(forOrbital: "A"), status: slow),
+                ],
+            ])
+        }
+        try expectEqual(WarpOrbitLayout.ringMembers(nodes: nodes(.idle, .idle)), [["A", "B"], ["R"]],
+                        "A and B share ring 0, Research rides alone, the Browser side pilot joins no ring")
+        var spin = RingSpin()
+        let moonKey = WarpOrbitLayout.moonGroupKey(parentID: "A")
+        // A spins up for 20 s while B rests; then both work for 10 s, so their speeds differ.
+        for _ in 0..<200 { _ = spin.advance(nodes: nodes(.working, .idle), by: 0.1) }
+        for _ in 0..<100 { _ = spin.advance(nodes: nodes(.working, .working), by: 0.1) }
+        for (dt, fast, slow) in [(0.05, Subagent.Status.working, Subagent.Status.idle), (5, .working, .working), (0.1, .idle, .working)] {
+            let before = spin.advance(nodes: nodes(fast, slow), by: 0)
+            let extra = spin.advance(nodes: nodes(fast, slow), by: dt)
+            func speed(_ id: String) -> Double { spin.momenta[id]?.speed ?? -1 }
+            let step = min(dt, 0.1)
+            try expect(speed("A") != speed("B"), "A and B keep their own, different speeds")
+            try expectEqual(extra["A"], extra["B"], "both orbitals on one ring get the same extra angle")
+            let ringTurn = (extra["A"] ?? 0) - (before["A"] ?? 0)
+            try expect(abs(ringTurn - (speed("A") + speed("B")) / 2 * step) < 1e-12,
+                       "dt \(dt): the ring step is the average speed × the clamped step")
+            let researchTurn = (extra["R"] ?? 0) - (before["R"] ?? 0)
+            try expect(abs(researchTurn - speed("R") * step) < 1e-12, "a ring of one keeps its own speed")
+            try expect(speed("R") > 0, "Research has spun up")
+            let moonTurn = (extra[moonKey] ?? 0) - (before[moonKey] ?? 0)
+            try expect(abs(moonTurn - (speed("m1") + speed("m2")) / 2 * step) < 1e-12,
+                       "dt \(dt): the moon group turns at its children's average speed")
+            try expect(speed("m1") != speed("m2"), "the children keep their own speeds")
+            try expectEqual(extra["W"], nil, "a side pilot gets no extra angle")
+            try expect(speed("W") > 0, "a side pilot still keeps its own speed")
+        }
+        try expect(abs(OrbitMomentum.sharedStep(speeds: [0.2, 0.4], by: 0.05) - 0.3 * 0.05) < 1e-12, "mean speed × dt")
+        try expect(abs(OrbitMomentum.sharedStep(speeds: [0.2, 0.4], by: 3) - 0.3 * 0.1) < 1e-12, "the step is clamped")
+        try expect(abs(OrbitMomentum.sharedStep(speeds: [0.7], by: 0.1) - 0.7 * 0.1) < 1e-12, "a lone body turns at its own speed")
+    },
+
     Check(name: "warp core: Reduce Motion does not advance the spin") {
         let root = URL(fileURLWithPath: FileManager.default.currentDirectoryPath, isDirectory: true)
         guard let view = try? String(contentsOf: root.appendingPathComponent("Sources/CommsDeck/WarpCoreView.swift"),
@@ -479,7 +582,7 @@ let warpCoreChecks: [Check] = [
             throw CheckFailure(message: "cannot read WarpCoreView.swift; run the self-checks from the package root")
         }
         guard let guardRange = view.range(of: "guard !reduceMotion else {"),
-              let advanceRange = view.range(of: "OrbitMomentum.advance(&momenta") else {
+              let advanceRange = view.range(of: "ringSpin.advance(") else {
             throw CheckFailure(message: "OrbitSpin guards Reduce Motion before advancing momentum")
         }
         try expect(guardRange.lowerBound < advanceRange.lowerBound, "the Reduce Motion guard runs before any advance")

@@ -169,6 +169,9 @@ final class DeckViewModel: ObservableObject {
     @Published var socialMedia = SocialMediaStore.sample()
     /// Research Mode's query and results, kept here so they survive leaving the page.
     let research = ResearchPageModel()
+    /// The Browser page and its one web view, kept here so the page, address and back/forward
+    /// list survive leaving the sidebar. Its data store stays non-persistent; nothing survives quit.
+    let browser = BrowserPage()
 
     /// Whether the left sidebar is visible.
     @Published var isSidebarVisible: Bool = true

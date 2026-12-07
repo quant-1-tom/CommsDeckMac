@@ -81,19 +81,88 @@ final class BrowserPage: NSObject, ObservableObject, WKNavigationDelegate {
     }
 }
 
-/// Hosts the page's WKWebView in SwiftUI.
+/// The AppKit container for the page's one WKWebView.
+/// WebKit tends to paint blank when its view leaves the window or is attached at a zero frame.
+/// So the host only takes the web view once it is itself in a window, sizes it from its real
+/// bounds on every layout, and when it is torn down (another sidebar section is shown) parks the
+/// same web view, hidden, in the window's content view so it never leaves the window. Nothing
+/// here calls load: the page, history and scroll position stay as they were.
+final class BrowserWebHost: NSView {
+    let webView: WKWebView
+
+    init(webView: WKWebView) {
+        self.webView = webView
+        super.init(frame: .zero)
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    private var hostsWebView: Bool { webView.superview === self }
+
+    /// Moves the web view in once this host is in a window. `addSubview` moves it straight from
+    /// the parking spot, so it stays in the same window the whole time.
+    func claim() {
+        guard window != nil else { return }
+        if !hostsWebView { addSubview(webView) }
+        webView.autoresizingMask = [.width, .height]
+        if bounds.width > 0, bounds.height > 0 { webView.frame = bounds }
+        webView.isHidden = false
+        needsLayout = true
+    }
+
+    /// Keeps the web view in the window, hidden, while Browser is not the shown section.
+    /// Its last frame is kept, so it never shrinks to zero.
+    func park() {
+        guard hostsWebView, let parking = window?.contentView, parking !== self else { return }
+        webView.isHidden = true
+        webView.autoresizingMask = []
+        parking.addSubview(webView, positioned: .below, relativeTo: nil)
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        claim()
+    }
+
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        // Fallback when SwiftUI removes the host without dismantling it first.
+        if newWindow == nil { park() }
+        super.viewWillMove(toWindow: newWindow)
+    }
+
+    override func layout() {
+        super.layout()
+        if hostsWebView, bounds.width > 0, bounds.height > 0, webView.frame != bounds {
+            webView.frame = bounds
+        }
+    }
+}
+
+/// Hosts the page's one WKWebView in SwiftUI.
+/// The web view lives on `DeckViewModel.browser`, so each new host gets a fresh `BrowserWebHost`
+/// and the same web view is moved into it once that host is in the window.
 struct BrowserWebView: NSViewRepresentable {
     let page: BrowserPage
 
-    func makeNSView(context: Context) -> WKWebView { page.webView }
-    func updateNSView(_ nsView: WKWebView, context: Context) {}
+    func makeNSView(context: Context) -> BrowserWebHost {
+        BrowserWebHost(webView: page.webView)
+    }
+
+    func updateNSView(_ nsView: BrowserWebHost, context: Context) {
+        if page.webView.superview !== nsView { nsView.claim() }
+    }
+
+    static func dismantleNSView(_ nsView: BrowserWebHost, coordinator: ()) {
+        nsView.park()
+    }
 }
 
 /// Center view for the Browser source.
 struct BrowserView: View {
 
     @ObservedObject var model: DeckViewModel
-    @StateObject private var page = BrowserPage()
+    /// Owned by `DeckViewModel.browser` for the life of the app, so leaving the sidebar keeps the page.
+    @ObservedObject var page: BrowserPage
     @FocusState private var isAddressFocused: Bool
 
     var body: some View {

@@ -56,7 +56,7 @@ struct SecondarySurfaceCenterView: View {
             if section == .memory {
                 MemoryView(root: model.memoryRoot)
             } else if section == .browser {
-                BrowserView(model: model)
+                BrowserView(model: model, page: model.browser)
             } else if section == .socialMedia {
                 SocialMediaView(model: model)
             } else if section == .research {

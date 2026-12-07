@@ -111,7 +111,7 @@ let socialMediaChecks: [Check] = [
         }
     },
 
-    Check(name: "social: Accounts queues the helper command to Pilot on the existing note route, starting nothing") {
+    Check(name: "social: Accounts gives the helper command to the SocialMedia orbital; Pilot's note route is unchanged") {
         let store = SocialMediaStore.sample()
         guard let manager = store.manager(for: "@Quantshell"), let account = store.accounts.first else {
             throw CheckFailure(message: "no @Quantshell manager")
@@ -126,8 +126,8 @@ let socialMediaChecks: [Check] = [
         let view = try socialSource("Sources/CommsDeck/SocialMediaView.swift")
         try expect(view.contains("model.queueSocialHelperRequest("), "Accounts has no helper request action")
         let model = try socialSource("Sources/CommsDeck/DeckViewModel.swift")
-        try expect(model.contains("func queueSocialHelperRequest(") && model.contains("manager.helperRequest("),
-                   "the view model does not build the request from helperRequest")
+        try expect(model.contains("func queueSocialHelperRequest(") && model.contains("manager.orbitalHelperTask("),
+                   "the view model does not build the SocialMedia task from orbitalHelperTask")
         try expect(model.contains("try mailbox.send(from: Seats.owner, to: Seats.pilot, text: text)"),
                    "the pilot note route changed")
         try expectEqual(model.components(separatedBy: "mailbox.send(from: Seats.owner, to: Seats.pilot").count - 1, 1,

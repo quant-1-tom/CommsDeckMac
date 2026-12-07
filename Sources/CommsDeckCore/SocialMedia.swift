@@ -161,6 +161,19 @@ public struct SocialManager: Identifiable, Equatable, Codable, Sendable {
         "[[subagent: \(kind.rawValue) as \(helperName(for: job))]]\n" + helperTask(job: job, account: account, brief: brief)
     }
 
+    /// The task the standing SocialMedia orbital gets from Accounts: start the helper as its own
+    /// suborbital with `helperTag`, then answer with only the helper's text. Nothing is posted.
+    public func orbitalHelperTask(kind: SocialHelperKind, job: SocialHelperJob, account: SocialAccount, brief: String) -> String {
+        [
+            "Helper request from Social Media \u{00B7} Accounts for \(identity): start one \(kind.displayName) helper as your suborbital.",
+            "It drafts only. Nothing is posted to \(account.provider.rawValue). End this reply with the lines in this block, without the ``` fence, to start it:",
+            "```",
+            helperTag(kind: kind, job: job, account: account, brief: brief),
+            "```",
+            "When you are woken with its result, answer with only the \(job == .draftPost ? "post" : "strategy note") text, then your result word.",
+        ].joined(separator: "\n")
+    }
+
     /// The owner → pilot note that Accounts queues: a draft request asking the pilot to start one
     /// helper with `helperTag`. Queuing it starts nothing; the pilot decides whether to send the tag.
     public func helperRequest(kind: SocialHelperKind, job: SocialHelperJob, account: SocialAccount, brief: String) -> String {

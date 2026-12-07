@@ -238,6 +238,79 @@ public enum PageAgent {
                                 text: pilotNoteText(text, source: source, seat: seat))
     }
 
+    // MARK: Crew task
+
+    /// The pilot-side message that hands a column draft to the source's standing orbital:
+    /// `[[subagent: Browser]]` (or `SocialMedia`, `Research`) with the draft under it.
+    /// `Subagents.parse` reads it as `.message`, so `SubagentHub.apply` gives the task to the
+    /// idle orbital `ensureStandingOrbital` created and launches it.
+    public static func crewMessage(_ text: String, source: PageSource) throws -> String {
+        let body = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !body.isEmpty else { throw MailboxError.emptyNote }
+        let inner = Subagents.extract(from: body)
+        guard inner.commands.isEmpty, inner.problems.isEmpty else { throw PageCrewError.nestedTag }
+        var lines = ["[[subagent: \(source.orbitalName)]]", body]
+        if source == .browser { lines.append(browserActionHint) }
+        return lines.joined(separator: "\n")
+    }
+
+    /// Why a column draft could not go to the standing orbital.
+    public enum PageCrewError: Error, LocalizedError, Equatable {
+        /// The draft has its own `[[subagent:]]` or `[[close:]]` line, which would act as the pilot.
+        case nestedTag
+        public var errorDescription: String? {
+            "Remove the [[subagent:]] or [[close:]] line from the note, or put it inside a ``` block."
+        }
+    }
+
+    /// Tells the Browser orbital how its answer can move the owner's page.
+    public static let browserActionHint = "To move the owner's Browser page, make the line before your result word "
+        + "one web address, or one of: back, forward, reload. You cannot drive the page yourself."
+
+    /// What the Browser orbital's answer asks the app to do with the page the owner already has.
+    public enum BrowserAction: Equatable, Sendable {
+        case load(URL)
+        case back
+        case forward
+        case reload
+    }
+
+    /// Reads the last meaningful line of a Browser orbital's answer (skipping the result word
+    /// and Comms Deck notices). A web address with a dotted host or `localhost` loads it;
+    /// `back`, `forward`, `reload` match the page's buttons. Anything else moves nothing.
+    public static func browserAction(from result: String) -> BrowserAction? {
+        guard let line = answerLines(result).last else { return nil }
+        let trimmed = line.trimmingCharacters(in: CharacterSet(charactersIn: "`<>*\"' .!"))
+        switch trimmed.lowercased() {
+        case "back", "go back": return .back
+        case "forward", "go forward": return .forward
+        case "reload", "refresh": return .reload
+        default: break
+        }
+        guard let url = BrowserAddress.url(from: trimmed), let host = url.host?.lowercased(),
+              host.contains(".") || host == "localhost" else { return nil }
+        return .load(url)
+    }
+
+    /// An orbital's answer without its result word line and Comms Deck notices, for landing as text.
+    public static func answerText(_ result: String) -> String {
+        answerLines(result).joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static func answerLines(_ result: String) -> [String] {
+        var lines = result.components(separatedBy: .newlines)
+        while let last = lines.last {
+            let text = last.trimmingCharacters(in: .whitespaces)
+            if text.isEmpty || (text.hasPrefix("[Comms Deck:") && text.hasSuffix("]"))
+                || ResultWord(rawValue: text.trimmingCharacters(in: CharacterSet.letters.inverted)) != nil {
+                lines.removeLast()
+            } else {
+                break
+            }
+        }
+        return lines
+    }
+
     // MARK: Memory
 
     /// Each source's orbital and its step-note files, for the Memory page.

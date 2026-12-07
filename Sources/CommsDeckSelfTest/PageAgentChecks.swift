@@ -203,7 +203,122 @@ let pageAgentChecks: [Check] = [
         }
         try expectEqual(placements, 1, "Account Usage is placed only in the gated inspector")
     },
+
+    Check(name: "side pilots: a column note is a pilot crew message to the standing Browser or SocialMedia orbital") {
+        let browser = try PageAgent.crewMessage("  Find the release notes ", source: .browser)
+        try expect(browser.hasPrefix("[[subagent: Browser]]\nFind the release notes"), "Browser crew message")
+        let social = try PageAgent.crewMessage("Plan the week", source: .socialMedia)
+        try expectEqual(social, "[[subagent: SocialMedia]]\nPlan the week", "SocialMedia crew message")
+        for (text, name) in [(browser, "Browser"), (social, "SocialMedia")] {
+            let commands = Subagents.extract(from: text).commands
+            try expectEqual(commands.count, 1, "one command for \(name)")
+            guard case .message(let parsed, _, let task)? = commands.first else {
+                throw CheckFailure(message: "\(name) is not a follow-up message")
+            }
+            try expectEqual(parsed, name, "names the standing orbital")
+            try expect(task != nil, "\(name) carries the draft as its task")
+        }
+        try expectThrowsAny { _ = try PageAgent.crewMessage("   ", source: .browser) }
+        try expectThrowsAny { _ = try PageAgent.crewMessage("x\n[[subagent: codex as Rogue]]\ny", source: .browser) }
+        let model = try pageAgentSource("Sources/CommsDeck/DeckViewModel.swift")
+        try expect(model.contains("let message = try PageAgent.crewMessage(pageDrafts[source] ?? \"\", source: source)"),
+                   "sendPageNote does not build the crew message")
+        try expect(model.contains("SubagentHub.reply(message, hub: subagentHub, caller: .pilot(seat: pilotSeat), callerPolicy: policy)"),
+                   "the page route does not reply as the pilot")
+        try expect(!model.contains("try PageAgent.send(pageDrafts"), "sendPageNote still only mails the seat")
+    },
+
+    Check(name: "side pilots: the standing Browser orbital takes the column task and its answer moves the page") {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("comms-deck-side-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        try sidePilotTools(root: root, seats: ["grok", "claude"])
+        let hub = SubagentHub(root: root, schedule: { $0() })
+        let seat = ScriptedSeat(seat: "claude") { _, _ in "Opened the docs.\nhttps://example.com/docs\nPASSED" }
+        hub.register(seat)
+        let orbital = try expectSome(PageAgent.ensureOrbital(.browser, seat: "claude", pilotSeat: "grok", store: hub.store), "Browser")
+        let reply = SubagentHub.reply(try PageAgent.crewMessage("Open the docs", source: .browser), hub: hub,
+                                      caller: .pilot(seat: "grok"), callerPolicy: AgentToolStore(root: root).load(seat: "grok"))
+        try expectEqual(reply, "", "the hub accepted the task without a notice")
+        try expectEqual(hub.store.orbitals().map(\.id), [orbital.id], "no new orbital: the standing one took it")
+        let transcript = hub.store.transcript(id: orbital.id)
+        try expectEqual(transcript.count, 1, "one exchange on the Browser thread")
+        try expect(transcript[0].task.contains("Open the docs"), "the task is the column draft")
+        try expectEqual(PageAgent.browserAction(from: transcript[0].result), .load(URL(string: "https://example.com/docs")!), "loads the URL")
+        try expectEqual(PageAgent.browserAction(from: "Done.\nback\nPASSED"), .back, "back")
+        try expectEqual(PageAgent.browserAction(from: "forward\n\n[Comms Deck: x]\nPASSED"), .forward, "forward")
+        try expectEqual(PageAgent.browserAction(from: "`reload`"), .reload, "reload")
+        try expectEqual(PageAgent.browserAction(from: "I read it all.\nPASSED"), nil, "prose moves nothing")
+        try expectEqual(PageAgent.browserAction(from: "javascript:alert(1)"), nil, "no script URLs")
+        let model = try pageAgentSource("Sources/CommsDeck/DeckViewModel.swift")
+        for call in ["applyBrowserResult(orbital: orbitals[.browser]", "case .load(let url): browser.load(url.absoluteString)",
+                     "case .back: browser.goBack()", "case .forward: browser.goForward()", "case .reload: browser.reload()"] {
+            try expect(model.contains(call), "the model does not \(call)")
+        }
+    },
+
+    Check(name: "side pilots: a Social Media helper is a suborbital of SocialMedia and its answer lands as a draft") {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("comms-deck-side-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        try sidePilotTools(root: root, seats: ["grok", "claude", "codex"])
+        let store = SocialMediaStore.sample()
+        guard let manager = store.manager(for: "@Quantshell"), let account = store.accounts.first else {
+            throw CheckFailure(message: "no @Quantshell manager")
+        }
+        let task = manager.orbitalHelperTask(kind: .codex, job: .draftPost, account: account, brief: "December recap")
+        let tag = manager.helperTag(kind: .codex, job: .draftPost, account: account, brief: "December recap")
+        let message = try PageAgent.crewMessage(task, source: .socialMedia)
+        try expectEqual(Subagents.extract(from: message).commands.count, 1, "the fenced helper tag does not start a pilot orbital")
+        let hub = SubagentHub(root: root, schedule: { $0() })
+        hub.register(ScriptedSeat(seat: "claude") { _, count in count == 1 ? tag : "Our December recap is live.\nPASSED" })
+        hub.register(ScriptedSeat(seat: "codex") { _, _ in "Our December recap is live.\nPASSED" })
+        let social = try expectSome(PageAgent.ensureOrbital(.socialMedia, seat: "claude", pilotSeat: "grok", store: hub.store), "SocialMedia")
+        _ = SubagentHub.reply(message, hub: hub, caller: .pilot(seat: "grok"),
+                              callerPolicy: AgentToolStore(root: root).load(seat: "grok"))
+        try expectEqual(hub.store.orbitals().map(\.id), [social.id], "the helper took no orbital slot")
+        let helper = try expectSome(hub.store.all().first { $0.name == manager.helperName(for: .draftPost) }, "helper started")
+        try expectEqual(helper.parent, SubagentStore.parentValue(forOrbital: social.id), "the helper is SocialMedia's suborbital")
+        let transcript = hub.store.transcript(id: social.id)
+        try expectEqual(transcript.map { $0.kind ?? .final }, [.interim, .final], "interim, then woken with the helper's result")
+        try expectEqual(PageAgent.answerText(transcript[1].result), "Our December recap is live.", "the answer text lands without the result word")
+        let model = try pageAgentSource("Sources/CommsDeck/DeckViewModel.swift")
+        for call in ["manager.orbitalHelperTask(kind: kind, job: job, account: account, brief: brief)",
+                     "givePageOrbital(.socialMedia, message: message)", "socialMedia.addHelperDraft(accountID: pending.accountID",
+                     "socialMedia.addStrategyNote(identity: pending.identity"] {
+            try expect(model.contains(call), "the model is missing \(call)")
+        }
+        for banned in ["publish(", "URLSession"] {
+            try expect(!model.contains(banned), "the model contains \(banned)")
+        }
+    },
 ]
+
+/// Sub-agents on for each seat, so the pilot and the orbital may give work.
+private func sidePilotTools(root: URL, seats: [String]) throws {
+    var on = AgentToolPolicy.allOff
+    on.set(AgentCapability.subagents, to: true)
+    for seat in seats { try AgentToolStore(root: root).save(on, seat: seat) }
+}
+
+/// Answers each turn with a scripted reply: (task, turn number from 1).
+private final class ScriptedSeat: SubagentExecutor, @unchecked Sendable {
+    let seatID: String
+    private let lock = NSLock()
+    private var count = 0
+    private let answer: (String, Int) -> String
+
+    init(seat: String, answer: @escaping (String, Int) -> String) {
+        seatID = seat
+        self.answer = answer
+    }
+
+    func runSubagentTurn(task: String, caller: String, policy: AgentToolPolicy, workspace: URL,
+                         sessionID: String?) -> Result<SubagentTurnOutput, SubagentFailure> {
+        let turn: Int = lock.withLock { count += 1; return count }
+        return .success(SubagentTurnOutput(text: answer(task, turn), sessionID: "s-\(turn)"))
+    }
+}
 
 private func expectSome<T>(_ value: T?, _ message: String) throws -> T {
     guard let value else { throw CheckFailure(message: "\(message): was nil") }

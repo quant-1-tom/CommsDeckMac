@@ -42,7 +42,7 @@ let browserChecks: [Check] = [
 
     Check(name: "browser: the center view hosts a web view with address, back, forward and reload") {
         let center = try browserSource("Sources/CommsDeck/SecondarySurfaceViews.swift")
-        try expect(center.contains("section == .browser") && center.contains("BrowserView(model: model)"),
+        try expect(center.contains("section == .browser") && center.contains("BrowserView(model: model, page: model.browser)"),
                    "the center view does not show BrowserView for Browser")
         let view = try browserSource("Sources/CommsDeck/BrowserView.swift")
         for part in ["import WebKit", "WKWebView(frame:", "NSViewRepresentable", "BrowserWebView(page: page)",
@@ -50,6 +50,54 @@ let browserChecks: [Check] = [
                      "BrowserAddress.url(from:"] {
             try expect(view.contains(part), "BrowserView is missing \(part)")
         }
+    },
+
+    Check(name: "browser: the page lives on the view model, so it survives leaving the sidebar without a reload") {
+        let model = try browserSource("Sources/CommsDeck/DeckViewModel.swift")
+        try expect(model.contains("let browser = BrowserPage()"), "DeckViewModel does not own the Browser page")
+        let view = try browserSource("Sources/CommsDeck/BrowserView.swift")
+        try expect(!view.contains("@StateObject"), "BrowserView still owns state that is lost when it leaves")
+        try expect(view.components(separatedBy: "BrowserPage()").count == 1,
+                   "BrowserView constructs a BrowserPage, so leaving the sidebar would lose the page")
+        try expect(view.contains("@ObservedObject var page: BrowserPage"), "BrowserView does not take the page from the model")
+        try expect(view.contains("websiteDataStore = .nonPersistent()"), "Browser data store must stay non-persistent")
+        guard let host = view.range(of: "struct BrowserWebView"),
+              let viewStart = view.range(of: "struct BrowserView") else {
+            throw CheckFailure(message: "BrowserWebView or BrowserView is missing")
+        }
+        let hostAndView = view[host.lowerBound...]
+        try expect(!hostAndView.contains("load(URLRequest"),
+                   "hosting or showing the Browser loads a page")
+        try expect(!view[viewStart.lowerBound...].contains(".onAppear { page."), "returning to Browser touches the page")
+        try expect(hostAndView.contains("page.webView.superview !== nsView"),
+                   "the same web view is not moved into the new host")
+    },
+
+    Check(name: "browser: the web view stays in the window and is sized from the host's real bounds, so it does not go blank") {
+        let view = try browserSource("Sources/CommsDeck/BrowserView.swift")
+        guard let hostStart = view.range(of: "final class BrowserWebHost"),
+              let hostEnd = view.range(of: "struct BrowserWebView") else {
+            throw CheckFailure(message: "BrowserWebHost is missing")
+        }
+        let host = view[hostStart.lowerBound..<hostEnd.lowerBound]
+        let representable = view[hostEnd.lowerBound...]
+        try expect(!representable.contains("NSView(frame: .zero)") && !view.contains("webView.frame = container.bounds"),
+                   "the web view is still attached at a zero frame before the host has bounds")
+        try expect(representable.contains("BrowserWebHost(webView: page.webView)"), "the representable does not use BrowserWebHost")
+        try expect(host.contains("override func viewDidMoveToWindow()") && host.contains("guard window != nil else { return }"),
+                   "the host takes the web view before it is in a window")
+        try expect(host.contains("override func layout()") && host.contains("webView.frame = bounds"),
+                   "the web view is not sized from the host's bounds on layout")
+        try expect(host.contains("bounds.width > 0, bounds.height > 0"), "a zero-size host can still shrink the web view")
+        try expect(representable.contains("static func dismantleNSView") && representable.contains("nsView.park()"),
+                   "leaving Browser does not park the web view")
+        try expect(host.contains("override func viewWillMove(toWindow") && host.contains("if newWindow == nil { park() }"),
+                   "the web view can still leave the window with its host")
+        try expect(host.contains("window?.contentView") && host.contains("webView.isHidden = true")
+                   && host.contains("webView.isHidden = false"),
+                   "the parked web view is not kept hidden in the window and shown again")
+        try expect(!host.contains("removeFromSuperview()"), "moving the web view detaches it from the window first")
+        try expect(!host.contains("load(") && !host.contains("reload("), "moving the web view loads the page")
     },
 
     Check(name: "browser: opening it and ⌘L (only while Browser is selected) focus the address field") {

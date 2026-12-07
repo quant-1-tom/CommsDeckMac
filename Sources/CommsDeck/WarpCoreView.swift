@@ -64,34 +64,23 @@ private struct WarpCoreReactor: View {
         @Published var bodyID: String?
     }
 
-    /// One `OrbitMomentum` per agent id, advanced once per timeline frame. Not published:
-    /// the timeline already redraws every frame, and this only feeds that redraw.
+    /// One `RingSpin` (each body's own speed, one shared angle per ring and moon group),
+    /// advanced once per timeline frame. Not published: the timeline already redraws every
+    /// frame, and this only feeds that redraw.
     private final class OrbitSpin: ObservableObject {
-        private var momenta: [String: OrbitMomentum] = [:]
+        private var ringSpin = RingSpin()
         private var lastFrame: Date?
 
-        /// Each body's extra angle for this frame. With Reduce Motion nothing advances and every
-        /// body sits on its even slot.
+        /// Each body's extra angle for this frame: bodies on one ring share the angle their
+        /// mean speed gives. With Reduce Motion nothing advances and every body sits on its even slot.
         func angles(for nodes: [OrbitNode], at date: Date, reduceMotion: Bool) -> [String: Double] {
             guard !reduceMotion else {
                 lastFrame = nil
                 return [:]
             }
-            var statuses: [String: Subagent.Status] = [:]
-            for node in nodes {
-                statuses[node.agent.id] = node.agent.status
-                for child in node.children { statuses[child.agent.id] = child.agent.status }
-                // One shared turn per moon group keeps siblings evenly apart; it spins up while
-                // any of them works.
-                if !node.children.isEmpty {
-                    statuses[WarpOrbitLayout.moonGroupKey(parentID: node.agent.id)] =
-                        node.children.contains { $0.agent.status == .working } ? .working : .idle
-                }
-            }
             let dt = lastFrame.map { date.timeIntervalSince($0) } ?? 0
             lastFrame = date
-            OrbitMomentum.advance(&momenta, statuses: statuses, by: dt)
-            return momenta.mapValues(\.angle)
+            return ringSpin.advance(nodes: nodes, by: dt)
         }
     }
 
@@ -111,7 +100,7 @@ private struct WarpCoreReactor: View {
                     .accessibilityHidden(true)
                     core(layout, graph: graph, orbitalCount: nodes.count)
                     ForEach(layout.bodies) { body in
-                        planet(body, graph: graph, spacing: layout.spacing)
+                        planet(body, graph: graph, layout: layout)
                     }
                     Color.clear
                         .frame(width: 1, height: 1)
@@ -146,7 +135,7 @@ private struct WarpCoreReactor: View {
         let selected = model.warpSelectedNodeID == WarpOrbitGraph.pilotNodeID
         let pilot = model.pilotDescriptor
         let color = model.pilotAccent
-        let radius = min(20, layout.spacing * 0.48)
+        let radius = layout.pilotRadius
         let hitRadius = min(radius + 4, layout.spacing * 0.52)
         let hovered = picker.coreHovered
         let roster = "\(orbitalCount) \(orbitalCount == 1 ? "orbital" : "orbitals")"
@@ -206,14 +195,18 @@ private struct WarpCoreReactor: View {
         )
     }
 
-    private func planet(_ body: WarpOrbitLayout.Body, graph: WarpOrbitGraph, spacing: CGFloat) -> some View {
+    private func planet(_ body: WarpOrbitLayout.Body, graph: WarpOrbitGraph, layout: WarpOrbitLayout) -> some View {
+        let spacing = layout.spacing
         let agent = body.agent
         let nodeID = WarpOrbitGraph.nodeID(agent: agent.id)
         let node = graph.node(nodeID)
         let selected = model.warpSelectedNodeID == nodeID
         let isChild = body.parent != nil
-        let radius = min(isChild ? 5 : 12, spacing * (isChild ? 0.23 : 0.32))
-        let hitRadius = min(radius + 5, spacing * 0.48)
+        // Browser and Social Media are side pilots: a pilot mark two thirds the main pilot's size.
+        let sidePilot = body.sidePilot
+        let radius = sidePilot != nil ? layout.sidePilotRadius
+            : min(isChild ? 5 : 12, spacing * (isChild ? 0.23 : 0.32))
+        let hitRadius = sidePilot != nil ? radius + 4 : min(radius + 5, spacing * 0.48)
         let parentName = body.parent?.name ?? model.pilotDescriptor?.displayName
         let failed = agent.status == .failed
         let border: Color = failed ? .red : .white.opacity(isChild || agent.target == "lumo" ? 0.65 : 0.25)
@@ -224,7 +217,9 @@ private struct WarpCoreReactor: View {
                                    model: model, picker: picker)
         } label: {
             ZStack {
-                if isChild {
+                if let sidePilot {
+                    sidePilotMark(sidePilot, agent: agent, radius: radius, hovered: hover.bodyID == body.id)
+                } else if isChild {
                     Diamond().fill(fill(for: agent))
                         .overlay { Diamond().stroke(border, lineWidth: 0.75) }
                         .frame(width: radius * 2, height: radius * 2)
@@ -245,7 +240,7 @@ private struct WarpCoreReactor: View {
             .overlay(alignment: .top) {
                 // Orbitals and the selected node carry a visible name.
                 if !isChild || selected {
-                    Text(node?.label ?? agent.name)
+                    Text(sidePilot?.title ?? node?.label ?? agent.name)
                         .font(.system(size: 9, weight: selected ? .semibold : .regular))
                         .foregroundStyle(.white.opacity(selected ? 0.95 : 0.6))
                         .lineLimit(1)
@@ -286,6 +281,22 @@ private struct WarpCoreReactor: View {
                 }
             }
         )
+    }
+
+    /// A side pilot drawn like the main pilot core, smaller: a filled disc in its seat colour
+    /// with the page's symbol in white and a faint halo, never an orbital dot.
+    private func sidePilotMark(_ source: PageSource, agent: Subagent, radius: CGFloat, hovered: Bool) -> some View {
+        let color = DeckTheme.seatColor(agent.target)
+        let symbol = source == .browser ? "globe" : "bubble.left.and.bubble.right.fill"
+        return ZStack {
+            Circle().fill(color.opacity(hovered ? 1 : (agent.status == .failed ? 0.45 : 0.82)))
+                .frame(width: radius * 2, height: radius * 2)
+            Circle().strokeBorder(agent.status == .failed ? Color.red : color.opacity(0.5), lineWidth: 1)
+                .frame(width: 2 * (radius + 2), height: 2 * (radius + 2))
+            Image(systemName: symbol)
+                .font(.system(size: radius, weight: .semibold))
+                .foregroundStyle(.white)
+        }
     }
 
     @ViewBuilder private func selectionRing(selected: Bool, radius: CGFloat) -> some View {
