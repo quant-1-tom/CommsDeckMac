@@ -272,6 +272,108 @@ public struct MemoryCard: Equatable, Identifiable, Sendable {
     }
 }
 
+/// One local calendar day of step notes in the Memory activity graph.
+public struct MemoryActivityDay: Equatable, Identifiable, Sendable {
+    /// Start of the local day.
+    public let date: Date
+    /// Notes dated on this day, in the order they were given (the snapshot lists newest first).
+    public let cards: [MemoryCard]
+    /// Green level 0–4. Zero means no notes.
+    public let level: Int
+    /// False for days after the graph's last day, which the view leaves blank.
+    public let inRange: Bool
+    public var id: Date { date }
+    public var count: Int { cards.count }
+    /// Any note on this day came from a run that ended without a result word.
+    public var endedWithoutReport: Bool { cards.contains { $0.endedWithoutReport } }
+
+    /// "3 notes on 7 Dec 2026", using the formatter's calendar and time zone.
+    public func summary(using formatter: DateFormatter) -> String {
+        "\(count) \(count == 1 ? "note" : "notes") on \(formatter.string(from: date))"
+    }
+
+    /// A medium date formatter in the graph's calendar, for help text and VoiceOver.
+    public static func dateFormatter(calendar: Calendar = MemoryActivityGrid.calendar()) -> DateFormatter {
+        let formatter = DateFormatter()
+        formatter.calendar = calendar
+        formatter.timeZone = calendar.timeZone
+        formatter.dateStyle = .medium
+        formatter.timeStyle = .none
+        return formatter
+    }
+}
+
+/// Step notes bucketed into local calendar weeks that start on Sunday, oldest week first.
+/// Pure: the same cards, calendar, and `now` always give the same grid.
+public struct MemoryActivityGrid: Equatable, Sendable {
+    /// Columns of seven days, Sunday through Saturday.
+    public let weeks: [[MemoryActivityDay]]
+    /// Notes with no step time and no file modification time. They have no square.
+    public let undated: [MemoryCard]
+    /// Most notes on any one day, used to scale the greens.
+    public let maximum: Int
+
+    public var days: [MemoryActivityDay] { weeks.flatMap { $0 } }
+    public var activeDays: [MemoryActivityDay] { days.filter { $0.count > 0 } }
+
+    /// The given calendar (the user's by default) with weeks forced to start on Sunday.
+    public static func calendar(_ base: Calendar = .current) -> Calendar {
+        var calendar = base
+        calendar.firstWeekday = 1
+        return calendar
+    }
+
+    /// Level 1–4 is the count's share of the busiest day, rounded up to the next quarter.
+    public static func level(count: Int, maximum: Int) -> Int {
+        guard count > 0, maximum > 0 else { return 0 }
+        let quarters = (count * 4 + maximum - 1) / maximum
+        return min(4, max(1, quarters))
+    }
+
+    /// The graph runs from the Sunday on or before the oldest note (or `minimumWeeks` back,
+    /// whichever is earlier) through the week holding `now` or the newest note, if later.
+    public init(cards: [MemoryCard], calendar base: Calendar = .current, now: Date = Date(), minimumWeeks: Int = 1) {
+        let calendar = Self.calendar(base)
+        var byDay: [Date: [MemoryCard]] = [:]
+        var undated: [MemoryCard] = []
+        for card in cards {
+            guard let time = card.timestamp else { undated.append(card); continue }
+            byDay[calendar.startOfDay(for: time), default: []].append(card)
+        }
+        self.undated = undated
+        let maximum = byDay.values.map(\.count).max() ?? 0
+        self.maximum = maximum
+
+        let lastDay = max(calendar.startOfDay(for: now), byDay.keys.max() ?? .distantPast)
+        let lastWeek = Self.weekStart(of: lastDay, calendar: calendar)
+        let earliestWanted = calendar.date(byAdding: .weekOfYear, value: -(max(1, minimumWeeks) - 1), to: lastWeek) ?? lastWeek
+        let firstWeek = Self.weekStart(of: min(earliestWanted, byDay.keys.min() ?? earliestWanted), calendar: calendar)
+
+        var weeks: [[MemoryActivityDay]] = []
+        var weekStart = firstWeek
+        while weekStart <= lastWeek {
+            var week: [MemoryActivityDay] = []
+            var day = weekStart
+            for _ in 0..<7 {
+                let dayCards = byDay[day] ?? []
+                week.append(MemoryActivityDay(date: day, cards: dayCards,
+                                              level: Self.level(count: dayCards.count, maximum: maximum),
+                                              inRange: day <= lastDay))
+                day = calendar.startOfDay(for: calendar.date(byAdding: .day, value: 1, to: day) ?? day.addingTimeInterval(86_400 + 3_600))
+            }
+            weeks.append(week)
+            weekStart = day
+        }
+        self.weeks = weeks
+    }
+
+    private static func weekStart(of date: Date, calendar: Calendar) -> Date {
+        let day = calendar.startOfDay(for: date)
+        let back = (calendar.component(.weekday, from: day) - calendar.firstWeekday + 7) % 7
+        return calendar.startOfDay(for: calendar.date(byAdding: .day, value: -back, to: day) ?? day)
+    }
+}
+
 public struct MemorySnapshot: Sendable {
     public let steps: [OrbitalMemoryEntry]
     public let shared: [MemoryDocument]

@@ -148,4 +148,75 @@ let orbitalMemoryChecks: [Check] = [
         try expectEqual(snapshot.sharedCards(matching: MemoryCardQuery(taskID: "build-check")).map(\.note),
                         ["Shared context."], "task filter does not drop shared files")
     },
+
+    Check(name: "memory activity: green levels scale to the busiest day") {
+        try expectEqual(MemoryActivityGrid.level(count: 0, maximum: 5), 0, "empty day")
+        try expectEqual(MemoryActivityGrid.level(count: 1, maximum: 0), 0, "no maximum")
+        try expectEqual(MemoryActivityGrid.level(count: 1, maximum: 1), 4, "only day is darkest")
+        try expectEqual((1...8).map { MemoryActivityGrid.level(count: $0, maximum: 8) }, [1, 1, 2, 2, 3, 3, 4, 4], "quarters")
+        try expectEqual(MemoryActivityGrid.level(count: 1, maximum: 100), 1, "any note is at least level 1")
+        try expectEqual(MemoryActivityGrid.level(count: 9, maximum: 8), 4, "capped at 4")
+    },
+
+    Check(name: "memory activity: bucket filtered notes into Sunday weeks with counts and red days") {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("commsdeck-memory-grid-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let repo = root.appendingPathComponent("repo", isDirectory: true)
+        let notes = repo.appendingPathComponent(AgentBriefing.orbitalNotesFolder)
+        let closed = root.appendingPathComponent("subagents/closed-memory", isDirectory: true)
+        try FileManager.default.createDirectory(at: notes, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: closed, withIntermediateDirectories: true)
+        RepositoryStore(root: root).save(RepositoryList(paths: [repo.path]))
+        // Audit ran from 2026-12-02 and ended without a word; Open has no run.
+        let run = OrbitalMemoryRun(path: "Audit", seat: "codex", started: 1_796_169_600, ended: 1_796_200_000,
+                                   closed: false, report: nil, taskID: nil)
+        try JSONEncoder().encode([run]).write(to: closed.appendingPathComponent("audit.json"))
+        // 2026-11-29 is a Sunday, 2026-12-05 a Saturday.
+        try "- [2026-11-29T00:30:00Z] Sunday open.\n- [2026-11-29T23:30:00Z] Late Sunday open.\n- [2026-12-01T12:00:00Z] Tuesday open.\n"
+            .write(to: notes.appendingPathComponent("Open.md"), atomically: true, encoding: .utf8)
+        try "- [2026-12-02T10:00:00Z] Wednesday audit.\n- [2026-12-05T10:00:00Z] Saturday audit.\n"
+            .write(to: notes.appendingPathComponent("Audit.md"), atomically: true, encoding: .utf8)
+
+        var utc = Calendar(identifier: .gregorian)
+        utc.timeZone = try expectNotNilMemory(TimeZone(identifier: "UTC"), "UTC")
+        utc.firstWeekday = 2  // the grid must still start weeks on Sunday
+        let iso = ISO8601DateFormatter()
+        let now = try expectNotNilMemory(iso.date(from: "2026-12-07T09:00:00Z"), "now")  // a Monday
+        let snapshot = MemorySnapshot.load(root: root)
+        let grid = MemoryActivityGrid(cards: snapshot.stepCards(matching: MemoryCardQuery()), calendar: utc, now: now)
+
+        try expectEqual(grid.weeks.count, 2, "oldest note week through this week")
+        try expect(grid.weeks.allSatisfy { $0.count == 7 }, "seven days per week")
+        try expectEqual(grid.weeks[0].first?.date, iso.date(from: "2026-11-29T00:00:00Z"), "weeks start on Sunday")
+        try expectEqual(grid.weeks[1].first?.date, iso.date(from: "2026-12-06T00:00:00Z"), "second week starts on Sunday")
+        try expectEqual(grid.weeks[0].map(\.count), [2, 0, 1, 1, 0, 0, 1], "per-day counts")
+        try expectEqual(grid.weeks[0].map(\.level), [4, 0, 2, 2, 0, 0, 2], "levels from the busiest day")
+        try expectEqual(grid.weeks[0][0].cards.map(\.note), ["Late Sunday open.", "Sunday open."], "day keeps newest first")
+        try expectEqual(grid.weeks[0].map(\.endedWithoutReport), [false, false, false, true, false, false, true], "red days")
+        try expectEqual(grid.weeks[1].map(\.inRange), [true, true, false, false, false, false, false], "future days are blank")
+        try expectEqual(grid.maximum, 2, "maximum")
+        try expectEqual(grid.activeDays.count, 4, "active days")
+        try expect(grid.undated.isEmpty, "every note has a date")
+
+        let formatter = MemoryActivityDay.dateFormatter(calendar: utc)
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        try expectEqual(grid.weeks[0][0].summary(using: formatter), "2 notes on Nov 29, 2026", "help text")
+        try expectEqual(grid.weeks[0][2].summary(using: formatter), "1 note on Dec 1, 2026", "singular help text")
+
+        let auditOnly = MemoryActivityGrid(cards: snapshot.stepCards(matching: MemoryCardQuery(orbital: "Audit")),
+                                           calendar: utc, now: now)
+        try expectEqual(auditOnly.days.map(\.count).reduce(0, +), 2, "filters are the graph's input")
+        try expectEqual(auditOnly.weeks[0].map(\.level), [0, 0, 0, 4, 0, 0, 4], "levels follow the filtered notes")
+        let searched = MemoryActivityGrid(cards: snapshot.stepCards(matching: MemoryCardQuery(text: "tuesday")),
+                                          calendar: utc, now: now)
+        try expectEqual(searched.activeDays.map(\.date), [iso.date(from: "2026-12-01T00:00:00Z")].compactMap { $0 }, "search")
+        let wide = MemoryActivityGrid(cards: [], calendar: utc, now: now, minimumWeeks: 20)
+        try expectEqual(wide.weeks.count, 20, "empty graph keeps the minimum width")
+        try expect(wide.days.allSatisfy { $0.level == 0 && !$0.endedWithoutReport }, "empty graph is all level 0")
+    },
 ]
+
+private func expectNotNilMemory<T>(_ value: T?, _ message: String, file: String = #fileID, line: Int = #line) throws -> T {
+    try expect(value != nil, message, file: file, line: line)
+    return value!
+}

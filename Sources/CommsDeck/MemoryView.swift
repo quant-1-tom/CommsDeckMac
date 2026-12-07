@@ -17,6 +17,8 @@ struct MemoryView: View {
         @Published var taskID: String?
         @Published var showClosed = false
         @Published var selection: Selection?
+        /// A day with several notes whose list shows under the graph.
+        @Published var selectedDay: Date?
     }
 
     private struct Selection: Identifiable {
@@ -40,19 +42,26 @@ struct MemoryView: View {
         let taskIDs = Set(listed.compactMap(\.taskID)).sorted()
         let visibleSteps = state.snapshot.stepCards(matching: cardQuery)
         let visibleShared = state.snapshot.sharedCards(matching: MemoryCardQuery(text: state.query))
+        let grid = MemoryActivityGrid(cards: visibleSteps, minimumWeeks: 20)
+        let chosenDay = state.selectedDay.flatMap { day in grid.activeDays.first { $0.date == day } }
 
         VStack(alignment: .leading, spacing: 0) {
             filters(orbitals: orbitals, taskIDs: taskIDs)
             Divider().overlay(DeckTheme.subtleBorder)
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 8) {
+                VStack(alignment: .leading, spacing: 8) {
                     heading("Orbital steps")
                     if visibleSteps.isEmpty {
                         empty(state.loaded ? "No matching step notes." : "Loading step notes…")
                     }
-                    ForEach(visibleSteps) { card in
-                        memoryCard(card)
-                            .padding(.horizontal, 12)
+                    activityGraph(grid)
+                        .padding(.horizontal, 12)
+                    if let chosenDay, chosenDay.count > 1 {
+                        dayList(title: chosenDay.summary(using: Self.dateFormatter), cards: chosenDay.cards)
+                    }
+                    if !grid.undated.isEmpty {
+                        dayList(title: "\(grid.undated.count) \(grid.undated.count == 1 ? "note" : "notes") without a date",
+                                cards: grid.undated)
                     }
 
                     heading("Shared memory")
@@ -60,9 +69,8 @@ struct MemoryView: View {
                         empty(state.loaded ? "No shared memory files." : "Loading shared memory…")
                     } else if visibleShared.isEmpty {
                         empty("No matching shared memory.")
-                    }
-                    ForEach(visibleShared) { card in
-                        memoryCard(card)
+                    } else {
+                        sharedBlocks(visibleShared)
                             .padding(.horizontal, 12)
                     }
                 }
@@ -134,37 +142,148 @@ struct MemoryView: View {
         if let taskID = state.taskID, !available.contains(where: { $0.taskID == taskID }) { state.taskID = nil }
     }
 
-    private func memoryCard(_ card: MemoryCard) -> some View {
-        let selected = state.selection?.document == card.document && state.selection?.line == card.line
-        let border = card.endedWithoutReport ? Color.red.opacity(selected ? 0.75 : 0.45)
-            : selected ? DeckTheme.accentBorder : DeckTheme.subtleBorder
-        let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
+    // MARK: Activity graph
+
+    private static let cellSize: CGFloat = 11
+    private static let cellGap: CGFloat = 3
+    private static let emptyCell = Color(red: 0.086, green: 0.106, blue: 0.133)
+    /// GitHub's dark-theme contribution greens, lightest activity first.
+    private static let greens: [Color] = [
+        Color(red: 0.055, green: 0.267, blue: 0.161),
+        Color(red: 0.0, green: 0.427, blue: 0.196),
+        Color(red: 0.149, green: 0.651, blue: 0.255),
+        Color(red: 0.224, green: 0.827, blue: 0.325),
+    ]
+    private static let dateFormatter = MemoryActivityDay.dateFormatter()
+    private static let timeFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.dateStyle = .none
+        formatter.timeStyle = .short
+        return formatter
+    }()
+
+    private static func color(level: Int) -> Color {
+        level <= 0 ? emptyCell : greens[min(level, greens.count) - 1]
+    }
+
+    private func activityGraph(_ grid: MemoryActivityGrid) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            ScrollViewReader { proxy in
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(alignment: .top, spacing: Self.cellGap) {
+                        ForEach(grid.weeks, id: \.first?.date) { week in
+                            VStack(spacing: Self.cellGap) {
+                                ForEach(week) { day in dayCell(day) }
+                            }
+                            .id(week.first?.date)
+                        }
+                    }
+                    .padding(.vertical, 2)
+                }
+                .onAppear { proxy.scrollTo(grid.weeks.last?.first?.date, anchor: .trailing) }
+            }
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel(Text("Orbital step activity"))
+            legend(grid)
+        }
+    }
+
+    @ViewBuilder
+    private func dayCell(_ day: MemoryActivityDay) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 2, style: .continuous)
+        let selected = state.selectedDay == day.date && day.count > 1
+        let cell = shape
+            .fill(day.inRange ? Self.color(level: day.level) : Color.clear)
+            .overlay(shape.strokeBorder(day.endedWithoutReport ? Color.red
+                                        : selected ? Color.white.opacity(0.85)
+                                        : day.inRange && day.count == 0 ? Color.white.opacity(0.04) : Color.clear,
+                                        lineWidth: day.endedWithoutReport || selected ? 1.5 : 1))
+            .frame(width: Self.cellSize, height: Self.cellSize)
+        if day.count > 0 {
+            let summary = day.summary(using: Self.dateFormatter)
+            Button {
+                open(day)
+            } label: {
+                cell.contentShape(shape)
+            }
+            .buttonStyle(.plain)
+            .help(summary)
+            .accessibilityLabel(Text(day.endedWithoutReport ? "\(summary), includes a run that ended without a final report" : summary))
+            .accessibilityHint(Text(day.count == 1 ? "Shows the raw note" : "Lists the notes below the graph"))
+        } else {
+            cell.accessibilityHidden(true)
+        }
+    }
+
+    private func open(_ day: MemoryActivityDay) {
+        if day.count == 1, let card = day.cards.first {
+            state.selectedDay = nil
+            state.selection = Selection(document: card.document, line: card.line)
+        } else {
+            state.selectedDay = state.selectedDay == day.date ? nil : day.date
+        }
+    }
+
+    private func legend(_ grid: MemoryActivityGrid) -> some View {
+        let total = grid.activeDays.reduce(0) { $0 + $1.count }
+        return HStack(spacing: Self.cellGap) {
+            Text("\(total) \(total == 1 ? "note" : "notes") on \(grid.activeDays.count) \(grid.activeDays.count == 1 ? "day" : "days")")
+            Spacer(minLength: 12)
+            Text("Less").padding(.trailing, 2)
+            ForEach(0..<5, id: \.self) { level in
+                RoundedRectangle(cornerRadius: 2, style: .continuous)
+                    .fill(Self.color(level: level))
+                    .frame(width: Self.cellSize, height: Self.cellSize)
+            }
+            Text("More").padding(.leading, 2)
+        }
+        .font(.caption2)
+        .foregroundStyle(.secondary)
+        .accessibilityElement(children: .combine)
+    }
+
+    private func dayList(title: String, cards: [MemoryCard]) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(title)
+                .font(.subheadline.weight(.semibold))
+                .accessibilityAddTraits(.isHeader)
+            ForEach(cards) { card in noteRow(card) }
+        }
+        .padding(.horizontal, 12)
+        .padding(.top, 4)
+    }
+
+    private func noteRow(_ card: MemoryCard) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 6, style: .continuous)
+        let time = card.timestamp.map { Self.timeFormatter.string(from: $0) } ?? MemoryCard.unknown
+        let file = URL(fileURLWithPath: card.sourceFile).lastPathComponent
         return Button {
             state.selection = Selection(document: card.document, line: card.line)
         } label: {
-            VStack(alignment: .leading, spacing: 8) {
-                Text(card.note.isEmpty ? URL(fileURLWithPath: card.sourceFile).lastPathComponent : card.note)
-                    .font(.subheadline.weight(.medium))
-                    .lineLimit(4)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(card.note.isEmpty ? file : card.note)
+                    .font(.callout)
+                    .lineLimit(2)
                     .multilineTextAlignment(.leading)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                metadata(card)
-                Text(card.sourceFile)
-                    .font(.caption2.monospaced())
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                if card.endedWithoutReport {
-                    Label("Ended without a final report", systemImage: "exclamationmark.triangle")
-                        .font(.caption)
-                        .foregroundStyle(.red)
+                HStack(spacing: 8) {
+                    Text(time)
+                    Text(card.orbital)
+                    if card.taskID != nil { Text(card.task).lineLimit(1) }
+                    Text("\(file):\(card.sourceLineLabel)").font(.caption2.monospaced()).lineLimit(1).truncationMode(.middle)
+                    if card.endedWithoutReport {
+                        Label("Ended without a final report", systemImage: "exclamationmark.triangle")
+                            .foregroundStyle(.red)
+                    }
                 }
+                .font(.caption)
+                .foregroundStyle(.secondary)
             }
-            .padding(12)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(shape.fill(selected ? DeckTheme.selectedCardBackground : DeckTheme.cardBackground))
-            .overlay(shape.strokeBorder(border, lineWidth: 1))
+            .background(shape.fill(DeckTheme.cardBackground))
+            .overlay(shape.strokeBorder(card.endedWithoutReport ? Color.red.opacity(0.45) : DeckTheme.subtleBorder, lineWidth: 1))
             .contentShape(shape)
         }
         .buttonStyle(.plain)
@@ -172,44 +291,27 @@ struct MemoryView: View {
         .accessibilityHint(Text("Shows the raw note"))
     }
 
-    private func metadata(_ card: MemoryCard) -> some View {
-        LazyVGrid(columns: [GridItem(.adaptive(minimum: 148), spacing: 8, alignment: .leading)],
-                  alignment: .leading, spacing: 4) {
-            meta("Orbital", card.orbital, mono: false)
-            meta("Task", card.task, mono: false)
-            timeMeta(card)
-            meta("File", URL(fileURLWithPath: card.sourceFile).lastPathComponent, mono: true)
-            meta("Line", card.sourceLineLabel, mono: true)
-            meta("Type", card.type, mono: false)
-            meta("Confidence", card.confidence, mono: false)
-            meta("Revision", card.revision, mono: false)
-        }
-        .font(.caption)
-        .foregroundStyle(.secondary)
-    }
-
-    private func meta(_ title: String, _ value: String, mono: Bool) -> some View {
-        HStack(spacing: 4) {
-            Text(title).fontWeight(.semibold)
-            Text(value)
-                .font(mono ? .caption.monospaced() : .caption)
-                .lineLimit(1)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    private func timeMeta(_ card: MemoryCard) -> some View {
-        HStack(spacing: 4) {
-            Text("Time").fontWeight(.semibold)
-            if let date = card.timestamp {
-                Text(date, style: .relative)
-                    .help(card.timestampIsStepTime ? "Step timestamp" : "File modification time")
-            } else {
-                Text(MemoryCard.unknown)
+    /// One green block per shared memory file, wrapping to the panel width.
+    private func sharedBlocks(_ cards: [MemoryCard]) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 2, style: .continuous)
+        return LazyVGrid(columns: [GridItem(.adaptive(minimum: Self.cellSize, maximum: Self.cellSize), spacing: Self.cellGap)],
+                         alignment: .leading, spacing: Self.cellGap) {
+            ForEach(cards) { card in
+                let name = URL(fileURLWithPath: card.sourceFile).lastPathComponent
+                let modified = card.timestamp.map { Self.dateFormatter.string(from: $0) }
+                Button {
+                    state.selection = Selection(document: card.document, line: card.line)
+                } label: {
+                    shape.fill(Self.color(level: 3))
+                        .frame(width: Self.cellSize, height: Self.cellSize)
+                        .contentShape(shape)
+                }
+                .buttonStyle(.plain)
+                .help(modified.map { "\(name), modified \($0)" } ?? name)
+                .accessibilityLabel(Text(modified.map { "Shared memory \(name), modified \($0)" } ?? "Shared memory \(name)"))
+                .accessibilityHint(Text("Shows the raw file"))
             }
         }
-        .lineLimit(1)
-        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func heading(_ title: String) -> some View {
