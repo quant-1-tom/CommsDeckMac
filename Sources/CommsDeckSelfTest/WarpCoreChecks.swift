@@ -142,7 +142,7 @@ let warpGraphChecks: [Check] = [
 ]
 
 let warpCoreChecks: [Check] = [
-    Check(name: "warp core: overflowing crews get wider rings with every parent link") {
+    Check(name: "warp core: overflowing crews get wider rings and suborbitals circle their parents") {
         let nodes = try (0..<20).map { index in
             let orbital = try layoutAgent("Orbital\(index)")
             let children = try (0..<(index < 5 ? 10 : 0)).map { child in
@@ -158,7 +158,7 @@ let warpCoreChecks: [Check] = [
         for size in [CGSize(width: 720, height: 240), CGSize(width: 320, height: 84)] {
             for time in [0.0, 40.0, 100.0] {
                 let layout = WarpOrbitLayout(nodes: nodes, size: size, time: time)
-                try expectEqual(layout.rings.count, 5, "a maximum-size crew uses five rings")
+                try expectEqual(layout.rings.count, 3, "twenty orbitals use three pilot rings; suborbitals add none")
                 try expectEqual(Set(layout.bodies.map(\.id)), Set(nodes.map(\.id) + Array(expected.keys)),
                                 "each agent has its own body")
                 let bodies = Dictionary(uniqueKeysWithValues: layout.bodies.map { ($0.id, $0) })
@@ -166,28 +166,84 @@ let warpCoreChecks: [Check] = [
                     try expect(outer.width > inner.width && outer.height > inner.height, "each ring is wider")
                 }
                 try expectOuterRingsOpenWider(layout, "maximum crew")
+                try expect(layout.moonRadius > 0 && layout.moonRadius <= WarpOrbitLayout.maxMoonRadius,
+                           "moon path is small")
                 for body in layout.bodies {
-                    let bounds = layout.rings[body.ring]
-                    let x = (body.center.x - bounds.midX) / (bounds.width / 2)
-                    let y = (body.center.y - bounds.midY) / (bounds.height / 2)
-                    try expect(abs(x * x + y * y - 1) < 0.0001, "body remains on its assigned ring")
                     try expect(CGRect(origin: .zero, size: size).contains(body.center), "body fits in the viewport")
                     try expectEqual(body.parent?.id, expected[body.id], "connector belongs to the actual parent")
                     if let parent = body.parent.flatMap({ bodies[$0.id] }) {
-                        try expect(body.ring > parent.ring, "child stays outside its parent's ring")
+                        let distance = hypot(body.center.x - parent.center.x, body.center.y - parent.center.y)
+                        try expect(abs(distance - layout.moonRadius) < 0.0001, "suborbital sits on its parent's moon path")
+                        try expectEqual(body.ring, parent.ring, "suborbital travels with its parent's ring")
+                    } else {
+                        let bounds = layout.rings[body.ring]
+                        let x = (body.center.x - bounds.midX) / (bounds.width / 2)
+                        let y = (body.center.y - bounds.midY) / (bounds.height / 2)
+                        try expect(abs(x * x + y * y - 1) < 0.0001, "orbital remains on its pilot ring")
                     }
                 }
             }
         }
         let size = CGSize(width: 720, height: 240)
         let small = WarpOrbitLayout(nodes: Array(nodes.prefix(1)), size: size, time: 0)
-        try expectEqual(small.rings.count, 2, "one orbital with ten children needs only the two inner rings")
-        try expectOuterRingsOpenWider(small, "two inner rings")
-        let overflow = WarpOrbitLayout(nodes: Array(nodes.prefix(2)), size: size, time: 0)
-        try expectEqual(overflow.rings.count, 3, "twenty children need one outer ring")
-        try expectEqual(overflow.bodies.filter { $0.ring == 2 }.count, 8, "eight children spill onto the third ring")
+        try expectEqual(small.rings.count, 1, "one orbital with ten moons needs only one pilot ring")
+        let two = WarpOrbitLayout(nodes: Array(nodes.prefix(7)), size: size, time: 0)
+        try expectEqual(two.rings.count, 2, "seven orbitals spill onto the second ring")
+        try expectOuterRingsOpenWider(two, "two inner rings")
+        let overflow = WarpOrbitLayout(nodes: Array(nodes.prefix(20)), size: size, time: 0)
+        try expectEqual(overflow.bodies.filter { $0.ring == 2 && $0.parent == nil }.count, 2,
+                        "two orbitals spill onto the third ring")
         try expectOuterRingsOpenWider(overflow, "first outer ring")
     },
+
+    Check(name: "warp core: a suborbital stays near its moving parent, siblings stay apart, orbitals circle the pilot") {
+        let audit = try layoutAgent("Audit")
+        let lone = try layoutAgent("Lone")
+        let subParent = SubagentStore.parentValue(forOrbital: "Audit")
+        let nodes = [OrbitNode(agent: audit, children: [OrbitNode(agent: try layoutAgent("Lint", parent: subParent), children: []),
+                                                       OrbitNode(agent: try layoutAgent("Fetch", parent: subParent), children: [])]),
+                     OrbitNode(agent: lone, children: [])]
+        let size = CGSize(width: 900, height: 600)
+        let group = WarpOrbitLayout.moonGroupKey(parentID: "Audit")
+        var parentPositions: [CGPoint] = []
+        var lonePhases: [Double] = []
+        for step in 0..<24 {
+            let turn = Double(step) * 0.27
+            // The parent turns around the pilot; the moon group turns on its own momentum.
+            let layout = WarpOrbitLayout(nodes: nodes, size: size, time: 0,
+                                         extraAngles: ["Audit": turn, "Lone": turn * 0.5, group: turn * 1.7,
+                                                       "Lint": turn * 3, "Fetch": 0])
+            func body(_ id: String) throws -> WarpOrbitLayout.Body {
+                try graphUnwrap(layout.bodies.first { $0.id == id }, "\(id) has a body")
+            }
+            let (parent, lint, fetch, loneBody) = (try body("Audit"), try body("Lint"), try body("Fetch"), try body("Lone"))
+            parentPositions.append(parent.center)
+            for moon in [lint, fetch] {
+                let distance = hypot(moon.center.x - parent.center.x, moon.center.y - parent.center.y)
+                try expect(abs(distance - layout.moonRadius) < 0.0001, "\(moon.id) stays on its parent's moon path")
+                try expect(distance < layout.spacing, "\(moon.id) stays near its parent")
+                try expect(moon.drawsLink && moon.parent?.id == "Audit", "\(moon.id) links to its parent, not the pilot")
+            }
+            let apart = hypot(lint.center.x - fetch.center.x, lint.center.y - fetch.center.y)
+            try expect(abs(apart - 2 * layout.moonRadius) < 0.0001, "two moons of one parent stay opposite each other")
+            let bounds = layout.rings[loneBody.ring]
+            let x = (loneBody.center.x - bounds.midX) / (bounds.width / 2)
+            let y = (loneBody.center.y - bounds.midY) / (bounds.height / 2)
+            try expect(abs(x * x + y * y - 1) < 0.0001, "a parentless orbital still sits on a pilot ring")
+            try expect(loneBody.parent == nil && loneBody.drawsLink, "a parentless orbital still links to the pilot")
+            lonePhases.append(atan2(Double(y), Double(x)))
+        }
+        let travel = zip(parentPositions, parentPositions.dropFirst()).map { hypot($1.x - $0.x, $1.y - $0.y) }.reduce(0, +)
+        try expect(travel > 200, "the parent really moves around the pilot during the check")
+        try expect(Set(lonePhases.map { ($0 * 1000).rounded() }).count > 20, "the parentless orbital keeps circling the pilot")
+        // Reduce Motion passes no extra angles: moons rest on fixed even slots.
+        let still = WarpOrbitLayout(nodes: nodes, size: size, time: 0, extraAngles: [:])
+        let again = WarpOrbitLayout(nodes: nodes, size: size, time: 0, extraAngles: [:])
+        try expectEqual(still.bodies.map(\.center), again.bodies.map(\.center), "no extra angles keep every body still")
+        let rings = still.rings.count
+        try expectEqual(rings, 1, "two orbitals and two moons use one pilot ring")
+    },
+
     Check(name: "warp core: planets follow seat order, presence, and pending counts") {
         let seats: [WarpCoreScene.Seat] = [
             .init(id: "grok", presence: .active, pendingCount: 3),
@@ -285,7 +341,9 @@ let warpCoreChecks: [Check] = [
         func ring(_ id: String) throws -> Int {
             try graphUnwrap(layout.bodies.first { $0.id == id }?.ring, "\(id) has a body")
         }
-        func occupants(_ ring: Int) -> [String] { layout.bodies.filter { $0.ring == ring }.map(\.id).sorted() }
+        func occupants(_ ring: Int) -> [String] {
+            layout.bodies.filter { $0.ring == ring && $0.parent == nil }.map(\.id).sorted()
+        }
         let (auditRing, reviewRing, lintRing) = (try ring("o1"), try ring("o2"), try ring("s1"))
         let (browserRing, socialRing, fetchRing) = (try ring("p1"), try ring("p2"), try ring("s2"))
         try expectEqual(auditRing, reviewRing, "ordinary orbitals still share an inner ring")
@@ -293,12 +351,12 @@ let warpCoreChecks: [Check] = [
         try expect(browserRing != socialRing, "Browser and SocialMedia are on different rings")
         try expectEqual(occupants(browserRing), ["p1"], "Browser's ring holds only Browser")
         try expectEqual(occupants(socialRing), ["p2"], "SocialMedia's ring holds only SocialMedia")
-        let crewOuter = max(auditRing, lintRing)
+        let crewOuter = auditRing
         try expect(browserRing > crewOuter && socialRing > crewOuter, "page rings sit outside the shared crew rings")
         try expect(browserRing < socialRing, "page rings follow PageSource order")
-        try expectEqual(fetchRing, browserRing + 1, "a page orbital's suborbital is on the ring just outside it")
-        try expectEqual(occupants(fetchRing), ["s2"], "the page suborbital does not share a page orbital's ring")
-        try expectEqual(layout.rings.count, 5, "two crew rings, then Browser, its suborbital, SocialMedia")
+        try expectEqual(lintRing, auditRing, "a crew suborbital travels with its parent, not on a ring of its own")
+        try expectEqual(fetchRing, browserRing, "a page orbital's suborbital travels with its page orbital")
+        try expectEqual(layout.rings.count, 3, "one crew ring, then Browser, then SocialMedia")
         // An unpinned orbital that happens to be called Browser is ordinary crew.
         let plain = WarpOrbitLayout(nodes: [OrbitNode(agent: agent("x", name: "Browser"), children: []),
                                             OrbitNode(agent: audit, children: [])],
@@ -306,58 +364,117 @@ let warpCoreChecks: [Check] = [
         try expectEqual(Set(plain.bodies.map(\.ring)), [0], "an unpinned Browser shares the crew ring")
     },
 
-    Check(name: "warp core: a working orbital spins up toward the cap") {
+    Check(name: "warp core: standing page orbitals draw no line to the pilot, their suborbitals still link to them") {
+        func agent(_ id: String, name: String, parent: String = Seats.pilot, pinned: Bool = false) -> Subagent {
+            Subagent(id: id, parent: parent, target: "codex", name: name, status: .idle, sessionID: nil,
+                     replyTo: "owner", hops: 0, currentTask: nil, token: nil, created: 0, started: nil,
+                     path: name, pinned: pinned)
+        }
+        let browser = agent("p1", name: "Browser", pinned: true)
+        let social = agent("p2", name: "SocialMedia", pinned: true)
+        let audit = agent("o1", name: "Audit")
+        let fetch = agent("s2", name: "Fetch", parent: SubagentStore.parentValue(forOrbital: "p1"))
+        let nodes = WarpOrbitLayout.crewNodes(groups: [
+            Seats.pilot: [browser, social, audit],
+            SubagentStore.parentValue(forOrbital: "p1"): [fetch],
+        ])
+        let layout = WarpOrbitLayout(nodes: nodes, size: CGSize(width: 900, height: 600), time: 0)
+        func body(_ id: String) throws -> WarpOrbitLayout.Body {
+            try graphUnwrap(layout.bodies.first { $0.id == id }, "\(id) has a body")
+        }
+        let (browserBody, socialBody, auditBody) = (try body("p1"), try body("p2"), try body("o1"))
+        try expect(!browserBody.drawsLink, "Browser draws no center link")
+        try expect(!socialBody.drawsLink, "SocialMedia draws no center link")
+        try expect(auditBody.drawsLink, "an ordinary parentless orbital still links to the pilot")
+        let child = try body("s2")
+        try expectEqual(child.parent?.id, "p1", "Browser's suborbital hangs off Browser")
+        try expect(child.drawsLink, "Browser's suborbital still links to Browser")
+    },
+
+    Check(name: "warp core: a working orbital keeps speeding up with no cap") {
         var momentum = OrbitMomentum()
-        try expectEqual(momentum.speed, OrbitMomentum.floor, "a new body starts at the floor drift")
-        try expectEqual(OrbitMomentum.floor, 0.035, "floor is today's drift")
-        try expectEqual(OrbitMomentum.cap, 0.55, "cap is 0.55 rad/s")
+        try expectEqual(momentum.speed, 0, "a new body starts at rest")
+        try expectEqual(OrbitMomentum.acceleration, 0.0025, "spin-up is 0.0025 rad/s²")
+        try expectEqual(OrbitMomentum.maxStep, 0.1, "one frame step is at most 0.1 s")
         momentum.advance(by: 0.1, status: .working)
-        try expect(abs(momentum.speed - (0.035 + 0.0025 * 0.1)) < 1e-12, "working accelerates at 0.0025 rad/s²")
+        try expect(abs(momentum.speed - 0.0025 * 0.1) < 1e-12, "working accelerates at 0.0025 rad/s²")
         var previous = momentum.speed
         for _ in 0..<100 {
             momentum.advance(by: 0.1, status: .working)
             try expect(momentum.speed > previous, "speed keeps rising while working")
             previous = momentum.speed
         }
-        for _ in 0..<3_000 { momentum.advance(by: 0.1, status: .working) }
-        try expectEqual(momentum.speed, OrbitMomentum.cap, "long work reaches the cap and stops there")
-        momentum.advance(by: 0.1, status: .working)
-        try expectEqual(momentum.speed, OrbitMomentum.cap, "never above the cap")
+        // 4,000 s of work: 0.0025 × 4,000 = 10 rad/s, far past the old 0.55 cap.
+        var long = OrbitMomentum()
+        for _ in 0..<40_000 { long.advance(by: 0.1, status: .working) }
+        try expect(abs(long.speed - 10) < 1e-6, "long work reaches 0.0025 × elapsed (got \(long.speed))")
+        try expect(long.speed > 0.55, "no longer stuck at 0.55 rad/s")
+        let before = long.speed
+        long.advance(by: 0.1, status: .working)
+        try expect(long.speed > before, "still rising after a long stretch")
     },
 
-    Check(name: "warp core: idle or failed orbitals decay to the floor and not under it") {
+    Check(name: "warp core: idle or failed orbitals decay to a standstill") {
+        try expectEqual(OrbitMomentum.deceleration, 0.008, "spin-down is 0.008 rad/s²")
         for status in [Subagent.Status.idle, .failed] {
             var momentum = OrbitMomentum(speed: 0.3)
             momentum.advance(by: 0.1, status: status)
             try expect(abs(momentum.speed - (0.3 - 0.008 * 0.1)) < 1e-12, "\(status): decays at 0.008 rad/s²")
             for _ in 0..<5_000 { momentum.advance(by: 0.1, status: status) }
-            try expectEqual(momentum.speed, OrbitMomentum.floor, "\(status): settles at the floor")
+            try expectEqual(momentum.speed, 0, "\(status): settles at 0")
+            let angle = momentum.angle
             momentum.advance(by: 0.1, status: status)
-            try expectEqual(momentum.speed, OrbitMomentum.floor, "\(status): never under the floor")
+            try expectEqual(momentum.speed, 0, "\(status): never below 0")
+            try expectEqual(momentum.angle, angle, "\(status): a body at rest does not move")
+            var fast = OrbitMomentum(speed: 3)
+            for _ in 0..<5_000 { fast.advance(by: 0.1, status: status) }
+            try expectEqual(fast.speed, 0, "\(status): even a fast body comes to rest (3 / 0.008 = 375 s)")
         }
+        try expectEqual(OrbitMomentum(speed: -1).speed, 0, "a negative start speed is treated as 0")
     },
 
     Check(name: "warp core: orbit angle advances by speed times the clamped step") {
-        var idle = OrbitMomentum()
+        var idle = OrbitMomentum(speed: 0.2)
         idle.advance(by: 0.05, status: .idle)
-        try expect(abs(idle.angle - 0.035 * 0.05) < 1e-12, "angle moves by speed × dt")
-        var stalled = OrbitMomentum()
+        let idleSpeed = 0.2 - 0.008 * 0.05
+        try expect(abs(idle.angle - idleSpeed * 0.05) < 1e-12, "angle moves by speed × dt")
+        var stalled = OrbitMomentum(speed: 0.2)
         stalled.advance(by: 5, status: .idle)
-        try expect(abs(stalled.angle - 0.035 * 0.1) < 1e-12, "a long frame is clamped to 0.1 s")
+        let stalledSpeed = 0.2 - 0.008 * 0.1
+        try expect(abs(stalled.speed - stalledSpeed) < 1e-12, "a long frame is clamped to 0.1 s")
+        try expect(abs(stalled.angle - stalledSpeed * 0.1) < 1e-12, "angle uses the clamped step")
         var working = OrbitMomentum(speed: 0.2, angle: 1)
         working.advance(by: 3, status: .working)
         let speed = 0.2 + 0.0025 * 0.1
         try expect(abs(working.speed - speed) < 1e-12, "speed also uses the clamped step")
         try expect(abs(working.angle - (1 + speed * 0.1)) < 1e-12, "angle uses the new speed × the clamped step")
-        var backwards = OrbitMomentum()
+        var backwards = OrbitMomentum(speed: 0.2)
         backwards.advance(by: -1, status: .working)
-        try expectEqual(backwards, OrbitMomentum(), "a negative step does nothing")
+        try expectEqual(backwards, OrbitMomentum(speed: 0.2), "a negative step does nothing")
 
         var book: [String: OrbitMomentum] = ["gone": OrbitMomentum(speed: 0.4)]
         OrbitMomentum.advance(&book, statuses: ["a": .working, "b": .idle], by: 0.1)
         try expectEqual(Set(book.keys), ["a", "b"], "bodies that leave are dropped and new ones are added")
-        try expect(abs((book["b"]?.speed ?? 0) - OrbitMomentum.floor) < 1e-12, "a new body starts at the floor")
-        try expect((book["a"]?.speed ?? 0) > OrbitMomentum.floor, "suborbitals and orbitals share the rule")
+        try expectEqual(book["b"]?.speed, 0, "a new idle body stays at rest")
+        try expect((book["a"]?.speed ?? 0) > 0, "suborbitals and orbitals share the rule")
+    },
+
+    Check(name: "warp core: Reduce Motion does not advance the spin") {
+        let root = URL(fileURLWithPath: FileManager.default.currentDirectoryPath, isDirectory: true)
+        guard let view = try? String(contentsOf: root.appendingPathComponent("Sources/CommsDeck/WarpCoreView.swift"),
+                                     encoding: .utf8) else {
+            throw CheckFailure(message: "cannot read WarpCoreView.swift; run the self-checks from the package root")
+        }
+        guard let guardRange = view.range(of: "guard !reduceMotion else {"),
+              let advanceRange = view.range(of: "OrbitMomentum.advance(&momenta") else {
+            throw CheckFailure(message: "OrbitSpin guards Reduce Motion before advancing momentum")
+        }
+        try expect(guardRange.lowerBound < advanceRange.lowerBound, "the Reduce Motion guard runs before any advance")
+        let body = view[guardRange.upperBound...].prefix(120)
+        try expect(body.contains("return [:]"), "Reduce Motion returns no extra angles")
+        try expect(view.contains("paused: reduceMotion"), "the timeline pauses under Reduce Motion")
+        try expect(!view.contains("OrbitMomentum.cap") && !view.contains("OrbitMomentum.floor"),
+                   "the view uses no cap or floor")
     },
 
     Check(name: "warp core: a larger extra angle moves a body ahead of its ring sibling") {

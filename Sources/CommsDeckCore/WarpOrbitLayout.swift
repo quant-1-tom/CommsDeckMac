@@ -1,7 +1,8 @@
 import CoreGraphics
 import Foundation
 
-/// Concentric tracks around the pilot, with each child on a ring outside its parent.
+/// Concentric tracks around the pilot for orbitals, with each suborbital on a small path
+/// around its own parent body (a moon), never on a pilot ring of its own.
 /// Ordinary orbitals share the inner rings; each standing page orbital (Browser, Social Media)
 /// sits alone on its own ring outside them.
 /// The first two rings share one pitch. Each ring after that steps farther out, so a
@@ -10,17 +11,34 @@ public struct WarpOrbitLayout {
     public struct Body: Identifiable {
         public let agent: Subagent
         public let parent: Subagent?
+        /// The pilot ring this body (or, for a suborbital, its parent) travels on.
         public let ring: Int
         public let center: CGPoint
         public var id: String { agent.id }
+
+        /// Whether the core draws a line to this body: from its parent, or from the pilot when
+        /// it has none. A standing page orbital (Browser, Social Media) with no parent gets no
+        /// line to the pilot; its own suborbitals still link to it.
+        public var drawsLink: Bool {
+            !(parent == nil && PageSource.standing(agent) != nil)
+        }
     }
 
     public let center: CGPoint
     public let rings: [CGRect]
     public let bodies: [Body]
     public let spacing: CGFloat
+    /// Radius of the small path a suborbital follows around its parent body.
+    public let moonRadius: CGFloat
 
-    /// `time` turns every ring together at the floor drift (`time × 0.035`); the geometry checks
+    /// The `extraAngles` key that turns all suborbitals of one parent together, so siblings
+    /// keep their even spacing however their own work changes.
+    public static func moonGroupKey(parentID: String) -> String { "moons:\(parentID)" }
+
+    /// Largest moon path, in points: wide enough to clear a full-size orbital plus a suborbital.
+    public static let maxMoonRadius: CGFloat = 26
+
+    /// `time` turns every ring together at a fixed drift (`time × 0.035`); the geometry checks
     /// use it. The live view passes `time: 0` and gives each body its own integrated angle in
     /// `extraAngles` (keyed by agent id, from `OrbitMomentum`), added on top of its even slot,
     /// so the shared drift is never applied on top of an integrated angle.
@@ -37,18 +55,15 @@ public struct WarpOrbitLayout {
             }
         }
 
-        // Ordinary orbitals and their suborbitals share the inner rings.
+        // Ordinary orbitals share the inner rings.
         let crew = nodes.filter { PageSource.standing($0.agent) == nil }
         addTracks(crew.map { ($0.agent, nil) })
-        addTracks(crew.flatMap { node in node.children.map { ($0.agent, node.agent) } })
 
-        // Each standing page orbital then gets a ring of its own, in page-source order, with its
-        // suborbitals on the ring(s) just outside it.
+        // Each standing page orbital then gets a ring of its own, in page-source order.
         let pages = nodes.compactMap { node in PageSource.standing(node.agent).map { (source: $0, node: node) } }
             .sorted { ($0.source.order, $0.node.agent.id) < ($1.source.order, $1.node.agent.id) }
         for page in pages {
             tracks.append([(page.node.agent, nil)])
-            addTracks(page.node.children.map { ($0.agent, page.node.agent) })
         }
 
         // Weights are the gap that reaches each ring, in units of the inner pitch.
@@ -61,6 +76,7 @@ public struct WarpOrbitLayout {
         let stepY = outerY / total
         self.center = center
         spacing = min(stepX, stepY)
+        moonRadius = min(spacing * 0.5, Self.maxMoonRadius)
         var covered: CGFloat = 0
         rings = weights.map { weight in
             covered += weight
@@ -69,7 +85,7 @@ public struct WarpOrbitLayout {
             return CGRect(x: center.x - rx, y: center.y - ry, width: 2 * rx, height: 2 * ry)
         }
         let rotation = (time * 0.035).truncatingRemainder(dividingBy: 2 * .pi)
-        bodies = zip(tracks, rings).enumerated().flatMap { ring, track in
+        let orbitals = zip(tracks, rings).enumerated().flatMap { ring, track in
             let (agents, bounds) = track
             return agents.enumerated().map { index, entry in
                 let angle = -.pi / 2 + rotation + Double(ring) * 0.23 + 2 * .pi * Double(index) / Double(agents.count)
@@ -79,6 +95,21 @@ public struct WarpOrbitLayout {
                                             y: center.y + bounds.height / 2 * sin(angle)))
             }
         }
+
+        // Suborbitals circle their parent body, evenly spaced, the whole group turning together.
+        let placed = Dictionary(uniqueKeysWithValues: orbitals.map { ($0.id, $0) })
+        let moonRadius = self.moonRadius
+        let moons = nodes.flatMap { node -> [Body] in
+            guard let parent = placed[node.agent.id], !node.children.isEmpty else { return [] }
+            let turn = extraAngles[Self.moonGroupKey(parentID: node.agent.id)] ?? 0
+            return node.children.enumerated().map { index, child in
+                let angle = -.pi / 2 + rotation + turn + 2 * .pi * Double(index) / Double(node.children.count)
+                return Body(agent: child.agent, parent: node.agent, ring: parent.ring,
+                            center: CGPoint(x: parent.center.x + moonRadius * cos(angle),
+                                            y: parent.center.y + moonRadius * sin(angle)))
+            }
+        }
+        bodies = orbitals + moons
     }
 
     /// Each ring past the second opens this much wider than the gap before it.
@@ -118,13 +149,9 @@ public struct WarpOrbitLayout {
     }
 }
 
-/// How fast one Warp Core body turns around the pilot. Working spins it up toward `cap`;
-/// idle or failed lets it decay back to the `floor` drift, never below it.
+/// How fast one Warp Core body turns around the pilot. Working keeps spinning it up with no
+/// ceiling; idle or failed lets it decay to a standstill (speed 0), never backwards.
 public struct OrbitMomentum: Equatable, Sendable {
-    /// Today's slow drift, in rad/s. A new body starts here.
-    public static let floor: Double = 0.035
-    /// The fastest a body turns, in rad/s.
-    public static let cap: Double = 0.55
     /// Spin-up while working, in rad/s².
     public static let acceleration: Double = 0.0025
     /// Spin-down while idle or failed, in rad/s².
@@ -136,8 +163,9 @@ public struct OrbitMomentum: Equatable, Sendable {
     /// Extra angle accumulated so far, in radians, kept within one turn.
     public private(set) var angle: Double
 
-    public init(speed: Double = OrbitMomentum.floor, angle: Double = 0) {
-        self.speed = min(max(speed, Self.floor), Self.cap)
+    /// A new body starts at rest. A negative or non-finite speed is treated as 0.
+    public init(speed: Double = 0, angle: Double = 0) {
+        self.speed = speed.isFinite ? max(speed, 0) : 0
         self.angle = angle
     }
 
@@ -146,13 +174,13 @@ public struct OrbitMomentum: Equatable, Sendable {
     public mutating func advance(by dt: TimeInterval, status: Subagent.Status) {
         let step = min(max(dt, 0), Self.maxStep)
         switch status {
-        case .working: speed = min(Self.cap, speed + Self.acceleration * step)
-        case .idle, .failed: speed = max(Self.floor, speed - Self.deceleration * step)
+        case .working: speed += Self.acceleration * step
+        case .idle, .failed: speed = max(0, speed - Self.deceleration * step)
         }
         angle = (angle + speed * step).truncatingRemainder(dividingBy: 2 * .pi)
     }
 
-    /// Advances one momentum per agent: new agents start at the floor, agents that left are
+    /// Advances one momentum per agent: new agents start at rest, agents that left are
     /// dropped, and every remaining one takes the same step.
     public static func advance(_ momenta: inout [String: OrbitMomentum],
                                statuses: [String: Subagent.Status], by dt: TimeInterval) {

@@ -81,6 +81,12 @@ private struct WarpCoreReactor: View {
             for node in nodes {
                 statuses[node.agent.id] = node.agent.status
                 for child in node.children { statuses[child.agent.id] = child.agent.status }
+                // One shared turn per moon group keeps siblings evenly apart; it spins up while
+                // any of them works.
+                if !node.children.isEmpty {
+                    statuses[WarpOrbitLayout.moonGroupKey(parentID: node.agent.id)] =
+                        node.children.contains { $0.agent.status == .working } ? .working : .idle
+                }
             }
             let dt = lastFrame.map { date.timeIntervalSince($0) } ?? 0
             lastFrame = date
@@ -319,9 +325,15 @@ private struct WarpCoreReactor: View {
         for ring in layout.rings {
             context.stroke(Path(ellipseIn: ring), with: .color(.white.opacity(0.13)))
         }
+        // A faint moon path around each parent that has suborbitals.
+        let moonR = layout.moonRadius
+        for parent in layout.bodies where layout.bodies.contains(where: { $0.parent?.id == parent.id }) {
+            let path = CGRect(x: parent.center.x - moonR, y: parent.center.y - moonR, width: 2 * moonR, height: 2 * moonR)
+            context.stroke(Path(ellipseIn: path), with: .color(.white.opacity(0.09)), lineWidth: 0.6)
+        }
 
         let positions = Dictionary(uniqueKeysWithValues: layout.bodies.map { ($0.id, $0.center) })
-        for body in layout.bodies {
+        for body in layout.bodies where body.drawsLink {
             let origin = body.parent.flatMap { positions[$0.id] } ?? layout.center
             let color = body.parent.map { DeckTheme.seatColor($0.target) } ?? model.pilotAccent
             var link = Path()
