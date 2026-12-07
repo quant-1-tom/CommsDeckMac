@@ -13,6 +13,11 @@ import SwiftUI
 struct SidebarView: View {
 
     @ObservedObject var model: DeckViewModel
+    @StateObject private var drag = SidebarDragState()
+
+    private func dragValue(for section: DeckSection) -> String {
+        "\(drag.id.uuidString):\(section.rawValue)"
+    }
 
     /// Keeps retiring idle live agents while the window is open.
     private static let idleTimer = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
@@ -65,7 +70,7 @@ struct SidebarView: View {
 
     private var navigationSection: some View {
         VStack(alignment: .leading, spacing: 2) {
-            ForEach(DeckSection.allCases.filter { $0 != .system && $0 != .accounts }) { section in
+            ForEach(model.sidebarSections) { section in
                 let isSelected = (model.selectedSection == section && model.focusedSeatID == nil)
                 Button {
                     model.selectSection(section)
@@ -99,11 +104,39 @@ struct SidebarView: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .draggable(dragValue(for: section))
+                .dropDestination(for: String.self) { items, _ in
+                    guard items.count == 1,
+                          let source = model.sidebarSections.first(where: { dragValue(for: $0) == items[0] })
+                    else { return false }
+                    return withAnimation(.easeInOut(duration: 0.18)) {
+                        model.moveSidebarSection(source, to: section)
+                    }
+                } isTargeted: { targeted in
+                    if targeted {
+                        drag.dropTarget = section
+                    } else if drag.dropTarget == section {
+                        drag.dropTarget = nil
+                    }
+                }
+                .overlay {
+                    if drag.dropTarget == section {
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .strokeBorder(DeckTheme.brandPurple, lineWidth: 1)
+                            .allowsHitTesting(false)
+                    }
+                }
                 .help("Go to \(section.title)")
                 .accessibilityAddTraits(isSelected ? .isSelected : [])
             }
         }
     }
+}
+
+/// Keeps drag feedback local to this sidebar and gives each sidebar its own payload ID.
+private final class SidebarDragState: ObservableObject {
+    let id = UUID()
+    @Published var dropTarget: DeckSection?
 }
 
 /// The number on a navigation row, matching the Comms waiting count.

@@ -68,7 +68,7 @@ private struct WarpCoreReactor: View {
     /// from the pointer-down layout, so the ring's own spin is not counted as more drag.
     struct RingDrag {
         enum Target {
-            /// A main pilot ring, including Research's own outer ring. The rect is that ring's ellipse.
+            /// A main pilot ring. The rect is that ring's ellipse.
             case ring(Int, CGRect)
             /// A moon ring, including the rings around Browser and Social Media.
             /// The string is `moonGroupKey`. The point is the parent center.
@@ -257,7 +257,7 @@ private struct WarpCoreReactor: View {
         let node = graph.node(nodeID)
         let selected = model.warpSelectedNodeID == nodeID
         let isChild = body.parent != nil
-        // Browser and Social Media are side pilots: a pilot mark two thirds the main pilot's size.
+        // Side-pilot marks are two thirds of the main pilot's size.
         let sidePilot = body.sidePilot
         let radii = bodyRadii(body, layout: layout)
         let radius = radii.radius
@@ -343,7 +343,12 @@ private struct WarpCoreReactor: View {
     /// with the page's symbol in white and a faint halo, never an orbital dot.
     private func sidePilotMark(_ source: PageSource, agent: Subagent, radius: CGFloat, hovered: Bool) -> some View {
         let color = DeckTheme.seatColor(agent.target)
-        let symbol = source == .browser ? "globe" : "bubble.left.and.bubble.right.fill"
+        let symbol: String
+        switch source {
+        case .browser: symbol = "globe"
+        case .socialMedia: symbol = "bubble.left.and.bubble.right.fill"
+        case .research: symbol = "magnifyingglass"
+        }
         return ZStack {
             Circle().fill(color.opacity(hovered ? 1 : (agent.status == .failed ? 0.45 : 0.82)))
                 .frame(width: radius * 2, height: radius * 2)

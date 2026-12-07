@@ -19,6 +19,7 @@ import SwiftUI
 /// Primary navigation destinations in the left sidebar (Slides 01, 04, 05, 06).
 enum DeckSection: String, CaseIterable, Identifiable {
     case comms = "Comms"
+    case research = "Research Mode"
     case tasks = "Tasks"
     case flightLog = "Flight Log"
     case system = "System"
@@ -26,7 +27,6 @@ enum DeckSection: String, CaseIterable, Identifiable {
     case memory = "Memory"
     case browser = "Browser"
     case socialMedia = "Social Media"
-    case research = "Research Mode"
     case accounts = "Accounts"
     case settings = "Settings"
 
@@ -64,6 +64,24 @@ enum DeckSection: String, CaseIterable, Identifiable {
         case .settings:
             return "gearshape.fill"
         }
+    }
+}
+
+/// Persists the Sources order and appends newly available sections in case order.
+enum SidebarOrder {
+    static let storageKey = "CommsDeck.sidebarOrder"
+
+    static func load(defaults: UserDefaults = .standard) -> [DeckSection] {
+        let visible = DeckSection.allCases.filter { $0 != .system && $0 != .accounts }
+        let saved = defaults.stringArray(forKey: storageKey) ?? []
+        var seen = Set<DeckSection>()
+        let restored = saved.compactMap(DeckSection.init(rawValue:))
+            .filter { visible.contains($0) && seen.insert($0).inserted }
+        return restored + visible.filter { !seen.contains($0) }
+    }
+
+    static func save(_ order: [DeckSection], defaults: UserDefaults = .standard) {
+        defaults.set(order.map(\.rawValue), forKey: storageKey)
     }
 }
 
@@ -131,6 +149,21 @@ final class DeckViewModel: ObservableObject {
     static let refreshInterval: TimeInterval = 1.5
 
     // MARK: - Navigation & Split-Pane Layout State
+
+    @Published private(set) var sidebarSections = SidebarOrder.load()
+
+    func moveSidebarSection(_ section: DeckSection, to target: DeckSection) -> Bool {
+        guard let sourceIndex = sidebarSections.firstIndex(of: section),
+              let targetIndex = sidebarSections.firstIndex(of: target),
+              sourceIndex != targetIndex else { return false }
+
+        var order = sidebarSections
+        order.remove(at: sourceIndex)
+        order.insert(section, at: targetIndex)
+        sidebarSections = order
+        SidebarOrder.save(order)
+        return true
+    }
 
     /// UserDefaults keys for the pane widths, so a dragged layout survives relaunch (UI-11).
     nonisolated static let sidebarWidthKey = "CommsDeck.sidebarWidth"

@@ -144,7 +144,10 @@ Markdown links for file paths so the self-check can validate them.
   venue, link) from the OpenAlex works search with no API key, built and parsed in
   [ResearchSearch.swift](Sources/CommsDeckCore/ResearchSearch.swift). `PageSource.research`
   (crew name `Research`) is appended last in [PageAgent.swift](Sources/CommsDeckCore/PageAgent.swift),
-  so its Warp Core ring sits after Browser and Social Media and it shares the page column.
+  and uses the same page column. In Warp Core, Browser, Social Media, and Research Mode are
+  smaller fixed pilots outside the shared crew rings. Browser and Social Media sit left and
+  right at the main pilot's height, and Research Mode sits centered below. Each pilot's
+  suborbitals circle and link to their own pilot.
   [ResearchChecks.swift](Sources/CommsDeckSelfTest/ResearchChecks.swift) covers it.
 - **Self-checks** — From the worktree root outside the orbital sandbox, run
   `swift build --disable-sandbox && .build/debug/CommsDeckSelfTest`. The orbital

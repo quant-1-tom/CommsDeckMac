@@ -60,7 +60,9 @@ let commandPaletteChecks: [Check] = [
         let sources = "DeckSection.allCases.filter { $0 != .system && $0 != .accounts }"
         try expect(view.contains(sources), "sections must match the sidebar list")
         let sidebar = try paletteSource("Sources/CommsDeck/SidebarView.swift")
-        try expect(sidebar.contains(sources), "sidebar source list changed; update the palette")
+        let model = try paletteSource("Sources/CommsDeck/DeckViewModel.swift")
+        try expect(sidebar.contains("ForEach(model.sidebarSections)") && model.contains(sources),
+                   "sidebar and palette must offer the same sources")
         let content = try paletteSource("Sources/CommsDeck/ContentView.swift")
         try expect(content.contains(sources), "keyboard source list changed; update the palette")
         // Each palette action must call something the app already calls outside the palette.

@@ -37,15 +37,25 @@ private let sampleReply = """
 
 let researchChecks: [Check] = [
 
-    Check(name: "research: Research Mode is a sidebar source right after Social Media, before Accounts") {
+    Check(name: "research: Research Mode is the second sidebar source, right after Mission Control and before Tasks") {
         let model = try researchSource("Sources/CommsDeck/DeckViewModel.swift")
-        guard let social = model.range(of: "case socialMedia = \"Social Media\""),
+        guard let comms = model.range(of: "case comms = \"Comms\""),
               let research = model.range(of: "case research = \"Research Mode\""),
-              let accounts = model.range(of: "case accounts = \"Accounts\"") else {
-            throw CheckFailure(message: "DeckSection is missing Social Media, Research Mode or Accounts")
+              let tasks = model.range(of: "case tasks = \"Tasks\"") else {
+            throw CheckFailure(message: "DeckSection is missing Comms, Research Mode or Tasks")
         }
-        try expect(!model[social.upperBound..<research.lowerBound].contains("case "), "Research Mode is not right after Social Media")
-        try expect(research.upperBound < accounts.lowerBound, "Research Mode is not before Accounts")
+        try expect(!model[comms.upperBound..<research.lowerBound].contains("case "), "Research Mode is not right after Mission Control")
+        try expect(!model[research.upperBound..<tasks.lowerBound].contains("case "), "Tasks is not right after Research Mode")
+        let order = ["case comms = ", "case research = ", "case tasks = ", "case flightLog = ", "case system = ",
+                     "case github = ", "case memory = ", "case browser = ", "case socialMedia = ", "case accounts = ",
+                     "case settings = "]
+        var cursor = model.startIndex
+        for item in order {
+            guard let found = model.range(of: item, range: cursor..<model.endIndex) else {
+                throw CheckFailure(message: "DeckSection order is off at \(item)(want Mission Control, Research Mode, Tasks, …)")
+            }
+            cursor = found.upperBound
+        }
         let center = try researchSource("Sources/CommsDeck/SecondarySurfaceViews.swift")
         guard let socialView = center.range(of: "section == .socialMedia"),
               let researchView = center.range(of: "section == .research") else {

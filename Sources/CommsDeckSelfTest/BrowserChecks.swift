@@ -33,11 +33,11 @@ let browserChecks: [Check] = [
         let between = model[memory.upperBound..<browser.lowerBound]
         try expect(!between.contains("case "), "Browser does not come right after Memory")
         let sources = "DeckSection.allCases.filter { $0 != .system && $0 != .accounts }"
-        for file in ["SidebarView.swift", "CommandPaletteView.swift"] {
-            let text = try browserSource("Sources/CommsDeck/\(file)")
-            try expect(text.contains(sources),
-                       "\(file) no longer lists every source except System and Accounts, so Browser may be hidden")
-        }
+        let sidebar = try browserSource("Sources/CommsDeck/SidebarView.swift")
+        let palette = try browserSource("Sources/CommsDeck/CommandPaletteView.swift")
+        try expect(model.contains(sources) && sidebar.contains("ForEach(model.sidebarSections)"),
+                   "the sidebar must include Browser in its reorderable sources")
+        try expect(palette.contains(sources), "the command palette must include Browser")
     },
 
     Check(name: "browser: the center view hosts a web view with address, back, forward and reload") {

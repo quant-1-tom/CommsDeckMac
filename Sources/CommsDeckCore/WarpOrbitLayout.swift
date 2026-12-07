@@ -3,10 +3,9 @@ import Foundation
 
 /// Concentric tracks around the pilot for orbitals, with each suborbital on a small path
 /// around its own parent body (a moon), never on a pilot ring of its own.
-/// Ordinary orbitals share the inner rings. Browser and Social Media are side pilots: smaller
-/// pilot marks fixed left and right of the main pilot at its height, with their own
-/// suborbitals circling them. Any other standing page orbital (Research Mode) sits alone on
-/// its own ring outside the shared crew rings.
+/// Ordinary orbitals share the inner rings. Browser and Social Media sit level with the
+/// main pilot on its left and right, and Research Mode sits below it. These three smaller
+/// pilots are fixed outside the shared rings, with suborbitals circling each of them.
 /// The first two rings share one pitch. Each ring after that steps farther out, so a
 /// larger crew still shows which body belongs to which parent.
 public struct WarpOrbitLayout {
@@ -18,14 +17,14 @@ public struct WarpOrbitLayout {
         public let ring: Int
         public let center: CGPoint
         public var id: String { agent.id }
-        /// Set for Browser and Social Media: they are drawn as small pilots, not orbital dots.
+        /// The source represented by this smaller pilot mark.
         public var sidePilot: PageSource? {
             guard parent == nil, ring == WarpOrbitLayout.sidePilotRing else { return nil }
             return PageSource.standing(agent)
         }
 
         /// Whether the core draws a line to this body: from its parent, or from the pilot when
-        /// it has none. A standing page orbital (Browser, Social Media) with no parent gets no
+        /// it has none. A standing page agent with no parent gets no
         /// line to the pilot; its own suborbitals still link to it.
         public var drawsLink: Bool {
             !(parent == nil && PageSource.standing(agent) != nil)
@@ -49,8 +48,8 @@ public struct WarpOrbitLayout {
     /// The `ring` of a side pilot (and its suborbitals): it sits on no pilot ring.
     public static let sidePilotRing = -1
 
-    /// The page sources drawn as side pilots, left then right of the main pilot.
-    public static let sidePilotSources: [PageSource] = [.browser, .socialMedia]
+    /// The page sources drawn as side pilots, to the left, right, and below the main pilot.
+    public static let sidePilotSources: [PageSource] = [.browser, .socialMedia, .research]
 
     /// Radius of the main pilot mark, in points (the Warp Core view draws it at this size).
     public var pilotRadius: CGFloat { min(20, spacing * 0.48) }
@@ -58,7 +57,7 @@ public struct WarpOrbitLayout {
     /// Radius of a side pilot mark: two thirds of the main pilot's.
     public var sidePilotRadius: CGFloat { pilotRadius * 2 / 3 }
 
-    /// Horizontal room kept on each side for a side pilot and its moons, at most.
+    /// Maximum room reserved at an edge for a side pilot and its moons.
     private static let sidePilotReach: CGFloat = 2 * (20 * 2 / 3 + maxMoonRadius + 5 + 4)
 
     /// `time` turns every ring together at a fixed drift (`time × 0.035`); the geometry checks
@@ -73,10 +72,13 @@ public struct WarpOrbitLayout {
         // Rings 0 and 1 stay on that pitch. Ring 2 and later each open by `outerRingGrowth`.
         let weights = (0..<tracks.count).map { Self.ringGapWeight(index: $0) }
         let total = weights.reduce(0, +) + 0.6
-        let outerY = max(0, center.y - 5)
-        // With side pilots, keep room for them (and their moons) at the left and right edges.
-        let reserved = sides.isEmpty ? 0 : min(Self.sidePilotReach, center.x * 0.5)
-        let outerX = min(max(0, center.x - 5 - reserved), 1.8 * outerY)
+        // Reserve room for the fixed pilots and their moons at the sides and bottom.
+        let reservedX = sides[.browser] == nil && sides[.socialMedia] == nil
+            ? 0 : min(Self.sidePilotReach, center.x * 0.5)
+        let reservedY = sides[.research] == nil ? 0 : min(Self.sidePilotReach, center.y * 0.5)
+        let availableY = max(0, center.y - 5)
+        let outerX = min(max(0, center.x - 5 - reservedX), 1.8 * availableY)
+        let outerY = max(0, availableY - reservedY)
         let stepX = outerX / total
         let stepY = outerY / total
         self.center = center
@@ -101,13 +103,22 @@ public struct WarpOrbitLayout {
             }
         }
 
-        // Side pilots sit just outside the outermost ring, level with the main pilot, never moving.
-        let ringReach = rings.last.map { $0.width / 2 } ?? min(outerX, 40)
-        let sideOffset = max(0, min(ringReach + reserved / 2, center.x - reserved / 2))
-        let sideBodies = Self.sidePilotSources.enumerated().compactMap { index, source -> Body? in
+        // Fixed pilot marks sit outside the rings. Clamp Research inward for moon clearance.
+        let ringReachX = rings.last.map { $0.width / 2 } ?? min(outerX, 40)
+        let ringReachY = rings.last.map { $0.height / 2 } ?? min(outerY, 40)
+        let sideOffset = max(0, min(ringReachX + reservedX / 2, center.x - reservedX / 2))
+        let moonReach = moonRadius + min(5, spacing * 0.23)
+        let researchClearance = max(min(20, spacing * 0.48) * 2 / 3, moonReach) + 4
+        let bottomOffset = max(0, min(ringReachY + reservedY / 2, center.y - researchClearance))
+        let sideBodies = Self.sidePilotSources.compactMap { source -> Body? in
             guard let agent = sides[source] else { return nil }
-            let x = center.x + (index == 0 ? -sideOffset : sideOffset)
-            return Body(agent: agent, parent: nil, ring: Self.sidePilotRing, center: CGPoint(x: x, y: center.y))
+            let position: CGPoint
+            switch source {
+            case .browser: position = CGPoint(x: center.x - sideOffset, y: center.y)
+            case .socialMedia: position = CGPoint(x: center.x + sideOffset, y: center.y)
+            case .research: position = CGPoint(x: center.x, y: center.y + bottomOffset)
+            }
+            return Body(agent: agent, parent: nil, ring: Self.sidePilotRing, center: position)
         }
 
         // Suborbitals circle their parent body, evenly spaced, the whole group turning together.
@@ -127,8 +138,8 @@ public struct WarpOrbitLayout {
     }
 
     /// Which orbitals ride each pilot ring (inner first), and which agent is each side pilot.
-    /// Ordinary orbitals share the inner rings; Browser and Social Media (first of each) become
-    /// side pilots on no ring; every other standing page orbital gets a ring of its own.
+    /// Ordinary orbitals share the inner rings. The first standing agent for each side-pilot
+    /// source gets a fixed position, and any additional standing agents get individual rings.
     private static func assignTracks(_ nodes: [OrbitNode]) -> (tracks: [[Subagent]], sides: [PageSource: Subagent]) {
         var tracks: [[Subagent]] = []
         var remaining = nodes.filter { PageSource.standing($0.agent) == nil }.map(\.agent)[...]
@@ -249,7 +260,7 @@ public struct OrbitMomentum: Equatable, Sendable {
 
 /// Turns the Warp Core: every body keeps its own `OrbitMomentum` speed, but bodies that share
 /// a pilot ring all advance by one angle, the mean of their speeds times the clamped step, so
-/// they keep their even slots and can never overlap. A ring of one (Research Mode) therefore
+/// they keep their even slots and can never overlap. A ring of one therefore
 /// turns at its own speed. Suborbitals of one parent share the `moonGroupKey` angle, driven by
 /// the mean of the children's own speeds. Side pilots keep a speed but never turn.
 public struct RingSpin: Sendable {
