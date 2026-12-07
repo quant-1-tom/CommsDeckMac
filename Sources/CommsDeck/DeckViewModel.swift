@@ -25,6 +25,7 @@ enum DeckSection: String, CaseIterable, Identifiable {
     case github = "GitHub"
     case memory = "Memory"
     case browser = "Browser"
+    case socialMedia = "Social Media"
     case accounts = "Accounts"
     case settings = "Settings"
 
@@ -53,6 +54,8 @@ enum DeckSection: String, CaseIterable, Identifiable {
             return "books.vertical"
         case .browser:
             return "globe"
+        case .socialMedia:
+            return "bubble.left.and.bubble.right"
         case .accounts:
             return "key.fill"
         case .settings:
@@ -157,6 +160,10 @@ final class DeckViewModel: ObservableObject {
 
     /// Bumped to move keyboard focus to the Browser address field (⌘L while Browser is selected).
     @Published var browserAddressFocusRequest = 0
+
+    /// The Social Media source: one local store for its views, filters and selection.
+    /// Local records only; nothing here contacts X.
+    @Published var socialMedia = SocialMediaStore.sample()
 
     /// Whether the left sidebar is visible.
     @Published var isSidebarVisible: Bool = true

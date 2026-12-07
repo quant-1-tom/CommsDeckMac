@@ -6,6 +6,10 @@
 //  Scheduled, History, Channel map and Accounts all read the same `SocialMediaStore`, so a
 //  decision in one view shows in the others.
 //
+//  Each identity is run by a Grok manager (`SocialManager`) that can start Codex, Vibe or
+//  Claude helpers through the existing sub-agent tags to draft a post or a strategy note.
+//  Helpers draft only; the owner approves the exact public action.
+//
 //  Local records only. Nothing here talks to X or any provider, holds a
 //  credential, or sends a post. "Approve" moves a local record to Scheduled; it does not
 //  publish. Provider connection, the credential broker and the exact-action inspector are
@@ -70,6 +74,109 @@ public enum SocialConnection: String, Codable, Sendable {
     case connected = "Connected"
     case paused = "Paused"
     case needsReconnect = "Needs reconnect"
+}
+
+// MARK: - Identity managers and their helpers
+
+/// The agent kinds a manager can start to draft. They draft only; they never post.
+public enum SocialHelperKind: String, CaseIterable, Identifiable, Codable, Sendable {
+    case codex
+    case vibe
+    case claude
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .codex: return "Codex"
+        case .vibe: return "Vibe"
+        case .claude: return "Claude"
+        }
+    }
+}
+
+/// What a helper is asked to write. Both come back as local text for the owner.
+public enum SocialHelperJob: String, CaseIterable, Identifiable, Codable, Sendable {
+    case draftPost = "Draft a post"
+    case strategyNote = "Strategy note"
+
+    public var id: String { rawValue }
+
+    /// Suffix for the helper's sub-agent name, such as QuantshellDraft.
+    var nameSuffix: String {
+        switch self {
+        case .draftPost: return "Draft"
+        case .strategyNote: return "Plan"
+        }
+    }
+}
+
+/// The Grok agent that runs one identity, named for it ("@Quantshell" is run by Grok as
+/// "Quantshell"). It starts helpers through the crew's existing sub-agent path: the
+/// `[[subagent: kind as Name]]` tag parsed by `Subagents.extract`. Helpers draft only; the
+/// owner still approves the exact public action in Needs review. Nothing here starts an agent.
+public struct SocialManager: Identifiable, Equatable, Codable, Sendable {
+    /// The seat kind that runs every identity manager.
+    public static let seat = "grok"
+
+    public let identity: String
+    public var id: String { identity }
+    public var seat: String { Self.seat }
+    /// Sub-agent name: the identity without "@", such as "Quantshell".
+    public var name: String {
+        let letters = identity.unicodeScalars.filter { CharacterSet.alphanumerics.contains($0) }
+        return String(String.UnicodeScalarView(letters).prefix(15))
+    }
+    public var helperKinds: [SocialHelperKind] { SocialHelperKind.allCases }
+    public var label: String { "Grok manager \u{00B7} \(identity)" }
+
+    public init(identity: String) {
+        self.identity = identity
+    }
+
+    /// The helper's sub-agent name for a job, such as QuantshellDraft or QuantshellPlan.
+    public func helperName(for job: SocialHelperJob) -> String { name + job.nameSuffix }
+
+    /// The task a helper gets. It says the helper drafts only and the owner approves.
+    public func helperTask(job: SocialHelperJob, account: SocialAccount, brief: String) -> String {
+        let what = job == .draftPost
+            ? "Draft one \(account.provider.rawValue) post of at most \(account.provider.characterLimit) characters"
+            : "Write a short strategy note"
+        return [
+            "\(what) for \(identity) (\(account.provider.rawValue) \(account.handle)).",
+            "Brief: \(brief.trimmingCharacters(in: .whitespacesAndNewlines))",
+            "Draft only. Return the text in your answer. Do not post, schedule, or contact \(account.provider.rawValue), and use no credentials.",
+            "The \(identity) manager adds your text to Drafts on this Mac; the owner reviews and approves the exact public action.",
+        ].joined(separator: "\n")
+    }
+
+    /// The start command for a helper, as the existing sub-agent path reads it.
+    public func helperCommand(kind: SocialHelperKind, job: SocialHelperJob, account: SocialAccount, brief: String) -> SubagentCommand {
+        .start(target: kind.rawValue, name: helperName(for: job), turns: nil,
+               task: helperTask(job: job, account: account, brief: brief))
+    }
+
+    /// The lines the manager ends its reply with to start the helper. Building them starts nothing.
+    public func helperTag(kind: SocialHelperKind, job: SocialHelperJob, account: SocialAccount, brief: String) -> String {
+        "[[subagent: \(kind.rawValue) as \(helperName(for: job))]]\n" + helperTask(job: job, account: account, brief: brief)
+    }
+}
+
+/// A strategy note a helper wrote for an identity. Local text only; never published.
+public struct SocialStrategyNote: Identifiable, Equatable, Codable, Sendable {
+    public let id: String
+    public let identity: String
+    public let helper: SocialHelperKind
+    public var text: String
+    public var createdAt: Date
+
+    public init(id: String, identity: String, helper: SocialHelperKind, text: String, createdAt: Date) {
+        self.id = id
+        self.identity = identity
+        self.helper = helper
+        self.text = text
+        self.createdAt = createdAt
+    }
 }
 
 /// One provider profile, assigned to the agent identity that manages it.
@@ -154,6 +261,8 @@ public struct SocialMediaStore: Equatable, Sendable {
 
     public private(set) var accounts: [SocialAccount]
     public private(set) var posts: [SocialPost]
+    /// Strategy notes helpers wrote, newest last. Local text only.
+    public private(set) var strategyNotes: [SocialStrategyNote] = []
 
     public var page: SocialMediaPage
     public var search = ""
@@ -189,6 +298,11 @@ public struct SocialMediaStore: Equatable, Sendable {
         for account in accounts where !seen.contains(account.identity) { seen.append(account.identity) }
         return seen
     }
+
+    /// One Grok manager per identity, in identity order.
+    public var managers: [SocialManager] { identities.map(SocialManager.init(identity:)) }
+
+    public func manager(for identity: String) -> SocialManager? { managers.first { $0.identity == identity } }
 
     public var pendingReviewCount: Int { posts.filter { $0.state == .needsReview }.count }
 
@@ -368,6 +482,30 @@ public struct SocialMediaStore: Equatable, Sendable {
         status = "Schedule cancelled. Returned to Drafts."
         reconcileSelection()
         return true
+    }
+
+    /// Adds a helper's post text as a local Draft. It still goes through Needs review and
+    /// the owner's approval; nothing is posted.
+    @discardableResult
+    public mutating func addHelperDraft(accountID: String, helper: SocialHelperKind, title: String, text: String,
+                                        now: Date = Date()) -> String? {
+        guard let account = account(accountID) else {
+            status = "Choose an account."
+            return nil
+        }
+        let id = "local-\(UUID().uuidString.prefix(8).lowercased())"
+        posts.append(SocialPost(id: id, title: title, text: text, accountID: accountID, state: .draft,
+                                author: "\(helper.displayName) for the \(account.identity) manager", updatedAt: now))
+        open(postID: id)
+        status = "\(helper.displayName) draft added to Drafts on this Mac. Review it before it can be scheduled."
+        return id
+    }
+
+    /// Keeps a helper's strategy note for an identity. Local text only.
+    public mutating func addStrategyNote(identity: String, helper: SocialHelperKind, text: String, now: Date = Date()) {
+        strategyNotes.append(SocialStrategyNote(id: "note-\(UUID().uuidString.prefix(8).lowercased())",
+                                                identity: identity, helper: helper, text: text, createdAt: now))
+        status = "\(helper.displayName) strategy note saved for \(identity) on this Mac."
     }
 
     /// Adds an empty draft for an account and opens it in Drafts.

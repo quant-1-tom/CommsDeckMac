@@ -6,7 +6,7 @@
 //  Accounts, all over the one local `SocialMediaStore` held by the view model. The view, filters
 //  and selection live in that store, so they are restored when the owner comes back.
 //
-//  Local records only. No view here calls Bluesky or Mastodon; approving moves a local record
+//  Local records only. No view here calls X; approving moves a local record
 //  to Scheduled and says that nothing was sent.
 //
 
@@ -71,7 +71,7 @@ struct SocialMediaView: View {
                 .background(DeckTheme.brandPurple.opacity(0.22))
                 .foregroundStyle(DeckTheme.brandPurple)
                 .clipShape(Capsule())
-                .help("Nothing here connects to or posts on Bluesky or Mastodon.")
+                .help("Nothing here connects to or posts on X.")
             Spacer()
             Button("New draft") {
                 let account = store.accountFilter ?? store.accounts.first?.id
@@ -258,7 +258,32 @@ struct SocialMediaView: View {
                 .background(DeckTheme.cardBackground)
                 .clipShape(RoundedRectangle(cornerRadius: 8))
             }
+            ForEach(store.managers) { manager in
+                managerCard(manager)
+            }
         }
+    }
+
+    /// The Grok manager for an identity and the helpers it can start. Display only: this
+    /// view starts no agent. Helpers draft; the owner approves the exact public action.
+    private func managerCard(_ manager: SocialManager) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(manager.label).font(.body.weight(.medium))
+            Text("Grok agent \(manager.name) runs \(manager.identity). It can start "
+                 + manager.helperKinds.map(\.displayName).joined(separator: ", ")
+                 + " helpers to draft a post or a strategy note.")
+                .font(.caption).foregroundStyle(.secondary)
+            Text("Helpers draft only. You approve the exact post in Needs review. Nothing is posted to X.")
+                .font(.caption).foregroundStyle(.secondary)
+            ForEach(store.strategyNotes.filter { $0.identity == manager.identity }) { note in
+                Text("\(note.helper.displayName) strategy note: \(note.text)").font(.caption)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(10)
+        .background(DeckTheme.cardBackground)
+        .clipShape(RoundedRectangle(cornerRadius: 8))
+        .accessibilityElement(children: .combine)
     }
 
     private var reviewSheetBinding: Binding<Bool> {
@@ -333,6 +358,11 @@ struct SocialChannelMapView: View {
                     VStack(alignment: .leading, spacing: 6) {
                         selectButton(group.identity, .identity(accountID: group.account.id), font: .subheadline.weight(.semibold))
                         Text(group.account.handle).font(.caption2).foregroundStyle(.secondary)
+                        if let manager = store.manager(for: group.identity) {
+                            Text("\(manager.label) \u{00B7} helpers: "
+                                 + manager.helperKinds.map(\.displayName).joined(separator: ", "))
+                                .font(.caption2).foregroundStyle(.secondary)
+                        }
                         ForEach(group.posts) { post in
                             Button { openPost(post.id) } label: {
                                 HStack {
