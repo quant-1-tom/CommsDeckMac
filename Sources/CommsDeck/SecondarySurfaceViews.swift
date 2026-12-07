@@ -55,6 +55,8 @@ struct SecondarySurfaceCenterView: View {
 
             if section == .memory {
                 MemoryView(root: model.memoryRoot)
+            } else if section == .browser {
+                BrowserView(model: model)
             } else {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 18) {
@@ -84,7 +86,7 @@ struct SecondarySurfaceCenterView: View {
                                 githubAccounts: model.githubAccounts,
                                 grokFolder: model.grokFolderState()
                             )
-                        case .comms, .github, .memory:
+                        case .comms, .github, .memory, .browser:
                             EmptyView()
                         }
                     }

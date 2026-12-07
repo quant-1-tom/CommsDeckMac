@@ -24,6 +24,7 @@ enum DeckSection: String, CaseIterable, Identifiable {
     case system = "System"
     case github = "GitHub"
     case memory = "Memory"
+    case browser = "Browser"
     case accounts = "Accounts"
     case settings = "Settings"
 
@@ -50,6 +51,8 @@ enum DeckSection: String, CaseIterable, Identifiable {
             return "arrow.triangle.branch"
         case .memory:
             return "books.vertical"
+        case .browser:
+            return "globe"
         case .accounts:
             return "key.fill"
         case .settings:
@@ -151,6 +154,9 @@ final class DeckViewModel: ObservableObject {
 
     /// Bumped to move keyboard focus to the sidebar (⌥⌘1, or when the palette closes).
     @Published var sidebarFocusRequest = 0
+
+    /// Bumped to move keyboard focus to the Browser address field (⌘L while Browser is selected).
+    @Published var browserAddressFocusRequest = 0
 
     /// Whether the left sidebar is visible.
     @Published var isSidebarVisible: Bool = true

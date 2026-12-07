@@ -132,6 +132,13 @@ Markdown links for file paths so the self-check can validate them.
   the composer above Send and beside Approve; merge and push show it in their dialog or tooltip.
   App storage is "stored on this Mac", never "local inference";
   [OutboundDisclosureChecks.swift](Sources/CommsDeckSelfTest/OutboundDisclosureChecks.swift) enforces both.
+- **Browser source** — [BrowserView.swift](Sources/CommsDeck/BrowserView.swift) is the owner's
+  Browser page (address field, back, forward, reload, and a `WKWebView` with a non-persistent
+  data store), shown by [SecondarySurfaceViews.swift](Sources/CommsDeck/SecondarySurfaceViews.swift).
+  [BrowserAddress.swift](Sources/CommsDeckCore/BrowserAddress.swift) adds `https://` when no scheme
+  was typed and loads only http and https. ⌘L in [CommsDeckApp.swift](Sources/CommsDeck/CommsDeckApp.swift)
+  focuses the address field only while Browser is selected. No agent drives it.
+  [BrowserChecks.swift](Sources/CommsDeckSelfTest/BrowserChecks.swift) covers it.
 - **Self-checks** — From the worktree root outside the orbital sandbox, run
   `swift build --disable-sandbox && .build/debug/CommsDeckSelfTest`. The orbital
   sandbox can block build metadata, temporary fixtures, and local Git writes.

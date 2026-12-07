@@ -45,6 +45,13 @@ struct CommsDeckApp: App {
                     model.sidebarFocusRequest += 1
                 }
                 .keyboardShortcut("1", modifiers: [.command, .option])
+
+                // ⌘L focuses the Browser address field, and only while Browser is selected.
+                Button("Open Location\u{2026}") {
+                    model.browserAddressFocusRequest += 1
+                }
+                .keyboardShortcut("l", modifiers: [.command])
+                .disabled(model.selectedSection != .browser)
             }
         }
 
