@@ -71,6 +71,15 @@ struct SidebarView: View {
     private var navigationSection: some View {
         VStack(alignment: .leading, spacing: 2) {
             ForEach(model.sidebarSections) { section in
+                let previous = model.sidebarSections.prefix(while: { $0 != section }).last
+                if let group = section.demoGroup, previous?.demoGroup != group {
+                    Text(group)
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .padding(.leading, 8)
+                        .padding(.top, 8)
+                        .accessibilityAddTraits(.isHeader)
+                }
                 let isSelected = (model.selectedSection == section && model.focusedSeatID == nil)
                 Button {
                     model.selectSection(section)

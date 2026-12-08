@@ -31,8 +31,10 @@ struct SecondarySurfaceCenterView: View {
                 .buttonStyle(.plain)
                 .help("Toggle Left Sidebar")
 
-                Text((section == .accounts ? DeckSection.settings : section).rawValue)
-                    .font(.headline)
+                if section.demoGroup == nil {
+                    Text((section == .accounts ? DeckSection.settings : section).rawValue)
+                        .font(.headline)
+                }
 
                 Spacer()
 
@@ -90,6 +92,12 @@ struct SecondarySurfaceCenterView: View {
                                 githubAccounts: model.githubAccounts,
                                 grokFolder: model.grokFolderState()
                             )
+                        case .agentSandbox, .systemsArchitect, .intelligenceRefinery, .nodeExplorer,
+                             .agentArena, .memoryAtlas, .networkObservatory, .securityOperations,
+                             .computeFoundry, .contextInspector, .consensusChamber, .economicEngine,
+                             .timeMachine, .toolForge, .automationStudio:
+                            DemoFeatureView(section: section)
+                                .id(section)
                         case .inspire:
                             EmptyView()
                         case .comms, .github, .memory, .browser, .socialMedia, .research:

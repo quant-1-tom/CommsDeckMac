@@ -30,6 +30,21 @@ enum DeckSection: String, CaseIterable, Identifiable {
     case accounts = "Accounts"
     case settings = "Settings"
     case inspire = "Inspire"
+    case agentSandbox = "Agent Sandbox"
+    case systemsArchitect = "Systems Architect"
+    case intelligenceRefinery = "Intelligence Refinery"
+    case nodeExplorer = "Node Explorer"
+    case agentArena = "Agent Arena"
+    case memoryAtlas = "Memory Atlas"
+    case networkObservatory = "Network Observatory"
+    case securityOperations = "Security Operations Centre"
+    case computeFoundry = "Compute Foundry"
+    case contextInspector = "Context Inspector"
+    case consensusChamber = "Consensus Chamber"
+    case economicEngine = "Economic Engine"
+    case timeMachine = "Time Machine"
+    case toolForge = "Tool Forge"
+    case automationStudio = "Automation Studio"
 
     var id: String { rawValue }
 
@@ -66,6 +81,55 @@ enum DeckSection: String, CaseIterable, Identifiable {
             return "gearshape.fill"
         case .inspire:
             return "sparkles"
+        case .agentSandbox:
+            return "square.grid.2x2"
+        case .systemsArchitect:
+            return "point.3.connected.trianglepath.dotted"
+        case .intelligenceRefinery:
+            return "doc.text.magnifyingglass"
+        case .nodeExplorer:
+            return "circle.hexagongrid"
+        case .agentArena:
+            return "chart.bar"
+        case .memoryAtlas:
+            return "map"
+        case .networkObservatory:
+            return "network"
+        case .securityOperations:
+            return "shield.lefthalf.filled"
+        case .computeFoundry:
+            return "server.rack"
+        case .contextInspector:
+            return "chart.bar.doc.horizontal"
+        case .consensusChamber:
+            return "person.3"
+        case .economicEngine:
+            return "sterlingsign.circle"
+        case .timeMachine:
+            return "clock.arrow.circlepath"
+        case .toolForge:
+            return "wrench.and.screwdriver"
+        case .automationStudio:
+            return "arrow.triangle.branch"
+        }
+    }
+
+    var demoGroup: String? {
+        switch self {
+        case .agentSandbox, .systemsArchitect, .consensusChamber, .timeMachine:
+            return "Operations"
+        case .intelligenceRefinery, .nodeExplorer, .agentArena, .memoryAtlas, .contextInspector:
+            return "Intelligence"
+        case .networkObservatory, .computeFoundry, .economicEngine:
+            return "Infrastructure"
+        case .securityOperations:
+            return "Security"
+        case .toolForge:
+            return "Development"
+        case .automationStudio:
+            return "Automation"
+        default:
+            return nil
         }
     }
 }

@@ -30,6 +30,10 @@ if CommandLine.arguments.contains("--voxtype") {
     exit(runChecks(voxtypeChecks) == 0 ? 0 : 1)
 }
 
+if CommandLine.arguments.contains("--demo-features") {
+    exit(runChecks(demoFeatureChecks) == 0 ? 0 : 1)
+}
+
 // Results are cached per commit in `.build/commsdeck-selfcheck.json`. With `--if-changed`,
 // a clean tree whose commit already passed is not checked again.
 let packageFolder = URL(fileURLWithPath: FileManager.default.currentDirectoryPath, isDirectory: true)
@@ -42,7 +46,7 @@ if CommandLine.arguments.contains("--if-changed"), let record = cache.load(), re
 }
 
 let existingChecks = mailboxChecks + mcpChecks + systemChecks + seatConfigurationChecks + grokChecks + dispatchChecks + codexChecks + claudeChecks + workspaceChecks + githubChecks + gitChecks + agentGitHubChecks + agentAccessChecks + sandboxEnforcementChecks + shellPolicyChecks + policySchemaChecks + credentialBrokerChecks + policyInheritanceChecks + actionPolicyBrokerChecks + actionGateChecks + pilotChecks + resetChecks + repositoryContextChecks + versionChecks + updateChecks + messageDeleteChecks + agentOrderChecks + replyTimeLimitChecks + warpCoreChecks + taskChecks + schedulerChecks + attachmentChecks + subagentChecks + accountUsageChecks + contextUsageChecks + cancellationChecks + briefingChecks + accountSignInChecks + installCommandChecks + standingStateChecks
-let allChecks = existingChecks + orbitalProgressChecks + orbitalMemoryChecks + vibeChecks + devinChecks + agentMapChecks + pullRequestReviewChecks + orbitalChoiceChecks + ownerGitApprovalChecks + adversarialDenialChecks + localStateChecks + outboundDisclosureChecks + eventStoreChecks + stdinPipeChecks + agentProtocolChecks + statusVocabularyChecks + approvalInspectorChecks + backupChecks + diagnosticsChecks + retentionChecks + warpGraphChecks + warpInspectorChecks + composerReceiptChecks + traceTimelineChecks + settingsChecks + commandPaletteChecks + browserChecks + socialMediaChecks + pageAgentChecks + researchChecks + sidebarOrderChecks
+let allChecks = existingChecks + orbitalProgressChecks + orbitalMemoryChecks + vibeChecks + devinChecks + agentMapChecks + pullRequestReviewChecks + orbitalChoiceChecks + ownerGitApprovalChecks + adversarialDenialChecks + localStateChecks + outboundDisclosureChecks + eventStoreChecks + stdinPipeChecks + agentProtocolChecks + statusVocabularyChecks + approvalInspectorChecks + backupChecks + diagnosticsChecks + retentionChecks + warpGraphChecks + warpInspectorChecks + composerReceiptChecks + traceTimelineChecks + settingsChecks + commandPaletteChecks + browserChecks + socialMediaChecks + pageAgentChecks + researchChecks + sidebarOrderChecks + demoFeatureChecks
 let failures = runChecks(allChecks + voxtypeChecks)
 if let commit = gitBefore?.commit {
     // A tree that changed during the run is recorded as not clean, so it is never reused.
