@@ -37,6 +37,29 @@ private let sampleReply = """
 
 let researchChecks: [Check] = [
 
+    Check(name: "research: the reading dock adds by ID, restores in order and saves removals") {
+        let suite = "CommsDeckSelfTest.ReadingDock.\(UUID().uuidString)"
+        let defaults = try graphUnwrapResearch(UserDefaults(suiteName: suite), "reading dock defaults")
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let papers = try ResearchSearch.parse(Data(sampleReply.utf8))
+        let first = papers[0]
+        let duplicate = ResearchPaper(id: first.id, title: "A different title", authors: [],
+                                      year: nil, venue: nil, link: first.link)
+        var dock = ResearchReadingDock(defaults: defaults)
+        try expectEqual(dock.papers, [], "empty on first load")
+        try expect(dock.add(first), "adds a new paper")
+        try expect(!dock.add(duplicate), "rejects a duplicate ID")
+        try expect(dock.add(papers[1]), "adds a second paper")
+        try expectEqual(dock.papers, Array(papers.prefix(2)), "order and original details are preserved")
+
+        var restored = ResearchReadingDock(defaults: defaults)
+        try expectEqual(restored.papers, dock.papers, "restores paper details and order")
+        restored.remove(id: first.id)
+        try expectEqual(restored.papers, [papers[1]], "removes only the selected paper")
+        try expectEqual(ResearchReadingDock(defaults: defaults).papers, [papers[1]], "restores after removal")
+    },
+
     Check(name: "research: Research Mode is the second sidebar source, right after Mission Control and before Tasks") {
         let model = try researchSource("Sources/CommsDeck/DeckViewModel.swift")
         guard let comms = model.range(of: "case comms = \"Comms\""),

@@ -11,7 +11,7 @@
 import CommsDeckCore
 import SwiftUI
 
-/// Research Mode's query, results and status. Held by the view model so a search survives
+/// Research Mode's query, results, status and dock. Held by the view model so a search survives
 /// leaving the page. Kept in an object because this toolchain has no `@State` macro plugin.
 @MainActor
 final class ResearchPageModel: ObservableObject {
@@ -22,7 +22,18 @@ final class ResearchPageModel: ObservableObject {
     /// The query the shown results are for.
     @Published private(set) var searchedQuery: String?
 
+    @Published private(set) var readingDock = ResearchReadingDock()
+
     private var task: Task<Void, Never>?
+
+    @discardableResult
+    func addToReadingDock(_ paper: ResearchPaper) -> Bool {
+        readingDock.add(paper)
+    }
+
+    func removeFromReadingDock(id: String) {
+        readingDock.remove(id: id)
+    }
 
     /// Searches OpenAlex for the typed query, replacing any search still running.
     func search() {
@@ -109,8 +120,61 @@ struct ResearchView: View {
                 .padding(18)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
+            Divider().overlay(DeckTheme.subtleBorder)
+            readingDock
         }
         .onAppear { isSearchFocused = true }
+    }
+
+    private var readingDock: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Reading Dock").font(.headline)
+            if research.readingDock.papers.isEmpty {
+                Text("Drag a paper here or click Add on a search result.")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+            } else {
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 8) {
+                        ForEach(research.readingDock.papers) { paper in
+                            HStack {
+                                Link(destination: paper.link) {
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        Text(paper.title).font(.callout)
+                                        Text("\(paper.authorLine) · \(paper.year.map(String.init) ?? "Year unknown")")
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .multilineTextAlignment(.leading)
+                                    .contentShape(Rectangle())
+                                }
+                                Button {
+                                    research.removeFromReadingDock(id: paper.id)
+                                } label: {
+                                    Image(systemName: "xmark.circle")
+                                }
+                                .accessibilityLabel("Remove \(paper.title) from Reading Dock")
+                                .help("Remove from Reading Dock")
+                            }
+                        }
+                    }
+                }
+                .frame(height: 100)
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(DeckTheme.cardBackground)
+        .contentShape(Rectangle())
+        .dropDestination(for: String.self) { items, _ in
+            var added = false
+            for paper in research.papers where items.contains(paper.id) {
+                if research.addToReadingDock(paper) { added = true }
+            }
+            return added
+        }
     }
 
     private var emptyText: String {
@@ -139,13 +203,20 @@ struct ResearchView: View {
             }
             .font(.caption)
             .foregroundStyle(.secondary)
-            Link(paper.link.absoluteString, destination: paper.link)
-                .font(.caption)
+            HStack {
+                Link(paper.link.absoluteString, destination: paper.link)
+                    .font(.caption)
+                Spacer()
+                Button("Add") { research.addToReadingDock(paper) }
+                    .accessibilityLabel("Add \(paper.title) to Reading Dock")
+                    .disabled(research.readingDock.papers.contains { $0.id == paper.id })
+            }
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(DeckTheme.cardBackground, in: RoundedRectangle(cornerRadius: 10))
         .overlay(RoundedRectangle(cornerRadius: 10).stroke(DeckTheme.subtleBorder))
-        .accessibilityElement(children: .combine)
+        .contentShape(Rectangle())
+        .draggable(paper.id)
     }
 }

@@ -632,6 +632,8 @@ struct CommsFeedView: View {
                     }
             }
 
+            ComposerDictation(draft: $model.draftText)
+
             // Feedback status
             if !model.statusBanner.isEmpty {
                 Text(model.statusBanner)
@@ -645,6 +647,124 @@ struct CommsFeedView: View {
         .onDrop(of: ["public.file-url"], isTargeted: nil) { providers in
             acceptDroppedFiles(providers)
         }
+    }
+}
+
+
+@MainActor
+private struct ComposerDictation: View {
+    @Binding var draft: String
+    @StateObject private var state = DictationState()
+
+    private final class DictationState: ObservableObject {
+        @Published var recording: Voxtype.Recording?
+        @Published var progress: String?
+        @Published var error: String?
+        var cancelOnStart = false
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 8) {
+                if state.recording != nil {
+                    button("Stop dictation", icon: "stop.fill", action: stop)
+                    button("Cancel dictation", icon: "xmark", action: cancel)
+                    Text(state.progress ?? "Recording")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } else {
+                    button("Start dictation with Voxtype", icon: "mic", action: start)
+                    if let progress = state.progress {
+                        Text(progress)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+            .disabled(state.progress != nil)
+
+            if let error = state.error {
+                Text(error)
+                    .font(.caption)
+                    .foregroundStyle(Color.red)
+            }
+        }
+        .onDisappear {
+            state.cancelOnStart = true
+            if state.progress == nil { cancel() }
+        }
+    }
+
+    private func button(_ title: String, icon: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: icon)
+                .font(.system(size: 14, weight: .semibold))
+                .frame(width: ComposerMetrics.lineHeight, height: ComposerMetrics.lineHeight)
+                .background(DeckTheme.cardBackground, in: RoundedRectangle(cornerRadius: 8))
+        }
+        .buttonStyle(.plain)
+        .help(title)
+        .accessibilityLabel(title)
+    }
+
+    private func start() {
+        state.cancelOnStart = false
+        state.error = nil
+        state.progress = "Starting dictation…"
+        Task {
+            do {
+                state.recording = try await Task.detached(priority: .userInitiated) {
+                    try Voxtype.Recording.start()
+                }.value
+            } catch {
+                announce(error)
+            }
+            state.progress = nil
+            if state.cancelOnStart { cancel() }
+        }
+    }
+
+    private func stop() {
+        guard let recording = state.recording else { return }
+        state.recording = nil
+        state.error = nil
+        state.progress = "Transcribing…"
+        Task {
+            defer { state.progress = nil }
+            do {
+                let text = try await Task.detached(priority: .userInitiated) {
+                    try recording.stop()
+                }.value
+                draft = Voxtype.appending(text, to: draft)
+            } catch {
+                announce(error)
+            }
+        }
+    }
+
+    private func cancel() {
+        guard let recording = state.recording else { return }
+        state.error = nil
+        state.progress = "Cancelling dictation…"
+        Task {
+            defer { state.progress = nil }
+            do {
+                try await Task.detached(priority: .userInitiated) { try recording.cancel() }.value
+                state.recording = nil
+            } catch {
+                announce(error)
+            }
+        }
+    }
+
+    private func announce(_ error: Error) {
+        let message = error.localizedDescription
+        state.error = message
+        NSAccessibility.post(
+            element: (NSApp.keyWindow as Any?) ?? NSApp as Any,
+            notification: .announcementRequested,
+            userInfo: [.announcement: message, .priority: NSAccessibilityPriorityLevel.high.rawValue]
+        )
     }
 }
 

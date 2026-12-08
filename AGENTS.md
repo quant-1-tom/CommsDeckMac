@@ -149,6 +149,10 @@ Markdown links for file paths so the self-check can validate them.
   right at the main pilot's height, and Research Mode sits centered below. Each pilot's
   suborbitals circle and link to their own pilot.
   [ResearchChecks.swift](Sources/CommsDeckSelfTest/ResearchChecks.swift) covers it.
+- **Composer dictation** — [CommsFeedView.swift](Sources/CommsDeck/CommsFeedView.swift)
+  starts or cancels Voxtype from Mission Control and appends finished speech to the draft.
+  [Voxtype.swift](Sources/CommsDeckCore/Voxtype.swift) handles file-mode recording and JSON.
+  Run [VoxtypeChecks.swift](Sources/CommsDeckSelfTest/VoxtypeChecks.swift) with the self-check executable’s `--voxtype` option.
 - **Self-checks** — From the worktree root outside the orbital sandbox, run
   `swift build --disable-sandbox && .build/debug/CommsDeckSelfTest`. The orbital
   sandbox can block build metadata, temporary fixtures, and local Git writes.

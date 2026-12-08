@@ -29,6 +29,7 @@ enum DeckSection: String, CaseIterable, Identifiable {
     case socialMedia = "Social Media"
     case accounts = "Accounts"
     case settings = "Settings"
+    case inspire = "Inspire"
 
     var id: String { rawValue }
 
@@ -63,6 +64,8 @@ enum DeckSection: String, CaseIterable, Identifiable {
             return "key.fill"
         case .settings:
             return "gearshape.fill"
+        case .inspire:
+            return "sparkles"
         }
     }
 }

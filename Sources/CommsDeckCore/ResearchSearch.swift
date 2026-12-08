@@ -10,7 +10,7 @@
 import Foundation
 
 /// One paper in a Research Mode result list.
-public struct ResearchPaper: Equatable, Identifiable, Sendable {
+public struct ResearchPaper: Codable, Equatable, Identifiable, Sendable {
     /// The OpenAlex work id, such as `https://openalex.org/W2111312937`.
     public let id: String
     public let title: String
@@ -33,6 +33,40 @@ public struct ResearchPaper: Equatable, Identifiable, Sendable {
     public var authorLine: String {
         guard !authors.isEmpty else { return "Unknown authors" }
         return authors.count > 3 ? authors.prefix(3).joined(separator: ", ") + " et al." : authors.joined(separator: ", ")
+    }
+}
+
+/// The papers saved in Research Mode, in the order they were added.
+public struct ResearchReadingDock {
+    private static let defaultsKey = "researchReadingDock"
+    public private(set) var papers: [ResearchPaper]
+    private let defaults: UserDefaults
+
+    public init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        let stored = defaults.data(forKey: Self.defaultsKey)
+            .flatMap { try? JSONDecoder().decode([ResearchPaper].self, from: $0) } ?? []
+        var seen = Set<String>()
+        papers = stored.filter { seen.insert($0.id).inserted }
+    }
+
+    @discardableResult
+    public mutating func add(_ paper: ResearchPaper) -> Bool {
+        guard !papers.contains(where: { $0.id == paper.id }) else { return false }
+        papers.append(paper)
+        save()
+        return true
+    }
+
+    public mutating func remove(id: String) {
+        guard let index = papers.firstIndex(where: { $0.id == id }) else { return }
+        papers.remove(at: index)
+        save()
+    }
+
+    private func save() {
+        guard let data = try? JSONEncoder().encode(papers) else { return }
+        defaults.set(data, forKey: Self.defaultsKey)
     }
 }
 

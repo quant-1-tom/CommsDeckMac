@@ -90,6 +90,8 @@ struct SecondarySurfaceCenterView: View {
                                 githubAccounts: model.githubAccounts,
                                 grokFolder: model.grokFolderState()
                             )
+                        case .inspire:
+                            EmptyView()
                         case .comms, .github, .memory, .browser, .socialMedia, .research:
                             EmptyView()
                         }

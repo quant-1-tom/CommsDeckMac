@@ -10,6 +10,20 @@ let sidebarOrderChecks: [Check] = [
                    "default order follows case order and hides System and Accounts")
     },
 
+    Check(name: "sidebar: Inspire follows Settings and opens an empty page") {
+        let model = try sidebarSource("DeckViewModel.swift")
+        let center = try sidebarSource("SecondarySurfaceViews.swift")
+        try expect(model.range(of: #"case settings = "Settings"\s+case inspire = "Inspire""#,
+                               options: .regularExpression) != nil,
+                   "Inspire is titled Inspire and follows Settings")
+        try expect(model.range(of: #"case \.inspire:\s+return "sparkles""#,
+                               options: .regularExpression) != nil,
+                   "Inspire uses the sparkles symbol")
+        try expect(center.range(of: #"case \.inspire:\s+EmptyView\(\)"#,
+                                options: .regularExpression) != nil,
+                   "Inspire has an empty center branch")
+    },
+
     Check(name: "sidebar order: the Sources view uses persisted order and saves drops") {
         let view = try sidebarSource("SidebarView.swift")
         let model = try sidebarSource("DeckViewModel.swift")
