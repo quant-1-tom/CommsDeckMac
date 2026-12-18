@@ -1,5 +1,7 @@
 # Comms Deck
 
+> **⚠️ Experimental test repository.** This is a personal experiment, not a finished product. It is unsupported, may break at any time, and is not meant for production use.
+
 Comms Deck is a Mac app that puts you and several AI coding agents in one message feed. You write a note.
 One agent, the **pilot**, answers it and can hand parts of the work to other agents, called **orbitals**.
 Everything runs on your Mac through each company's own command-line tool, using your own accounts.
